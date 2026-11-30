@@ -10,7 +10,7 @@
 | :--- | :--- | :--- |
 | 議事録 | active: 0 / closed: 0 | [02.discussions/index.md](02.discussions/index.md) |
 | ADR | accepted: 0 / open: 0 / その他: 0 | [03.adr/index.md](03.adr/index.md) |
-| チケット | active: 0 / closed: 1 | [04.tickets/index.md](04.tickets/index.md) |
+| チケット | active: 1 / closed: 1 | [04.tickets/index.md](04.tickets/index.md) |
 | Runbook | 1件 | [05.runbooks/index.md](05.runbooks/index.md) |
 
 <!-- AICO:AUTO:END:summary -->
@@ -19,6 +19,8 @@
 
 <!-- AICO:AUTO:BEGIN:active-tickets -->
 
-該当する記録はない。
+| ID | タイトル | 状態 | フェーズ | 作業ブランチ | 更新日時 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| [20261130-214656-ticket-glossary-genai-terms](04.tickets/20261130-214656-ticket-glossary-genai-terms/index.md) | docs/02.policy/02.glossary-and-overview.md への生成AI関連用語定義の追加 | open | drafting / working | feature/20261130-214656-ticket-glossary-genai-terms | 2026-11-30 21:46:56 |
 
 <!-- AICO:AUTO:END:active-tickets -->
