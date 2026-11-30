@@ -6,7 +6,7 @@
 
 | ID | タイトル | 状態 | フェーズ | 作業ブランチ | 親チケット | 更新日時 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| [20261130-214656-ticket-glossary-genai-terms](20261130-214656-ticket-glossary-genai-terms/index.md) | docs/02.policy/02.glossary-and-overview.md への生成AI関連用語定義の追加 | open | drafting / working | feature/20261130-214656-ticket-glossary-genai-terms | - | 2026-11-30 21:46:56 |
+| [20261130-214656-ticket-glossary-genai-terms](20261130-214656-ticket-glossary-genai-terms/index.md) | docs/02.policy/02.glossary-and-overview.md への生成AI関連用語定義の追加と v0.2.1 リリース | open | drafting / working | feature/20261130-214656-ticket-glossary-genai-terms | - | 2026-11-30 22:21:19 |
 
 ## 完了・中止（closed）
 
