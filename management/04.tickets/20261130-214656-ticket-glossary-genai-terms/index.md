@@ -1,11 +1,11 @@
 ---
 id: 20261130-214656-ticket-glossary-genai-terms
 title: docs/02.policy/02.glossary-and-overview.md への生成AI関連用語定義の追加と v0.2.1 リリース
-status: open
+status: in-progress
 created: 2026-11-30 21:46:56
-updated: 2026-11-30 22:21:19
-phase: drafting
-phase_status: working
+updated: 2026-12-02 00:27:42
+phase: implementation
+phase_status: triaging
 branch: feature/20261130-214656-ticket-glossary-genai-terms
 parent: null
 children: []
@@ -37,13 +37,13 @@ AIco の文書・運用において、「コンテキストファイル」「ハ
   * [docs/02.policy/02.glossary-and-overview.md](../../../docs/02.policy/02.glossary-and-overview.md) 内での章立て構成（既存の「3. 基本用語」「4. 用語の統制」へ統合するか、生成 AI 関連用語の専用セクションを設けるか）。
   * 既存ポリシー・仕様書・ユーザーガイド側で用語の表記揺れが見つかった場合に、本チケット内で一括修正するか、別チケットに分離するか。
   * `v0.2.1` リリース時の自動テスト検証対象環境（Linux 実機のみとするか、前回 `v0.2.0` と同様に Windows 11 実機も実施するか）。
-* **着手合意**：未合意
+* **着手合意**：合意済み（2026-11-30）
 
 ## 現在地
 
-* **状況**：起票完了（`v0.2.1` パッチリリース範囲を追加反映）
+* **状況**：実装（ステップ 1〜3・自動テスト）完了、独立コンテキストレビュー実施中（`in-progress / implementation / reviewing`）
 * **ブロッカー（確認待ち）**：なし
-* **次に取る行動**：DoR を確認し `aico-ticket-start` で作業ブランチを作成する
+* **次に取る行動**：独立レビュー結果を確認し、指摘があれば選別・修正、指摘なければ人間承認後にステップ 5〜7（マージ・自己適用・`v0.2.1` 公開・クローズ）へ進む
 
 ## 変更ファイル
 
