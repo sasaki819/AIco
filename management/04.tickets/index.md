@@ -6,13 +6,13 @@
 
 | ID | タイトル | 状態 | フェーズ | 作業ブランチ | 親チケット | 更新日時 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| [20261203-011811-ticket-improve-docs-tips](20261203-011811-ticket-improve-docs-tips/index.md) | docs/01.tips のコピペ可能なガイドへの改善 | open | drafting / working | feature/20261203-011811-ticket-improve-docs-tips | - | 2026-12-03 01:18:11 |
 | [20261202-003657-ticket-prevent-scripts-pycache-pollution](20261202-003657-ticket-prevent-scripts-pycache-pollution/index.md) | 導入先での management/scripts/_lib/__pycache__/ 生成・初回コミット混入の防止と診断対応 | in-progress | closing / working | feature/20261202-003657-ticket-prevent-scripts-pycache-pollution | - | 2026-12-03 01:33:40 |
 
 ## 完了・中止（closed）
 
 | ID | タイトル | 状態 | フェーズ | 作業ブランチ | 親チケット | 更新日時 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| [20261203-011811-ticket-improve-docs-tips](20261203-011811-ticket-improve-docs-tips/index.md) | docs/01.tips のコピペ可能なガイドへの改善 | done | closing / done | feature/20261203-011811-ticket-improve-docs-tips | - | 2026-12-03 02:03:09 |
 | [20261130-214656-ticket-glossary-genai-terms](20261130-214656-ticket-glossary-genai-terms/index.md) | docs/02.policy/02.glossary-and-overview.md への生成AI関連用語定義の追加と v0.2.1 リリース | done | closing / done | feature/20261130-214656-ticket-glossary-genai-terms | - | 2026-12-02 14:52:00 |
 | [20261124-155511-ticket-worker-models-review-runbook](20261124-155511-ticket-worker-models-review-runbook/index.md) | worker_models おすすめ設定見直し用 Runbook の作成 | done | closing / done | feature/20261124-155511-ticket-worker-models-review-runbook | - | 2026-11-28 13:55:58 |
 
