@@ -52,9 +52,9 @@ AIco の文書・運用で用いられる生成 AI 関連用語について、�
 * [x] ステップ 2：配布原本 3 箇所（`template/management/aico-manifest.json`・`installer/install.py`・`installer/upgrade.py`）のバージョンを `0.2.1` へ更新し、`installer/migrations/README.md` を `v0.2.1` 時点の実態へ更新する。
 * [x] ステップ 3：`CHANGELOG.md` へ `v0.2.1` エントリ（変更内容・変更意図・移行要否と手順・検証済み／未確認環境）を追記する。
 * [x] ステップ 4：作業ブランチ上で Linux および Windows 11 VM（`core.autocrlf=true`・フレッシュクローン検証、管理者権限＋`gsudo -i Medium` 一般権限）の自動テスト全件通過と `tools/aico.sh doctor --strict` を確認し、独立レビュー（`aico-review`）を実施して指摘があれば解消する。
-* [ ] ステップ 5：作業ブランチ上で変更をコミット後、`update_changed_files.py` で `index.md` の `## 変更ファイル` を反映・コミットして `main` へマージする。その後 `main` 上で `tools/aico.sh update --source .` を実行し、`tools/aico.sh doctor --strict`・Linux／Windows 11 VM（`core.autocrlf=true`・フレッシュクローン検証）自動テスト全件通過を確認する。実測結果（テスト件数・`doctor --strict`・ランタイム版数・検証範囲・リリース日）が `CHANGELOG.md` と不一致の場合はタグ発行せずロールバックして原因調査または `CHANGELOG.md` を見直し、完全一致を確認したうえで自己適用差分をコミットする。
-* [ ] ステップ 6：自己適用コミットへ注釈付きタグ `v0.2.1` を発行し、`latest` ブランチを fast-forward 更新して `origin` へ push し、GitHub 公開ミラーへの反映を確認する。
-* [ ] ステップ 7：全 6 AC・DoD を実物照合してチケットをクローズし、一覧・ダッシュボードを再生成して `main` へ反映・push する。
+* [x] ステップ 5：作業ブランチ上で変更をコミット後、`update_changed_files.py` で `index.md` の `## 変更ファイル` を反映・コミットして `main` へマージする。その後 `main` 上で `tools/aico.sh update --source .` を実行し、`tools/aico.sh doctor --strict`・Linux／Windows 11 VM（`core.autocrlf=true`・フレッシュクローン検証）自動テスト全件通過を確認する。実測結果（テスト件数・`doctor --strict`・ランタイム版数・検証範囲・リリース日）が `CHANGELOG.md` と不一致の場合はタグ発行せずロールバックして原因調査または `CHANGELOG.md` を見直し、完全一致を確認したうえで自己適用差分をコミットする。
+* [x] ステップ 6：自己適用コミットへ注釈付きタグ `v0.2.1` を発行し、`latest` ブランチを fast-forward 更新して `origin` へ push し、GitHub 公開ミラーへの反映を確認する。
+* [x] ステップ 7：全 6 AC・DoD を実物照合してチケットをクローズし、一覧・ダッシュボードを再生成して `main` へ反映・push する。
 
 ## 検証方針
 
