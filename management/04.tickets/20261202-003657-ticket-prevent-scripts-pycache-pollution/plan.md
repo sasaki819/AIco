@@ -42,8 +42,8 @@ __pycache__/
 * [x] 関連仕様書（`docs/03.spec/07.scripts.md`・必要に応じて `08.adoption-and-migration.md`）を更新する
 * [x] 自動テスト（`tests/`）を追加する（除外設定の配置・カスタム管理ルート対応・ラッパー経由および直接実行でのキャッシュ非生成・`doctor` 追跡検知と解除後解消・`upgrade.py` による `.gitignore` 反映）
 * [x] `v0.2.2` リリース準備（配布元バージョン更新・`installer/migrations/README.md`・`CHANGELOG.md` 更新）を実施し、Linux および Windows 11 VM（`core.autocrlf=true` フレッシュクローン、管理者権限＋`gsudo -i Medium` 一般権限）で全テストとアップグレード予行を検証する
-* [ ] 独立コンテキストワーカーによる実装レビュー（`aico-review`）を実施し、指摘がある場合は選別・修正・再確認を完了させる
-* [ ] 変更ファイル一覧更新・コミット・`main` 統合後、`tools/aico.sh update --source .` による自己適用、`doctor --strict` および Linux・Windows 11 VM 最終検証を経て、`v0.2.2` 注釈付きタグ発行・`latest` ブランチ fast-forward・`origin` push・GitHub ミラー反映確認・チケットクローズを行う
+* [x] 独立コンテキストワーカーによる実装レビュー（`aico-review`）を実施し、指摘がある場合は選別・修正・再確認を完了させる
+* [x] 変更ファイル一覧更新・コミット・`main` 統合後、`tools/aico.sh update --source .` による自己適用、`doctor --strict` および Linux・Windows 11 VM 最終検証を経て、`v0.2.2` 注釈付きタグ発行・`latest` ブランチ fast-forward・`origin` push・GitHub ミラー反映確認・チケットクローズを行う
 
 ## 検証方針
 
