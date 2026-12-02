@@ -2,6 +2,46 @@
 
 AIco のバージョン履歴を記録する。バージョニングはセマンティックバージョニング（`MAJOR.MINOR.PATCH`、Git タグ `vMAJOR.MINOR.PATCH`）に従う。
 
+## [v0.2.2] - 2026-12-03
+
+### 変更内容
+
+* **`<管理ルート>/scripts/.gitignore` の標準配布（除外設定）**
+  * `template/management/scripts/.gitignore`（内容：`__pycache__/`・`*.py[cod]`、UTF-8・LF）を AIco 管理ファイルとして追加し、導入先リポジトリルートの `.gitignore` へ手を入れずに Python バイトコードキャッシュを Git 追跡対象から除外できるようにした。
+  * 新規導入（カスタム `--management-root` を含む）および既存導入先での `tools/aico.{sh,bat} update` の双方で自動配置・ミラー同期される。あわせて `installer/install.py`・`installer/upgrade.py` のキャッシュ除外対象を `*.pyc`・`*.pyo`・`*.pyd` へ統一した。
+* **Python バイトコードキャッシュ生成の多層抑止**
+  * `template/management/scripts/_launcher.py` および同配下の全 17 機能スクリプト（計 18 ファイル）において、`_lib` を import する前に `sys.dont_write_bytecode = True` を設定し、`tools/aico.{sh,bat}` 経由だけでなく AI スキルからの `uv run <管理ルート>/scripts/*.py` 直接実行や `python3` / `py -3` 実行でも `__pycache__/`・`*.pyc` が生成されないようにした。
+  * 補助防御として `template/tools/aico.sh`・`template/tools/aico.bat` に `PYTHONDONTWRITEBYTECODE=1` を、`installer/install.py`・`installer/upgrade.py` 冒頭にも `sys.dont_write_bytecode = True` を設定した。
+* **`doctor.py` による追跡済みキャッシュ検知と修復案内**
+  * `template/management/scripts/doctor.py` の Category 3（`コンテキスト・配置構造`）に、`git ls-files -z -- <管理ルート>/scripts` による Git 追跡済み `__pycache__/`・`*.py[cod]` の検知を追加した。1 件以上検出した場合は `WARN` と実測パスにもとづく `git rm -r --cached <対象パス...>` 修復手順を出力する。
+  * `installer/upgrade.py` のテキスト出力モードでも Step 5（`doctor.py`）の診断サマリー（`OK/WARN/ERROR`）および警告・修復案内を出力するようにし、`tools/aico.{sh,bat} update` 実行時に追跡済みキャッシュ警告を見落とさないようにした。
+* **仕様書・自動テストの整備**
+  * `docs/03.spec/07.scripts.md`・`docs/03.spec/08.adoption-and-migration.md` を更新し、`tests/test_daily_scripts.py`・`tests/test_lifecycle.py` にキャッシュ非生成・`.gitignore` 配布／LF 正規化・`doctor` 追跡検知と解除後回復・アップグレード反映を検証するテストを追加した（計 40 テスト）。
+
+### 変更意図（なぜ変更したか）
+
+* 適用先プロジェクト（ルート `.gitignore` に `__pycache__/` を持たない非 Python リポジトリ等）からのフィードバックにより、`install.py` → `tools/aico.sh init` → 初回コミット時に `management/scripts/_lib/__pycache__/*.pyc` が生成されて初回コミットへ混入し、以後のスクリプト実行でも未追跡キャッシュが残存する事象が判明したためである。
+* 導入先の作業ツリーやリポジトリ設定（ルート `.gitignore`）へ影響を与えずにキャッシュ生成・混入を根本防止しつつ、すでに `.pyc` を追跡してしまった既存導入先でも `doctor` で確実に検知・修復できるようにするためである。
+
+### 移行要否と具体的な移行手順
+
+* **移行要否**：マイグレーションスクリプト不要（既存記録や設定ファイルの構造変換を伴わない後方互換の PATCH アップデート）。
+* **`v0.2.0` / `v0.2.1` からのアップデート手順**：導入先プロジェクトの統合ブランチ（作業ツリーがクリーンな状態）で以下を実行する。
+  1. `tools/aico.sh update`（Windows は `tools\aico.bat update`）を実行し、`management/scripts/.gitignore`・各スクリプト・`tools/aico.{sh,bat}` および `aico_version` を `v0.2.2` へ更新する。
+  2. `tools/aico.sh doctor`（または `tools/aico.sh doctor --strict`）を実行し、`scripts/` 配下の追跡済みバイトコードキャッシュに対する `WARN` が報告された場合は、案内に従い `git rm -r --cached <対象パス...>` で追跡を解除したうえで更新差分をコミットする。
+* **新規導入手順**：導入先プロジェクトの Git リポジトリルートで以下を実行する。
+  1. `uv run --refresh https://raw.githubusercontent.com/sasaki819/AIco/latest/installer/install.py`（特定版固定時は `latest` を `v0.2.2` へ置換）を実行する。
+  2. `tools/aico.sh init`（Windows は `tools\aico.bat init`）で初期設定・ツール同期・診断を実施し、初回コミットを行う。
+
+### 検証済み環境および未確認環境
+
+* **検証済み環境**
+  * **Linux**：Python 3.14.4 / `uv` 0.13.8 / Git 2.53.0（自動テスト 40/40 OK、AIco 本体への `v0.2.1` → `v0.2.2` ドッグフーディング自己適用および `doctor --strict` `OK=9 / WARN=0 / ERROR=0`）
+  * **Windows 11（PowerShell / `core.autocrlf=true`）**：Python 3.15.2 / `uv` 0.13.10 / Git 2.56.1.windows.1（管理者権限：自動テスト 40/40 OK、通常ユーザー権限 `gsudo -i Medium`・開発者モード OFF：38 ok / 2 skipped、`tools\aico.bat` および `.gitignore` を含む CRLF→LF 配布正規化・フレッシュクローン検証を含む）
+* **未確認環境**
+  * macOS 実機での動作確認
+  * 各 AI ツール実機（Claude Code / Codex / Antigravity / GitHub Copilot）すべてを横断したワーカー委譲・同期資産の網羅的実機確認
+
 ## [v0.2.1] - 2026-12-02
 
 ### 変更内容

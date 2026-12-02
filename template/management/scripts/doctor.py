@@ -11,9 +11,10 @@ import argparse
 import re
 import shutil
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
+sys.dont_write_bytecode = True
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
@@ -22,7 +23,7 @@ from _lib.agents_sync import CLAUDE_MD_EXPECTED, check_sync_drift
 from _lib.cli import EXIT_ERROR, EXIT_OK, add_common_args, emit_result, run_cli, to_posix_rel
 from _lib.frontmatter import parse_frontmatter
 from _lib.fs import check_utf8_lf, read_text_utf8
-from _lib.git_utils import branch_exists, get_current_branch, is_git_available
+from _lib.git_utils import branch_exists, get_current_branch, is_git_available, run_git
 from _lib.indexes import check_index_freshness
 from _lib.manifest import resolve_context, validate_manifest, validate_pr_template_path
 from _lib.markdown_links import check_links_in_file, check_markdown_structure
@@ -37,6 +38,7 @@ from _lib.validation import (
 )
 
 FORBIDDEN_SCRIPT_EXTS = {".py", ".sh", ".bat", ".ps1"}
+BYTECODE_CACHE_EXTS = {".pyc", ".pyo", ".pyd"}
 H2_RE = re.compile(r"^##\s+(.*?)\s*$")
 UNCHECKED_AC_RE = re.compile(r"^\s*[-*]\s+\[\s\]\s*(.*)$")
 FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
@@ -114,6 +116,42 @@ def _has_cancelled_decision_reason(body: str) -> bool:
         return False
     stripped = re.sub(r"<!--.*?-->", "", section, flags=re.DOTALL).strip()
     return bool(stripped)
+
+
+def _find_tracked_script_bytecode_caches(repo_root: Path, scripts_dir: Path) -> list[str]:
+    """Return sorted POSIX paths of Git-tracked __pycache__ / *.py[cod] under scripts_dir."""
+    if not is_git_available():
+        return []
+    rel_scripts = to_posix_rel(scripts_dir, repo_root)
+    proc = run_git(["ls-files", "-z", "--", rel_scripts], cwd=repo_root, check=False)
+    if proc.returncode != 0 or not proc.stdout:
+        return []
+    tracked: list[str] = []
+    for raw_path in proc.stdout.split("\0"):
+        if not raw_path:
+            continue
+        norm = raw_path.replace("\\", "/")
+        posix_p = PurePosixPath(norm)
+        if "__pycache__" in posix_p.parts or posix_p.suffix.lower() in BYTECODE_CACHE_EXTS:
+            tracked.append(norm)
+    return sorted(set(tracked))
+
+
+def _build_cache_untrack_targets(tracked_paths: list[str]) -> list[str]:
+    """Collapse tracked cache files into minimal __pycache__ dir or file targets for git rm --cached."""
+    targets: set[str] = set()
+    for p in tracked_paths:
+        parts = PurePosixPath(p).parts
+        if "__pycache__" in parts:
+            idx = parts.index("__pycache__")
+            targets.add("/".join(parts[: idx + 1]))
+        else:
+            targets.add(p)
+    return sorted(targets)
+
+
+def _format_git_rm_target(path: str) -> str:
+    return f'"{path}"' if any(ch.isspace() for ch in path) else path
 
 
 def _add_item(
@@ -327,6 +365,23 @@ def main() -> int:
                     f".agents/skills/ 配下にスクリプトファイルが混入しています: {to_posix_rel(p, ctx.repo_root)}",
                     "スクリプトは management/scripts/ へ一元配置してください",
                 )
+    tracked_caches = _find_tracked_script_bytecode_caches(ctx.repo_root, ctx.management_root / "scripts")
+    if tracked_caches:
+        cat3_issue = True
+        rel_scripts = to_posix_rel(ctx.management_root / "scripts", ctx.repo_root)
+        preview = ", ".join(tracked_caches[:3])
+        if len(tracked_caches) > 3:
+            preview += f" ほか {len(tracked_caches) - 3} 件"
+        targets = _build_cache_untrack_targets(tracked_caches)
+        target_args = " ".join(_format_git_rm_target(t) for t in targets)
+        _add_item(
+            checks,
+            cat,
+            "WARN",
+            f"{rel_scripts}/ 配下の Python バイトコードキャッシュが Git で追跡されています（{len(tracked_caches)} 件: {preview}）",
+            f"git rm -r --cached {target_args} を実行して追跡を解除し、変更をコミットしてください",
+        )
+
     if not cat3_issue:
         _add_item(checks, cat, "OK", "コンテキスト・配置構造は正常です")
 

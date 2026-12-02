@@ -24,7 +24,9 @@ from typing import Any
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
-AICO_VERSION = "0.2.1"
+sys.dont_write_bytecode = True
+
+AICO_VERSION = "0.2.2"
 DEFAULT_SOURCE_REPO = "https://github.com/sasaki819/AIco.git"
 MANAGED_BEGIN = "<!-- AICO:BEGIN -->"
 MANAGED_END = "<!-- AICO:END -->"
@@ -303,7 +305,7 @@ def _perform_install(
 
     # 1. Copy template/management/ -> <repo_root>/<management_root>/
     for src_file in sorted(mgmt_src.rglob("*")):
-        if not src_file.is_file() or "__pycache__" in src_file.parts or src_file.suffix == ".pyc":
+        if not src_file.is_file() or "__pycache__" in src_file.parts or src_file.suffix.lower() in {".pyc", ".pyo", ".pyd"}:
             continue
         rel = src_file.relative_to(mgmt_src)
         dst_file = mgmt_dst / rel

@@ -11,6 +11,8 @@ import unittest
 from pathlib import Path
 
 from tests.helpers import (
+    INSTALLER_DIR,
+    TEMPLATE_DIR,
     create_symlink_or_skip,
     git,
     parse_json_output,
@@ -1000,6 +1002,128 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
             doc_sym = parse_json_output(p_doc_sym)
             self.assertTrue(any("リポジトリ外を参照しています" in e for e in doc_sym["errors"]))
 
+
+    def test_scripts_suppress_bytecode_and_doctor_detects_tracked_pycache(self) -> None:
+        # 1. Static check: every script entrypoint suppresses bytecode before importing _lib
+        scripts_dir = TEMPLATE_DIR / "management" / "scripts"
+        py_files = sorted(scripts_dir.glob("*.py"))
+        self.assertGreaterEqual(len(py_files), 18)
+        for py_path in py_files:
+            src = py_path.read_text(encoding="utf-8")
+            idx_suppress = src.find("sys.dont_write_bytecode = True")
+            idx_lib = src.find("from _lib")
+            self.assertGreater(idx_suppress, -1, f"{py_path.name} missing sys.dont_write_bytecode = True")
+            self.assertGreater(idx_lib, -1, f"{py_path.name} missing _lib import")
+            self.assertLess(
+                idx_suppress,
+                idx_lib,
+                f"{py_path.name} must set sys.dont_write_bytecode before importing _lib",
+            )
+
+        for inst_name in ("install.py", "upgrade.py"):
+            inst_src = (INSTALLER_DIR / inst_name).read_text(encoding="utf-8")
+            self.assertIn("sys.dont_write_bytecode = True", inst_src)
+        self.assertIn("PYTHONDONTWRITEBYTECODE=1", (TEMPLATE_DIR / "tools" / "aico.sh").read_text(encoding="utf-8"))
+        self.assertIn("PYTHONDONTWRITEBYTECODE=1", (TEMPLATE_DIR / "tools" / "aico.bat").read_text(encoding="utf-8"))
+
+        # 2. Runtime check: no __pycache__ / *.pyc created via direct python, wrapper, or uv run
+        with tempfile.TemporaryDirectory() as td:
+            repo = setup_installed_repo(Path(td) / "cacheproj", integration_branch="main")
+            self.assertFalse((repo / ".gitignore").exists(), "root .gitignore must not be created")
+
+            scripts_gi = repo / "management" / "scripts" / ".gitignore"
+            self.assertTrue(scripts_gi.is_file())
+            gi_bytes = scripts_gi.read_bytes()
+            self.assertNotIn(b"\r", gi_bytes)
+            gi_text = gi_bytes.decode("utf-8")
+            self.assertIn("__pycache__/", gi_text)
+            self.assertIn("*.py[cod]", gi_text)
+
+            # Explicitly clear PYTHONDONTWRITEBYTECODE so CPython would normally write .pyc
+            allow_bc_env = {"PYTHONDONTWRITEBYTECODE": ""}
+
+            p_ct = run_script(
+                repo,
+                "create_ticket.py",
+                "--slug",
+                "no-cache-ticket",
+                "--title",
+                "キャッシュ非生成確認",
+                "--json",
+                env=allow_bc_env,
+            )
+            self.assertEqual(p_ct.returncode, 0, p_ct.stdout + p_ct.stderr)
+
+            p_wrap = run_wrapper(repo, "doctor", "--json", env=allow_bc_env)
+            self.assertEqual(p_wrap.returncode, 0, p_wrap.stdout + p_wrap.stderr)
+
+            if shutil.which("uv") is not None:
+                p_uv = run_cmd(
+                    ["uv", "run", str(repo / "management" / "scripts" / "ticket_status.py"), "--json"],
+                    repo,
+                    env=allow_bc_env,
+                )
+                self.assertEqual(p_uv.returncode, 0, p_uv.stdout + p_uv.stderr)
+
+            cache_artifacts = [
+                p
+                for p in (repo / "management" / "scripts").rglob("*")
+                if "__pycache__" in p.parts or p.suffix.lower() in {".pyc", ".pyo", ".pyd"}
+            ]
+            self.assertEqual(cache_artifacts, [], f"Bytecode cache leaked: {cache_artifacts}")
+
+            # Even if a __pycache__/*.pyc file is manually created, scripts/.gitignore ignores it
+            manual_cache_dir = repo / "management" / "scripts" / "_lib" / "__pycache__"
+            manual_cache_dir.mkdir(parents=True, exist_ok=True)
+            for idx in range(4):
+                (manual_cache_dir / f"mod{idx}.cpython-313.pyc").write_bytes(b"\x00\x00")
+            stray_pyc = repo / "management" / "scripts" / "stray.pyc"
+            stray_pyc.write_bytes(b"\x00\x00")
+
+            p_st = git(repo, "status", "--short", "--untracked-files=all")
+            self.assertNotIn("__pycache__", p_st.stdout)
+            self.assertNotIn(".pyc", p_st.stdout)
+
+            # 3. doctor detects Git-tracked __pycache__ / *.pyc as Category 3 WARN with remediation
+            m_path = repo / "management" / "aico-manifest.json"
+            m = json.loads(m_path.read_text(encoding="utf-8"))
+            for t in m["tools"]:
+                for lvl in ("high", "middle", "low"):
+                    m["worker_models"][t][lvl]["model"] = f"{t}-{lvl}"
+                    m["worker_models"][t][lvl]["effort"] = lvl
+            m_path.write_text(json.dumps(m, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+            run_script(repo, "sync_agents.py")
+            run_script(repo, "rebuild_indexes.py")
+
+            git(repo, "add", "-f", "management/scripts/_lib/__pycache__", "management/scripts/stray.pyc")
+            git(repo, "add", ".")
+            git(repo, "commit", "-m", "chore: simulate tracked pycache")
+
+            p_doc_warn = run_script(repo, "doctor.py", "--strict", "--json")
+            self.assertEqual(p_doc_warn.returncode, 1)
+            doc_warn = parse_json_output(p_doc_warn)
+            self.assertEqual(doc_warn["errors"], [])
+            cache_checks = [
+                c
+                for c in doc_warn["data"]["checks"]
+                if c["category"] == "コンテキスト・配置構造" and c["level"] == "WARN" and "バイトコードキャッシュ" in c["message"]
+            ]
+            self.assertEqual(len(cache_checks), 1, doc_warn["data"]["checks"])
+            self.assertIn("5 件", cache_checks[0]["message"])
+            self.assertIn("ほか 2 件", cache_checks[0]["message"])
+            self.assertIn(
+                "git rm -r --cached management/scripts/_lib/__pycache__ management/scripts/stray.pyc",
+                cache_checks[0]["remediation"],
+            )
+
+            # Applying remediation clears the WARN
+            git(repo, "rm", "-r", "--cached", "management/scripts/_lib/__pycache__", "management/scripts/stray.pyc")
+            git(repo, "commit", "-m", "chore: untrack pycache")
+            p_doc_clean = run_script(repo, "doctor.py", "--strict", "--json")
+            doc_clean = parse_json_output(p_doc_clean)
+            self.assertFalse(any("バイトコードキャッシュ" in w for w in doc_clean["warnings"]), doc_clean["warnings"])
+            if shutil.which("uv") is not None:
+                self.assertEqual(p_doc_clean.returncode, 0, json.dumps(doc_clean, ensure_ascii=False, indent=2))
 
 if __name__ == "__main__":
     unittest.main()
