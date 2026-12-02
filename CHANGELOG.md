@@ -2,6 +2,42 @@
 
 AIco のバージョン履歴を記録する。バージョニングはセマンティックバージョニング（`MAJOR.MINOR.PATCH`、Git タグ `vMAJOR.MINOR.PATCH`）に従う。
 
+## [v0.2.1] - 2026-12-02
+
+### 変更内容
+
+* **生成 AI 関連用語の定義と類似語統制の追加（ポリシー・仕様書整合）**
+  * `docs/02.policy/02.glossary-and-overview.md` に「4. 生成AI関連の基本用語（実行基盤・構成要素）」（11 語：AIツール・モデル・実行ハーネス・コンテキスト・セッション・独立コンテキスト・コンテキストファイル・スキル・サブエージェント／ワーカー・推論強度・ユーザーレベル設定）および「5.2. 生成AI・ツール機能」（9 語の類似語使い分け）を追加した。
+  * `docs/03.spec/05.agent-config.md` の軽微な表記揺れ（`条件付き指示ルール` → `条件付きの指示ルール`）をポリシーの採用語へ統一した。
+* **おすすめ `worker_models` 設定ガイドの定期見直し反映**
+  * `docs/04.user-guide/05.worker-models.md` および `template/management/01.manual/05.worker-models.md` の最終確認日・見出し日付を `2026-11-28` 時点へ同期更新した（対象 4 ツールとも現行推奨設定を維持）。
+* **AIco 本体の運用整備**
+  * `worker_models` おすすめ設定の定期見直し手順を Runbook（`management/05.runbooks/review-worker-models/runbook.md`）として整備し、AIco 本体リポジトリの `management/aico-manifest.json` およびワーカー定義を最新おすすめ設定へ同期した。
+
+### 変更意図（なぜ変更したか）
+
+* コンテキストファイル・実行ハーネス・スキル・サブエージェントなど、ツールや利用者によって呼称や意味の範囲が異なりやすい生成 AI 関連用語について、AIco における共通の定義と使い分けを明確化し、人と AI の認識齟齬を防ぐためである。
+* 4 ツール（Claude Code・Codex・Antigravity・GitHub Copilot）の最新モデル・推論強度仕様の定期確認結果を配布マニュアルへ反映し、導入先ユーザーが鮮度の高い設定例を参照できるようにするためである。
+
+### 移行要否と具体的な移行手順
+
+* **移行要否**：マイグレーションスクリプト不要（既存記録や設定ファイルの構造変換を伴わない後方互換の PATCH アップデート）。
+* **`v0.2.0` からのアップデート手順**：導入先プロジェクトの統合ブランチ（作業ツリーがクリーンな状態）で以下を実行する。
+  1. `tools/aico.sh update`（Windows は `tools\aico.bat update`）を実行し、AIco 由来領域（`management/01.manual/05.worker-models.md` 等）および `aico_version` を `v0.2.1` へ更新する。
+  2. `tools/aico.sh doctor`（または `tools/aico.sh doctor --strict`）で `ERROR` 0 件を確認し、更新差分をコミットする。
+* **新規導入手順**：導入先プロジェクトの Git リポジトリルートで以下を実行する。
+  1. `uv run --refresh https://raw.githubusercontent.com/sasaki819/AIco/latest/installer/install.py`（特定版固定時は `latest` を `v0.2.1` へ置換）を実行する。
+  2. `tools/aico.sh init`（Windows は `tools\aico.bat init`）で初期設定・ツール同期・診断を実施し、初回コミットを行う。
+
+### 検証済み環境および未確認環境
+
+* **検証済み環境**
+  * **Linux**：Python 3.14.4 / `uv` 0.13.8 / Git 2.53.0（自動テスト 38/38 OK、AIco 本体への `v0.2.0` → `v0.2.1` ドッグフーディング自己適用および `doctor --strict` `OK=9 / WARN=0 / ERROR=0`）
+  * **Windows 11（PowerShell / `core.autocrlf=true`）**：Python 3.15.2 / `uv` 0.13.10 / Git 2.56.1.windows.1（管理者権限：自動テスト 38/38 OK、通常ユーザー権限 `gsudo -i Medium`・開発者モード OFF：36 ok / 2 skipped、`tools\aico.bat` および CRLF 配布正規化・フレッシュクローン検証を含む）
+* **未確認環境**
+  * macOS 実機での動作確認
+  * 各 AI ツール実機（Claude Code / Codex / Antigravity / GitHub Copilot）すべてを横断したワーカー委譲・同期資産の網羅的実機確認
+
 ## [v0.2.0] - 2026-11-27
 
 ### 変更内容
