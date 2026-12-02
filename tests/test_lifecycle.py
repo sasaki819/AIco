@@ -642,7 +642,7 @@ def verify(ctx):
             for p in tpl_root.rglob("*"):
                 if not p.is_file():
                     continue
-                if p.suffix.lower() in {".md", ".py", ".json", ".sh", ".toml"}:
+                if p.suffix.lower() in {".md", ".py", ".json", ".sh", ".toml"} or p.name == ".gitignore":
                     txt = p.read_text(encoding="utf-8").replace("\r\n", "\n").replace("\r", "\n")
                     p.write_bytes(txt.replace("\n", "\r\n").encode("utf-8"))
                 elif p.suffix.lower() == ".bat":
@@ -652,7 +652,7 @@ def verify(ctx):
         def _assert_deployed_newlines(repo_dir: Path) -> None:
             for check_dir in (repo_dir / "management", repo_dir / ".agents" / "skills"):
                 for p in check_dir.rglob("*"):
-                    if p.is_file() and p.suffix.lower() in {".md", ".py", ".json", ".sh", ".toml"}:
+                    if p.is_file() and (p.suffix.lower() in {".md", ".py", ".json", ".sh", ".toml"} or p.name == ".gitignore"):
                         self.assertNotIn(b"\r", p.read_bytes(), f"CRLF leaked into {p}")
             self.assertNotIn(b"\r", (repo_dir / "AGENTS.md").read_bytes())
             self.assertNotIn(b"\r", (repo_dir / "tools" / "aico.sh").read_bytes())
@@ -713,6 +713,128 @@ def verify(ctx):
                 manifest_ver,
                 f"installer/{name} AICO_VERSION ({matches[0]}) != template aico_version ({manifest_ver})",
             )
+
+    def test_install_and_upgrade_deploy_scripts_gitignore_without_root_gitignore_or_pycache(self) -> None:
+        allow_bc_env = {"PYTHONDONTWRITEBYTECODE": ""}
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+
+            # 1. Fresh install with custom management_root and NO root .gitignore
+            repo_custom = init_git_repo(base / "custom_no_gi", default_branch="main")
+            p_inst = run_cmd(
+                [
+                    sys.executable,
+                    str(INSTALLER_DIR / "install.py"),
+                    "--source",
+                    str(REPO_ROOT),
+                    "--management-root",
+                    "ops/aico",
+                    "--json",
+                ],
+                repo_custom,
+                env=allow_bc_env,
+            )
+            self.assertEqual(p_inst.returncode, 0, p_inst.stdout + p_inst.stderr)
+            p_init = run_wrapper(
+                repo_custom,
+                "init",
+                "--integration-branch",
+                "main",
+                "--tools",
+                "claude",
+                "--json",
+                env=allow_bc_env,
+            )
+            self.assertEqual(p_init.returncode, 0, p_init.stdout + p_init.stderr)
+
+            self.assertFalse((repo_custom / ".gitignore").exists())
+            custom_gi = repo_custom / "ops" / "aico" / "scripts" / ".gitignore"
+            self.assertTrue(custom_gi.is_file())
+            self.assertNotIn(b"\r", custom_gi.read_bytes())
+            self.assertIn("__pycache__/", custom_gi.read_text(encoding="utf-8"))
+
+            leaked = [
+                p
+                for p in (repo_custom / "ops" / "aico" / "scripts").rglob("*")
+                if "__pycache__" in p.parts or p.suffix.lower() in {".pyc", ".pyo", ".pyd"}
+            ]
+            self.assertEqual(leaked, [], f"Bytecode cache leaked on fresh install/init: {leaked}")
+            st_out = git(repo_custom, "status", "--short", "--untracked-files=all").stdout
+            self.assertNotIn("__pycache__", st_out)
+            self.assertNotIn(".pyc", st_out)
+
+            # 2. Upgrade from simulated v0.2.1 (no scripts/.gitignore, tracked .pyc) -> v0.2.2
+            src_old = make_source_copy(base / "src_old", version="0.2.1", strip_git=True)
+            old_gi = src_old / "template" / "management" / "scripts" / ".gitignore"
+            if old_gi.exists():
+                old_gi.unlink()
+            src_new = make_source_copy(base / "src_new", version="0.2.2", strip_git=True)
+
+            repo_upg = setup_installed_repo(
+                base / "upg_pycache",
+                integration_branch="main",
+                tools="claude",
+                source_dir=src_old,
+                commit=False,
+            )
+            # Fill worker_models for claude so baseline doctor warnings are 0
+            m_upg_path = repo_upg / "management" / "aico-manifest.json"
+            m_upg = json.loads(m_upg_path.read_text(encoding="utf-8"))
+            for tier in ("high", "middle", "low"):
+                m_upg["worker_models"]["claude"][tier]["model"] = "claude-sonnet-4-6"
+                m_upg["worker_models"]["claude"][tier]["effort"] = "medium"
+            m_upg_path.write_text(json.dumps(m_upg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+            p_sync = run_script(repo_upg, "sync_agents.py", "--json", env=allow_bc_env)
+            self.assertEqual(p_sync.returncode, 0, p_sync.stdout + p_sync.stderr)
+            self.assertFalse((repo_upg / "management" / "scripts" / ".gitignore").exists())
+            tracked_pyc = repo_upg / "management" / "scripts" / "_lib" / "__pycache__" / "cli.cpython-313.pyc"
+            tracked_pyc.parent.mkdir(parents=True, exist_ok=True)
+            tracked_pyc.write_bytes(b"\x00\x00")
+            git(repo_upg, "add", "-A")
+            git(repo_upg, "commit", "-m", "chore: install v0.2.1 with tracked pyc")
+
+            p_upg = run_script(repo_upg, "update.py", "--source", str(src_new), "--json", env=allow_bc_env)
+            self.assertEqual(p_upg.returncode, 0, p_upg.stdout + p_upg.stderr)
+            upg_d = parse_json_output(p_upg)
+            self.assertEqual(upg_d["status"], "warn", upg_d)
+            self.assertIn("management/scripts/.gitignore", upg_d["changed_files"])
+            self.assertTrue(
+                any("バイトコードキャッシュ" in w for w in upg_d["warnings"]),
+                upg_d["warnings"],
+            )
+            self.assertTrue((repo_upg / "management" / "scripts" / ".gitignore").is_file())
+            self.assertFalse((repo_upg / ".gitignore").exists())
+
+            p_doc = run_script(repo_upg, "doctor.py", "--json", env=allow_bc_env)
+            doc_d = parse_json_output(p_doc)
+            self.assertTrue(
+                any(
+                    c["level"] == "WARN"
+                    and "バイトコードキャッシュ" in c["message"]
+                    and "git rm -r --cached management/scripts/_lib/__pycache__" in c["remediation"]
+                    for c in doc_d["data"]["checks"]
+                ),
+                doc_d["data"]["checks"],
+            )
+
+            # Text mode update surfaces doctor summary, warnings, and remediation command
+            git(repo_upg, "add", "-A")
+            git(repo_upg, "commit", "-m", "chore: upgrade to v0.2.2 with tracked pyc remaining")
+            p_txt = run_wrapper(repo_upg, "update", "--source", str(src_new), env=allow_bc_env)
+            self.assertEqual(p_txt.returncode, 0, p_txt.stdout + p_txt.stderr)
+            self.assertIn("doctor 診断結果:", p_txt.stdout)
+            self.assertIn("WARN=1, ERROR=0", p_txt.stdout)
+            self.assertIn("警告（1件）:", p_txt.stdout)
+            self.assertIn("バイトコードキャッシュ", p_txt.stdout)
+            self.assertIn("git rm -r --cached management/scripts/_lib/__pycache__", p_txt.stdout)
+
+            # After untracking the cached pyc, text mode reports WARN=0 and omits warning block
+            git(repo_upg, "rm", "-r", "--cached", "management/scripts/_lib/__pycache__")
+            git(repo_upg, "commit", "-m", "chore: untrack scripts bytecode cache")
+            p_clean = run_wrapper(repo_upg, "update", "--source", str(src_new), env=allow_bc_env)
+            self.assertEqual(p_clean.returncode, 0, p_clean.stdout + p_clean.stderr)
+            self.assertIn("WARN=0, ERROR=0", p_clean.stdout)
+            self.assertNotIn("警告（", p_clean.stdout)
 
 if __name__ == "__main__":
     unittest.main()

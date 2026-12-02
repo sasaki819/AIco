@@ -26,7 +26,9 @@ from typing import Any
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
-AICO_VERSION = "0.2.1"
+sys.dont_write_bytecode = True
+
+AICO_VERSION = "0.2.2"
 DEFAULT_SOURCE_REPO = "https://github.com/sasaki819/AIco.git"
 MANAGED_BEGIN = "<!-- AICO:BEGIN -->"
 MANAGED_END = "<!-- AICO:END -->"
@@ -297,7 +299,7 @@ def _mirror_tree(
     expected_rels: set[Path] = set()
 
     for src_file in sorted(src_dir.rglob("*")):
-        if not src_file.is_file() or "__pycache__" in src_file.parts or src_file.suffix == ".pyc":
+        if not src_file.is_file() or "__pycache__" in src_file.parts or src_file.suffix.lower() in {".pyc", ".pyo", ".pyd"}:
             continue
         rel = src_file.relative_to(src_dir)
         expected_rels.add(rel)
@@ -309,7 +311,7 @@ def _mirror_tree(
     deleted_paths: list[Path] = []
     if dst_dir.is_dir():
         for dst_file in sorted(dst_dir.rglob("*")):
-            if not dst_file.is_file() or "__pycache__" in dst_file.parts or dst_file.suffix == ".pyc":
+            if not dst_file.is_file() or "__pycache__" in dst_file.parts or dst_file.suffix.lower() in {".pyc", ".pyo", ".pyd"}:
                 continue
             rel = dst_file.relative_to(dst_dir)
             if rel not in expected_rels:
@@ -454,7 +456,7 @@ def _run_upgrade(
     source_root: Path,
     manifest_path: Path,
     dry_run: bool,
-) -> tuple[list[str], list[str], dict[str, Any]]:
+) -> tuple[list[str], list[str], dict[str, Any], dict[str, str]]:
     template_dir = source_root / "template"
     if not template_dir.is_dir():
         raise UpgradeError(f"配布元に template/ が見つかりません: {source_root}")
@@ -606,6 +608,7 @@ def _run_upgrade(
             changed.append(rel_m)
 
     doctor_summary: dict[str, Any] | None = None
+    warn_remediations: dict[str, str] = {}
     if not dry_run:
         # Run latest sync_agents.py
         sync_proc = subprocess.run(
@@ -671,6 +674,14 @@ def _run_upgrade(
 
         if doc_payload is not None:
             doctor_summary = doc_payload.get("data", {}).get("summary")
+            for chk in doc_payload.get("data", {}).get("checks", []):
+                if (
+                    isinstance(chk, dict)
+                    and chk.get("level") == "WARN"
+                    and chk.get("remediation")
+                ):
+                    key = f"[{chk.get('category', '')}] {chk.get('message', '')}"
+                    warn_remediations.setdefault(key, str(chk["remediation"]))
             for w in doc_payload.get("warnings", []):
                 if w not in warnings:
                     warnings.append(w)
@@ -684,7 +695,7 @@ def _run_upgrade(
         "doctor": doctor_summary,
         "dry_run": dry_run,
     }
-    return changed, warnings, meta
+    return changed, warnings, meta, warn_remediations
 
 
 def main() -> int:
@@ -727,7 +738,7 @@ def main() -> int:
                 remote_url = args.source.strip()
 
         if local_dir is not None:
-            changed, warnings, meta = _run_upgrade(
+            changed, warnings, meta, warn_remediations = _run_upgrade(
                 repo_root=cwd,
                 source_root=local_dir,
                 manifest_path=manifest_path,
@@ -745,7 +756,7 @@ def main() -> int:
                     raise UpgradeError(
                         f"配布元 ({remote_url}, ref={args.ref}) の取得に失敗しました: {proc.stderr.strip()}"
                     )
-                changed, warnings, meta = _run_upgrade(
+                changed, warnings, meta, warn_remediations = _run_upgrade(
                     repo_root=cwd,
                     source_root=clone_dir,
                     manifest_path=manifest_path,
@@ -765,10 +776,24 @@ def main() -> int:
         else:
             msg = f"最新状態です（変更なし）: v{meta['to_version']}"
 
+        lines = [msg]
+        doctor_summary = meta.get("doctor")
+        if isinstance(doctor_summary, dict):
+            lines.append(
+                f"doctor 診断結果: OK={doctor_summary.get('ok', 0)}, "
+                f"WARN={doctor_summary.get('warn', 0)}, ERROR={doctor_summary.get('error', 0)}"
+            )
+        if warnings:
+            lines.append(f"警告（{len(warnings)}件）:")
+            for w in warnings:
+                rem = warn_remediations.get(w, "")
+                lines.append(f"  - {w} -> {rem}" if rem else f"  - {w}")
+        text = "\n".join(lines)
+
         return _emit(
             as_json=args.as_json,
             status="warn" if warnings else "ok",
-            text=msg,
+            text=text,
             changed_files=changed,
             warnings=warnings,
             data=meta,

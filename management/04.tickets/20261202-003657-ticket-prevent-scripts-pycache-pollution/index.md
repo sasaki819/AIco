@@ -1,10 +1,10 @@
 ---
 id: 20261202-003657-ticket-prevent-scripts-pycache-pollution
 title: 導入先での management/scripts/_lib/__pycache__/ 生成・初回コミット混入の防止と診断対応
-status: open
+status: in-progress
 created: 2026-12-02 00:36:57
-updated: 2026-12-02 00:36:57
-phase: drafting
+updated: 2026-12-03 01:33:40
+phase: closing
 phase_status: working
 branch: feature/20261202-003657-ticket-prevent-scripts-pycache-pollution
 parent: null
@@ -17,7 +17,8 @@ adrs: []
 
 ## 概要
 
-適用先プロジェクト（`aico_version: 0.2.0`、Ubuntu / `uv` 0.13.8 / CPython 3.13、`.gitignore` に `__pycache__/` 未設定の Vite + React + TypeScript プロジェクト）からの `aico-feedback` により、AIco スクリプト実行時に `<管理ルート>/scripts/_lib/__pycache__/*.pyc` が生成され、導入先の初回コミットや作業ツリーへ混入する事象が報告された。
+適用先プロジェクト（`aico_version: 0.2.0`、Ubuntu / `uv` 0.13.8 / CPython 3.13、`.gitignore` に `__pycache__/` 未設定の Vite + React + TypeScript プロジェクト）からの `aico-feedback` により、AIco スクリプト実行時に `<管理ルート>/scripts/_lib/__pycache__/*.pyc` が生成され、導入先の初回コミットや作業ツリーへ混入する事象が報告された。  
+本チケットでは、除外設定・バイトコード生成抑止・`doctor` 診断対応および自動テスト・仕様書整合を実装し、あわせて **`v0.2.2`**（パッチバージョンアップ）としてリリースする。
 
 ### 発生事象と期待動作
 
@@ -41,33 +42,64 @@ git status --short --untracked-files=all | grep __pycache__
 
 ## AC（受け入れ条件）
 
-* [ ] 配布テンプレートおよびインストーラ／アップグレーダにより、導入先ルートの `.gitignore` を改変せず `<管理ルート>/scripts/` 配下の `__pycache__/`（および `*.pyc`）が Git 追跡対象から除外されること。
-* [ ] `template/management/scripts/_launcher.py` および各スクリプトで `_lib` の import 前にバイトコード生成を抑止（`sys.dont_write_bytecode = True` 等）し、`tools/aico.sh` / `tools/aico.bat` 経由および `uv run <管理ルート>/scripts/*.py` 直接実行のいずれでも `__pycache__/`・`*.pyc` が生成されないこと。
-* [ ] `doctor` が `<管理ルート>/scripts/` 配下の `__pycache__/` または `*.pyc` が Git で追跡されている状態を検出し、修復手順付きで `WARN` を報告すること。
-* [ ] 除外設定・生成抑止・`doctor` 診断・アップグレード時の反映を自動テストで検証し、Linux・Windows 双方でテストおよび `doctor --strict` が通過すること。
-* [ ] 関連仕様書（スクリプト・導入および移行仕様等）の更新要否を確認し、実装と整合していること。
+* [x] **除外設定の配置**：配布テンプレートおよびインストーラ／アップグレーダにより、導入先ルートの `.gitignore` を改変せず `<管理ルート>/scripts/` 配下の `__pycache__/`（および `*.pyc`）が Git 追跡対象から除外されること。
+* [x] **バイトコード生成の抑止**：`template/management/scripts/_launcher.py` および各スクリプトで `_lib` の import 前にバイトコード生成を抑止（`sys.dont_write_bytecode = True` 等）し、`tools/aico.sh` / `tools/aico.bat` 経由および `uv run <管理ルート>/scripts/*.py` 直接実行のいずれでも `__pycache__/`・`*.pyc` が生成されないこと。
+* [x] **`doctor` 診断対応**：`doctor` が `<管理ルート>/scripts/` 配下の `__pycache__/` または `*.pyc` が Git で追跡されている状態を検出し、修復手順付きで `WARN` を報告すること。
+* [x] **自動テストと仕様整合**：除外設定・生成抑止・`doctor` 診断・アップグレード時の反映を自動テストで検証し、関連仕様書（[07.scripts.md](../../../docs/03.spec/07.scripts.md)・[08.adoption-and-migration.md](../../../docs/03.spec/08.adoption-and-migration.md) 等）と実装が整合していること。
+* [x] **`v0.2.2` バージョン・CHANGELOG 整備**：`template/management/aico-manifest.json`（`aico_version`）・`installer/install.py`・`installer/upgrade.py`（`AICO_VERSION`）が `0.2.2` へ統一され、`installer/migrations/README.md` および [CHANGELOG.md](../../../CHANGELOG.md) に [08.adoption-and-migration.md](../../../docs/03.spec/08.adoption-and-migration.md) 4.2 節の必須項目を満たす `v0.2.2` エントリが記録されていること。
+* [ ] **ドッグフーディング自己適用・クロスプラットフォーム検証・公開確認**：統合ブランチ（`main`）上で `tools/aico.sh update --source .` による自己適用が完了し、`tools/aico.sh doctor --strict`（`ERROR=0 / WARN=0`）および Linux・Windows 11 VM（`core.autocrlf=true`・フレッシュクローン検証、管理者権限＋`gsudo -i Medium` 一般権限）で全自動テストが通過したうえで、注釈付きタグ `v0.2.2` と `latest` ブランチ（fast-forward 専用・同名タグなし）を `origin` へ push し、公開ミラー（GitHub）への反映が確認されていること。
 
 ## DoR（着手合意）
 
-* **任せる範囲**：配布テンプレート（`template/management/scripts/`）・インストーラ／アップグレーダ（`installer/`）・自動テスト（`tests/`）・関連仕様書の設計および実装
-* **未決事項**：
+* **任せる範囲**：配布テンプレート（`template/management/scripts/`・`template/tools/` 等）・インストーラ／アップグレーダ（`installer/`）・自動テスト（`tests/`）・関連仕様書・`CHANGELOG.md` の調査・設計・実装・テスト検証、および人間承認後の自己適用・`v0.2.2` タグ発行・`latest` 更新・push
+* **未決事項（計画フェーズで調査・合意）**：
   * `management/scripts/.gitignore` の記述内容（`__pycache__/` のみか `*.py[cod]` も含めるか）と、既存導入先への `upgrade.py` 適用時の扱い
   * `tools/aico.sh` / `tools/aico.bat` 側でも `PYTHONDONTWRITEBYTECODE=1` を併用するか、Python スクリプト側のみとするか
   * 既に追跡済み `.pyc` が存在する導入先に対する `doctor` の具体的な修復手順（`git rm -r --cached` 案内等）とマイグレーション要否
-  * どのリリース版数（例：`v0.2.2` 等）に含めるか
-* **着手合意**：未合意
+* **着手合意**：合意済み（2026-12-03、`v0.2.2` パッチリリースまで含む範囲で合意）
 
 ## 現在地
 
-* **状況**：起票完了
-* **ブロッカー（確認待ち）**：なし
-* **次に取る行動**：DoR を確認し `aico-ticket-start` で作業ブランチを作成する
+* **状況**：クローズ準備（`in-progress / closing / working`）。作業ブランチ側の変更ファイル一覧更新完了、コミット・`main` マージ・自己適用・最終検証を実施中
+* **ブロッカー（確認待ち）**：最終検証完了後の `v0.2.2` タグ発行・`latest` 更新・push および完了確定（`status: done`）の人間承認
+* **次に取る行動**：`main` 上で `tools/aico.sh update --source .` 自己適用および Linux / Windows 11 VM 最終検証を完了し、`v0.2.2` 公開・クローズへ進む
 
 ## 変更ファイル
 
 <!-- AICO:AUTO:BEGIN:changed-files -->
 
-変更されたプロジェクト資産はない。
+| 種別 | パス |
+| :--- | :--- |
+| `M` | `CHANGELOG.md` |
+| `M` | `docs/03.spec/07.scripts.md` |
+| `M` | `docs/03.spec/08.adoption-and-migration.md` |
+| `M` | `installer/install.py` |
+| `M` | `installer/migrations/README.md` |
+| `M` | `installer/upgrade.py` |
+| `M` | `template/management/aico-manifest.json` |
+| `A` | `template/management/scripts/.gitignore` |
+| `M` | `template/management/scripts/_launcher.py` |
+| `M` | `template/management/scripts/archive_record.py` |
+| `M` | `template/management/scripts/create_adr.py` |
+| `M` | `template/management/scripts/create_discussion.py` |
+| `M` | `template/management/scripts/create_review_finding.py` |
+| `M` | `template/management/scripts/create_runbook.py` |
+| `M` | `template/management/scripts/create_runbook_record.py` |
+| `M` | `template/management/scripts/create_ticket.py` |
+| `M` | `template/management/scripts/create_ticket_note.py` |
+| `M` | `template/management/scripts/doctor.py` |
+| `M` | `template/management/scripts/init.py` |
+| `M` | `template/management/scripts/rebuild_indexes.py` |
+| `M` | `template/management/scripts/record_review_run.py` |
+| `M` | `template/management/scripts/sync_agents.py` |
+| `M` | `template/management/scripts/ticket_status.py` |
+| `M` | `template/management/scripts/update.py` |
+| `M` | `template/management/scripts/update_changed_files.py` |
+| `M` | `template/management/scripts/update_frontmatter.py` |
+| `M` | `template/tools/aico.bat` |
+| `M` | `template/tools/aico.sh` |
+| `M` | `tests/test_daily_scripts.py` |
+| `M` | `tests/test_lifecycle.py` |
 
 <!-- AICO:AUTO:END:changed-files -->
 
@@ -83,3 +115,4 @@ git status --short --untracked-files=all | grep __pycache__
 
 * [07.scripts.md](../../../docs/03.spec/07.scripts.md)
 * [08.adoption-and-migration.md](../../../docs/03.spec/08.adoption-and-migration.md)
+* [CHANGELOG.md](../../../CHANGELOG.md)
