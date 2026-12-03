@@ -15,6 +15,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 from _lib.fs import check_utf8_lf
 from _lib.markdown_links import check_markdown_structure, extract_relative_links
+from _lib.markers import extract_managed_block, validate_markers
 
 EXPECTED_GUIDES = [
     "01.getting-started.md",
@@ -103,14 +104,28 @@ class TestUserGuideSyncAndQuality(unittest.TestCase):
 
     def test_template_agents_md_links_exist_in_manual(self) -> None:
         tpl_agents = REPO_ROOT / "template" / "AGENTS.md"
+        self.assertEqual(check_utf8_lf(tpl_agents), [], "UTF-8/LF issue in template/AGENTS.md")
         text = tpl_agents.read_text(encoding="utf-8")
+
+        bad_ctrl = [ch for ch in text if ord(ch) < 32 and ch not in ("\n", "\t")]
+        self.assertEqual(bad_ctrl, [], "Control characters found in template/AGENTS.md")
+        for term in FORBIDDEN_TERMS:
+            self.assertNotIn(term, text, f"Forbidden term {term!r} found in template/AGENTS.md")
+        self.assertEqual(check_markdown_structure(text), [], "Structure warnings in template/AGENTS.md")
+        self.assertEqual(_find_untrailed_soft_breaks(text), [], "Soft breaks without trailing two spaces in template/AGENTS.md")
+
+        blocks, marker_errors = validate_markers(text)
+        self.assertEqual(marker_errors, [], "Marker validation errors in template/AGENTS.md")
+        self.assertEqual([(b.kind, b.label) for b in blocks], [("managed", None)])
+        managed_block = extract_managed_block(text)
+        self.assertTrue(managed_block.strip())
+
         links = extract_relative_links(text)
-        manual_links = [lk.path_part for lk in links if lk.path_part.startswith("management/01.manual/")]
-        self.assertGreaterEqual(len(manual_links), len(EXPECTED_GUIDES))
-        for lk in manual_links:
+        all_link_paths = [lk.path_part for lk in links]
+        self.assertEqual(all_link_paths, ["management/01.manual/index.md"])
+        for lk in all_link_paths:
             target = REPO_ROOT / "template" / lk
             self.assertTrue(target.is_file(), f"template/AGENTS.md link missing: {lk}")
-
 
     def test_pr_template_and_new_user_guide_sections(self) -> None:
         pr_tpl = REPO_ROOT / "template" / "management" / "templates" / "pr-template.md"
