@@ -4,6 +4,7 @@
 
 | ID | タイトル | 状態 | 更新日時 |
 | :--- | :--- | :--- | :--- |
+| [20261203-090149-discussion-tips-avoid-reinventing-the-wheel](20261203-090149-discussion-tips-avoid-reinventing-the-wheel.md) | docs/01.tips への「車輪の再発明を防ぐ」コミュニケーション術の追加検討 | done | 2026-12-03 09:09:22 |
 | [20261203-004941-discussion-improve-docs-tips](20261203-004941-discussion-improve-docs-tips.md) | docs/01.tips のコピペ可能なガイドへの改善 | done | 2026-12-03 01:18:11 |
 
 <!-- AICO:AUTO:END:list -->
