@@ -4,7 +4,9 @@
 
 ## 進行中（active）
 
-該当する記録はない。
+| ID | タイトル | 状態 | フェーズ | 作業ブランチ | 親チケット | 更新日時 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| [20261204-020109-ticket-antigravity-subagent-compat](20261204-020109-ticket-antigravity-subagent-compat/index.md) | Antigravity（正規 CLI・ACP ハーネス）のサブエージェント互換性改善と運用方針反映 | open | drafting / working | feature/20261204-020109-ticket-antigravity-subagent-compat | - | 2026-12-04 02:01:09 |
 
 ## 完了・中止（closed）
 
