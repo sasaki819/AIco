@@ -4,7 +4,9 @@
 
 ## 進行中（active）
 
-該当する記録はない。
+| ID | タイトル | 状態 | フェーズ | 作業ブランチ | 親チケット | 更新日時 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| [20261203-225030-ticket-compact-agents-md](20261203-225030-ticket-compact-agents-md/index.md) | AGENTS.md のコンパクト化 | open | drafting / working | feature/20261203-225030-ticket-compact-agents-md | - | 2026-12-03 22:50:30 |
 
 ## 完了・中止（closed）
 
