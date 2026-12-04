@@ -15,6 +15,14 @@ from .fs import read_text_utf8, write_text_atomic
 from .manifest import ALLOWED_TOOLS, WORKER_LEVELS, AicoContext
 
 CLAUDE_MD_EXPECTED = "@AGENTS.md\n"
+ANTIGRAVITY_WORKER_TOOLS: tuple[str, ...] = (
+    "read_file",
+    "edit_file",
+    "write_file",
+    "run_command",
+    "manage_task",
+    "search_web",
+)
 
 
 @dataclass
@@ -50,6 +58,7 @@ def _render_markdown_worker(
     effort: str,
     *,
     effort_key: str | None = "effort",
+    extra_fields: dict[str, Any] | None = None,
 ) -> str:
     fm: dict[str, Any] = {"name": name, "description": description}
     if model.strip():
@@ -59,6 +68,11 @@ def _render_markdown_worker(
     key_order = ["name", "description", "model"]
     if effort_key:
         key_order.append(effort_key)
+    if extra_fields:
+        for k, v in extra_fields.items():
+            fm[k] = v
+            if k not in key_order:
+                key_order.append(k)
     return dump_frontmatter(fm, body, key_order=key_order)
 
 
@@ -177,7 +191,19 @@ def plan_sync(ctx: AicoContext, *, only: str = "all") -> SyncPlan:
                     if tool == "codex":
                         rendered = _render_codex_worker_toml(name, desc, body, model, effort)
                     elif tool == "antigravity":
-                        rendered = _render_markdown_worker(name, desc, body, model, effort, effort_key=None)
+                        rendered = _render_markdown_worker(
+                            name,
+                            desc,
+                            body,
+                            model,
+                            effort,
+                            effort_key=None,
+                            extra_fields={
+                                "subagent": True,
+                                "mainAgent": False,
+                                "tools": list(ANTIGRAVITY_WORKER_TOOLS),
+                            },
+                        )
                     elif tool == "copilot":
                         rendered = _render_markdown_worker(name, desc, body, model, effort, effort_key="reasoning-effort")
                     else:

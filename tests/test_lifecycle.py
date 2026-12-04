@@ -541,10 +541,17 @@ def verify(ctx):
             m_path.write_text(json.dumps(m_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
             p_sync = run_script(repo_upg, "sync_agents.py", "--json")
             self.assertEqual(p_sync.returncode, 0, p_sync.stdout + p_sync.stderr)
-            self.assertNotIn("effort:", (repo_upg / ".agents" / "agents" / "worker-high.md").read_text(encoding="utf-8"))
+            ag_high = (repo_upg / ".agents" / "agents" / "worker-high.md").read_text(encoding="utf-8")
+            self.assertNotIn("effort:", ag_high)
+            self.assertIn("model: pro", ag_high)
+            self.assertIn("subagent: true", ag_high)
+            self.assertIn("mainAgent: false", ag_high)
+            for tname in ("read_file", "edit_file", "write_file", "run_command", "manage_task", "search_web"):
+                self.assertIn(f"  - {tname}", ag_high)
             cp_mid = (repo_upg / ".github" / "agents" / "worker-middle.agent.md").read_text(encoding="utf-8")
             self.assertIn("model: claude-opus-5.5", cp_mid)
             self.assertIn("reasoning-effort: medium", cp_mid)
+            self.assertNotIn("subagent:", cp_mid)
             p_doc = run_script(repo_upg, "doctor.py", "--strict", "--json")
             self.assertEqual(p_doc.returncode, 0, p_doc.stdout + p_doc.stderr)
 

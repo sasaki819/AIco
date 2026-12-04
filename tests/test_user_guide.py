@@ -144,6 +144,10 @@ class TestUserGuideSyncAndQuality(unittest.TestCase):
         self.assertIn("GitHub Actions", ug_text)
         self.assertIn("GitLab CI", ug_text)
 
+        wm_text = (REPO_ROOT / "docs" / "04.user-guide" / "05.worker-models.md").read_text(encoding="utf-8")
+        self.assertIn("正規 Antigravity", wm_text)
+        self.assertIn("agy_acp_server", wm_text)
+
     def test_repo_gitattributes_enforces_lf_and_bat_crlf(self) -> None:
         ga = REPO_ROOT / ".gitattributes"
         self.assertTrue(ga.is_file(), "Repository root .gitattributes must exist")

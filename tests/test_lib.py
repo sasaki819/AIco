@@ -307,24 +307,113 @@ class TestAgentsSyncRenderers(unittest.TestCase):
         self.assertEqual(parsed2["model_reasoning_effort"], "high")
 
     def test_worker_adapters_antigravity_and_copilot_spec(self) -> None:
-        from _lib.agents_sync import _render_markdown_worker
+        from _lib.agents_sync import ANTIGRAVITY_WORKER_TOOLS, _render_markdown_worker
+        from _lib.frontmatter import parse_frontmatter
         from _lib.manifest import EFFORT_SUPPORTED_TOOLS, validate_manifest
 
         self.assertEqual(EFFORT_SUPPORTED_TOOLS, ("claude", "codex", "copilot"))
         self.assertNotIn("antigravity", EFFORT_SUPPORTED_TOOLS)
+        self.assertEqual(
+            ANTIGRAVITY_WORKER_TOOLS,
+            ("read_file", "edit_file", "write_file", "run_command", "manage_task", "search_web"),
+        )
 
-        # Antigravity omits effort even if provided
-        ag_md = _render_markdown_worker("worker-high", "desc", "# body\n", "pro", "high", effort_key=None)
+        # Antigravity omits effort even if provided, sets subagent/mainAgent/tools
+        ag_md = _render_markdown_worker(
+            "worker-high",
+            "desc",
+            "# body\n",
+            "pro",
+            "high",
+            effort_key=None,
+            extra_fields={"subagent": True, "mainAgent": False, "tools": list(ANTIGRAVITY_WORKER_TOOLS)},
+        )
         self.assertIn("model: pro", ag_md)
         self.assertNotIn("effort:", ag_md)
+        self.assertIn("subagent: true", ag_md)
+        self.assertIn("mainAgent: false", ag_md)
+        for tool_name in ANTIGRAVITY_WORKER_TOOLS:
+            self.assertIn(f"  - {tool_name}", ag_md)
+        ag_fm, _ = parse_frontmatter(ag_md)
+        assert ag_fm is not None
+        self.assertEqual(list(ag_fm.keys()), ["name", "description", "model", "subagent", "mainAgent", "tools"])
+        self.assertEqual(ag_fm["tools"], list(ANTIGRAVITY_WORKER_TOOLS))
 
-        # Copilot uses reasoning-effort instead of effort
+        # Antigravity safely omits model when empty while keeping subagent/mainAgent/tools
+        ag_empty = _render_markdown_worker(
+            "worker-low",
+            "desc",
+            "# body\n",
+            "",
+            "",
+            effort_key=None,
+            extra_fields={"subagent": True, "mainAgent": False, "tools": list(ANTIGRAVITY_WORKER_TOOLS)},
+        )
+        self.assertNotIn("\nmodel:", ag_empty)
+        self.assertIn("subagent: true", ag_empty)
+        self.assertIn("mainAgent: false", ag_empty)
+        ag_empty_fm, _ = parse_frontmatter(ag_empty)
+        assert ag_empty_fm is not None
+        self.assertEqual(list(ag_empty_fm.keys()), ["name", "description", "subagent", "mainAgent", "tools"])
+        self.assertEqual(ag_empty_fm["tools"], list(ANTIGRAVITY_WORKER_TOOLS))
+
+        # Direct plan_sync verification for Antigravity key order and non-empty / empty model
+        from _lib.manifest import AicoContext
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_dir = Path(tmp)
+            mgmt_dir = repo_dir / "management"
+            tpl_dir = mgmt_dir / "templates" / "workers"
+            tpl_dir.mkdir(parents=True, exist_ok=True)
+            for lvl in ("high", "middle", "low"):
+                (tpl_dir / f"worker-{lvl}.md").write_text(
+                    f"---\nname: worker-{lvl}\ndescription: desc {lvl}\n---\n\n# worker-{lvl}\n",
+                    encoding="utf-8",
+                    newline="\n",
+                )
+            ctx = AicoContext(
+                repo_root=repo_dir,
+                management_root=mgmt_dir,
+                manifest_path=mgmt_dir / "aico-manifest.json",
+                manifest={
+                    "tools": ["antigravity"],
+                    "worker_models": {
+                        "antigravity": {
+                            "high": {"model": "pro", "effort": ""},
+                            "middle": {"model": "flash", "effort": ""},
+                            "low": {"model": "", "effort": ""},
+                        }
+                    },
+                },
+            )
+            sync_plan = agents_sync.plan_sync(ctx, only="workers")
+            written_by_rel = {p.relative_to(repo_dir).as_posix(): content for p, content in sync_plan.writes}
+            high_fm, _ = parse_frontmatter(written_by_rel[".agents/agents/worker-high.md"])
+            assert high_fm is not None
+            self.assertEqual(list(high_fm.keys()), ["name", "description", "model", "subagent", "mainAgent", "tools"])
+            self.assertEqual(high_fm["model"], "pro")
+            self.assertEqual(high_fm["subagent"], "true")
+            self.assertEqual(high_fm["mainAgent"], "false")
+            self.assertIn("subagent: true\n", written_by_rel[".agents/agents/worker-high.md"])
+            self.assertIn("mainAgent: false\n", written_by_rel[".agents/agents/worker-high.md"])
+            self.assertEqual(high_fm["tools"], list(ANTIGRAVITY_WORKER_TOOLS))
+
+            low_fm, _ = parse_frontmatter(written_by_rel[".agents/agents/worker-low.md"])
+            assert low_fm is not None
+            self.assertEqual(list(low_fm.keys()), ["name", "description", "subagent", "mainAgent", "tools"])
+            self.assertNotIn("model", low_fm)
+            self.assertNotIn("effort", low_fm)
+            self.assertEqual(low_fm["tools"], list(ANTIGRAVITY_WORKER_TOOLS))
+
+        # Copilot uses reasoning-effort instead of effort and omits Antigravity-only fields
         cp_md = _render_markdown_worker(
             "worker-middle", "desc", "# body\n", "claude-opus-5.5", "medium", effort_key="reasoning-effort"
         )
         self.assertIn("model: claude-opus-5.5", cp_md)
         self.assertIn("reasoning-effort: medium", cp_md)
         self.assertNotIn("\neffort:", cp_md)
+        self.assertNotIn("subagent:", cp_md)
+        self.assertNotIn("mainAgent:", cp_md)
 
         # validate_manifest produces 0 warnings when antigravity effort == "" and others set
         manifest = {
