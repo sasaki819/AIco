@@ -4,7 +4,9 @@
 
 ## 進行中（active）
 
-該当する記録はない。
+| ID | タイトル | 状態 | フェーズ | 作業ブランチ | 親チケット | 更新日時 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| [20261204-225256-ticket-progress-choice-presentation](20261204-225256-ticket-progress-choice-presentation/index.md) | 進行案内の選択肢提示にクライアント指定形式を許可する | open | drafting / working | feature/20261204-225256-ticket-progress-choice-presentation | - | 2026-12-04 22:52:56 |
 
 ## 完了・中止（closed）
 
