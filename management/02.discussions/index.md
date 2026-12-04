@@ -5,6 +5,7 @@
 | ID | タイトル | 状態 | 更新日時 |
 | :--- | :--- | :--- | :--- |
 | [20261204-225211-discussion-progress-choice-presentation](20261204-225211-discussion-progress-choice-presentation.md) | 進行案内における選択肢の提示方式 | done | 2026-12-04 22:52:56 |
+| [20261204-130001-discussion-release-via-runbook](20261204-130001-discussion-release-via-runbook.md) | 新バージョンリリース対応の Runbook 化検討 | done | 2026-12-04 20:39:14 |
 | [20261204-015540-discussion-antigravity-subagent-compat](20261204-015540-discussion-antigravity-subagent-compat.md) | Antigravity（正規 CLI・ACP ハーネス）におけるサブエージェント互換性と運用方針の整理 | done | 2026-12-04 02:01:35 |
 | [20261203-090149-discussion-tips-avoid-reinventing-the-wheel](20261203-090149-discussion-tips-avoid-reinventing-the-wheel.md) | docs/01.tips への「車輪の再発明を防ぐ」コミュニケーション術の追加検討 | done | 2026-12-03 09:09:22 |
 | [20261203-004941-discussion-improve-docs-tips](20261203-004941-discussion-improve-docs-tips.md) | docs/01.tips のコピペ可能なガイドへの改善 | done | 2026-12-03 01:18:11 |
