@@ -4,7 +4,10 @@
 
 ## 進行中（active）
 
-該当する記録はない。
+| ID | タイトル | 状態 | フェーズ | 作業ブランチ | 親チケット | 更新日時 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| [20261204-220008-ticket-skill-project-override-overlay](20261204-220008-ticket-skill-project-override-overlay/index.md) | スキル別プロジェクト固有オーバーレイ自動注入機構の導入 | open | drafting / working | feature/20261204-220008-ticket-skill-project-override-overlay | - | 2026-12-04 22:00:08 |
+| [20261204-220008-ticket-optional-skills-and-write-markdown](20261204-220008-ticket-optional-skills-and-write-markdown/index.md) | aico-write-markdown 刷新・優先順位明文化および optional_skills の導入 | open | drafting / working | feature/20261204-220008-ticket-optional-skills-and-write-markdown | - | 2026-12-04 22:00:08 |
 
 ## 完了・中止（closed）
 

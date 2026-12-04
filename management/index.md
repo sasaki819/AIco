@@ -8,9 +8,9 @@
 
 | 区分 | 件数（状態内訳） | 一覧 |
 | :--- | :--- | :--- |
-| 議事録 | active: 0 / closed: 5 | [02.discussions/index.md](02.discussions/index.md) |
-| ADR | accepted: 1 / open: 0 / その他: 0 | [03.adr/index.md](03.adr/index.md) |
-| チケット | active: 0 / closed: 7 | [04.tickets/index.md](04.tickets/index.md) |
+| 議事録 | active: 0 / closed: 6 | [02.discussions/index.md](02.discussions/index.md) |
+| ADR | accepted: 2 / open: 0 / その他: 0 | [03.adr/index.md](03.adr/index.md) |
+| チケット | active: 2 / closed: 7 | [04.tickets/index.md](04.tickets/index.md) |
 | Runbook | 2件 | [05.runbooks/index.md](05.runbooks/index.md) |
 
 <!-- AICO:AUTO:END:summary -->
@@ -19,6 +19,9 @@
 
 <!-- AICO:AUTO:BEGIN:active-tickets -->
 
-該当する記録はない。
+| ID | タイトル | 状態 | フェーズ | 作業ブランチ | 更新日時 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| [20261204-220008-ticket-skill-project-override-overlay](04.tickets/20261204-220008-ticket-skill-project-override-overlay/index.md) | スキル別プロジェクト固有オーバーレイ自動注入機構の導入 | open | drafting / working | feature/20261204-220008-ticket-skill-project-override-overlay | 2026-12-04 22:00:08 |
+| [20261204-220008-ticket-optional-skills-and-write-markdown](04.tickets/20261204-220008-ticket-optional-skills-and-write-markdown/index.md) | aico-write-markdown 刷新・優先順位明文化および optional_skills の導入 | open | drafting / working | feature/20261204-220008-ticket-optional-skills-and-write-markdown | 2026-12-04 22:00:08 |
 
 <!-- AICO:AUTO:END:active-tickets -->
