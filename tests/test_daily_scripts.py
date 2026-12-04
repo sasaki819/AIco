@@ -656,6 +656,11 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
             self.assertTrue((repo / ".claude" / "skills" / "my-custom" / "SKILL.md").is_file())
             self.assertTrue((repo / ".github" / "skills" / "my-custom" / "SKILL.md").is_file())
             self.assertTrue(custom_agent.is_file())
+            ag_low_empty = (repo / ".agents" / "agents" / "worker-low.md").read_text(encoding="utf-8")
+            self.assertNotIn("\nmodel:", ag_low_empty)
+            self.assertIn("subagent: true", ag_low_empty)
+            self.assertIn("mainAgent: false", ag_low_empty)
+            self.assertIn("  - run_command", ag_low_empty)
 
             # Idempotent 2nd run + --check returns 0
             p_sync2 = run_script(repo, "sync_agents.py", "--json")
