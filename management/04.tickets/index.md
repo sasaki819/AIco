@@ -4,14 +4,13 @@
 
 ## 進行中（active）
 
-| ID | タイトル | 状態 | フェーズ | 作業ブランチ | 親チケット | 更新日時 |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| [20261204-020109-ticket-antigravity-subagent-compat](20261204-020109-ticket-antigravity-subagent-compat/index.md) | Antigravity（正規 CLI・ACP ハーネス）のサブエージェント互換性改善と運用方針反映 | open | drafting / working | feature/20261204-020109-ticket-antigravity-subagent-compat | - | 2026-12-04 02:01:09 |
+該当する記録はない。
 
 ## 完了・中止（closed）
 
 | ID | タイトル | 状態 | フェーズ | 作業ブランチ | 親チケット | 更新日時 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| [20261204-020109-ticket-antigravity-subagent-compat](20261204-020109-ticket-antigravity-subagent-compat/index.md) | Antigravity（正規 CLI・ACP ハーネス）のサブエージェント互換性改善と運用方針反映 | done | closing / done | feature/20261204-020109-ticket-antigravity-subagent-compat | - | 2026-12-04 11:37:05 |
 | [20261203-225030-ticket-compact-agents-md](20261203-225030-ticket-compact-agents-md/index.md) | AGENTS.md のコンパクト化 | done | closing / done | feature/20261203-225030-ticket-compact-agents-md | - | 2026-12-04 00:29:06 |
 | [20261203-011811-ticket-improve-docs-tips](20261203-011811-ticket-improve-docs-tips/index.md) | docs/01.tips のコピペ可能なガイドへの改善 | done | closing / done | feature/20261203-011811-ticket-improve-docs-tips | - | 2026-12-03 02:03:09 |
 | [20261202-003657-ticket-prevent-scripts-pycache-pollution](20261202-003657-ticket-prevent-scripts-pycache-pollution/index.md) | 導入先での management/scripts/_lib/__pycache__/ 生成・初回コミット混入の防止と診断対応 | done | closing / done | feature/20261202-003657-ticket-prevent-scripts-pycache-pollution | - | 2026-12-03 02:13:44 |
