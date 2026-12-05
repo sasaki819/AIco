@@ -117,7 +117,7 @@ AI の作文能力は協業の品質に直結します。
 | **GitHub Copilot** | `~/.copilot/skills/write-markdown/SKILL.md` |
 
 ※スキルを配置したうえで、`AGENTS.md` 側へ呼び出し指示を追記します（設定行は [AGENTS.md おすすめ設定](recommended-agents-md.md) の「ドキュメント・Markdown作成」を参照）。  
-※AIco 導入済みプロジェクトでは、管理記録向けの組み込みスキル `aico-markdown-write` が別途提供されています。  
+※AIco 導入済みプロジェクトでは、管理記録向けの組み込みスキル `aico-write-markdown` が提供されています（プロジェクト固有の Markdown 規約・スキルがある場合はそちらが優先され、`optional_skills` で無効化することもできます）。  
 `write-markdown` はプロジェクトを問わず個人の普段使いに適用する汎用スキル例として使い分けてください。
 
 ### 自作する前に既存の仕組みを確認する（車輪の再発明を防ぐ）

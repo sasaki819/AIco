@@ -475,6 +475,18 @@ def _run_upgrade(
     if cur_t > tgt_t:
         raise UpgradeError(f"ダウングレードは禁止されています（現在: v{current_ver}, 目標: v{target_ver}）")
 
+    if "optional_skills" in cur_manifest:
+        cur_opt_raw = cur_manifest["optional_skills"]
+        if not isinstance(cur_opt_raw, dict):
+            raise UpgradeError(
+                f"導入先の optional_skills はオブジェクト（dict）である必要があります: {type(cur_opt_raw).__name__}"
+            )
+        for k, v in cur_opt_raw.items():
+            if not isinstance(v, bool):
+                raise UpgradeError(
+                    f"導入先の optional_skills['{k}'] は真偽値（bool）である必要があります: {v!r}"
+                )
+
     # Branch guard
     integ = str(cur_manifest.get("integration_branch", "")).strip()
     br_proc = _run_git(["rev-parse", "--abbrev-ref", "HEAD"], repo_root)
@@ -512,13 +524,25 @@ def _run_upgrade(
     if _write_text_atomic(agents_dst, new_agents, dry_run=dry_run):
         changed.append("AGENTS.md")
 
-    # 2b. .agents/skills/aico-* mirror (preserve non-aico custom skills)
+    # 2b. .agents/skills/aico-* mirror (core skills only; optional skills are managed via templates/optional-skills + sync_agents)
     skills_src = template_dir / ".agents" / "skills"
     skills_dst = repo_root / ".agents" / "skills"
-    template_aico_skills = sorted(
+    template_core_skills = sorted(
         p.name for p in skills_src.iterdir() if p.is_dir() and p.name.startswith("aico-")
     )
-    for skill_name in template_aico_skills:
+    opt_tpl_dir = template_dir / "management" / "templates" / "optional-skills"
+    template_optional_skills: set[str] = set()
+    if opt_tpl_dir.is_dir():
+        for p in opt_tpl_dir.glob("*.md"):
+            if p.is_file() and p.stem.startswith("aico-"):
+                template_optional_skills.add(p.stem)
+    tpl_opt_cfg = tpl_manifest.get("optional_skills")
+    if isinstance(tpl_opt_cfg, dict):
+        for k in tpl_opt_cfg:
+            if isinstance(k, str) and k.startswith("aico-"):
+                template_optional_skills.add(k)
+
+    for skill_name in template_core_skills:
         changed.extend(
             _mirror_tree(
                 skills_src / skill_name,
@@ -528,8 +552,9 @@ def _run_upgrade(
             )
         )
     if skills_dst.is_dir():
+        known_aico_skills = set(template_core_skills) | template_optional_skills
         for existing in sorted(skills_dst.iterdir()):
-            if existing.is_dir() and existing.name.startswith("aico-") and existing.name not in template_aico_skills:
+            if existing.is_dir() and existing.name.startswith("aico-") and existing.name not in known_aico_skills:
                 obsolete_files = sorted(p for p in existing.rglob("*") if p.is_file())
                 for f in obsolete_files:
                     if not dry_run:
@@ -597,10 +622,26 @@ def _run_upgrade(
                         changed.append(rel)
             _eval_migration_hook(mig_name, "verify", mod.verify, mctx)
 
-    # Step 4: Update manifest version (preserving project-specific settings) + sync_agents + rebuild_indexes
+    # Step 4: Update manifest version (preserving project-specific settings & filling missing optional_skills) + sync_agents + rebuild_indexes
     updated_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     updated_manifest["aico_version"] = target_ver
     updated_manifest["schema_version"] = target_schema
+    if isinstance(tpl_opt_cfg, dict):
+        if "optional_skills" not in updated_manifest:
+            updated_manifest["optional_skills"] = dict(tpl_opt_cfg)
+        else:
+            cur_opt = updated_manifest["optional_skills"]
+            if not isinstance(cur_opt, dict):
+                raise UpgradeError(
+                    f"導入先の optional_skills はオブジェクト（dict）である必要があります: {type(cur_opt).__name__}"
+                )
+            merged_opt: dict[str, Any] = {}
+            for k, default_v in tpl_opt_cfg.items():
+                merged_opt[k] = cur_opt[k] if k in cur_opt else default_v
+            for k, v in cur_opt.items():
+                if k not in merged_opt:
+                    merged_opt[k] = v
+            updated_manifest["optional_skills"] = merged_opt
     manifest_text = json.dumps(updated_manifest, ensure_ascii=False, indent=2) + "\n"
     if _write_text_atomic(manifest_path, manifest_text, dry_run=dry_run):
         rel_m = _to_posix_rel(manifest_path, repo_root)

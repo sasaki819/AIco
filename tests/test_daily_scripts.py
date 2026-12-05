@@ -1130,5 +1130,183 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
             if shutil.which("uv") is not None:
                 self.assertEqual(p_doc_clean.returncode, 0, json.dumps(doc_clean, ensure_ascii=False, indent=2))
 
+    def test_optional_skills_init_toggle_sync_drift_and_doctor(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = setup_installed_repo(
+                Path(td) / "optproj",
+                integration_branch="main",
+                tools="claude,codex,antigravity,copilot",
+            )
+
+            # Initially all 6 optional skills are deployed in .agents, .claude, .github
+            for skill_name in (
+                "aico-write-markdown",
+                "aico-ticket-pr",
+                "aico-create-runbook",
+                "aico-runbook-run",
+                "aico-archive",
+                "aico-feedback",
+            ):
+                self.assertTrue((repo / ".agents" / "skills" / skill_name / "SKILL.md").is_file())
+                self.assertTrue((repo / ".claude" / "skills" / skill_name / "SKILL.md").is_file())
+                self.assertTrue((repo / ".github" / "skills" / skill_name / "SKILL.md").is_file())
+                self.assertTrue((repo / "management" / "templates" / "optional-skills" / f"{skill_name}.md").is_file())
+
+            # Validation errors: unknown skill name & overlap between --enable-skills and --disable-skills
+            self.assertEqual(
+                run_script(repo, "init.py", "--disable-skills", "aico-ticket-plan").returncode,
+                1,
+            )
+            self.assertEqual(
+                run_script(
+                    repo,
+                    "init.py",
+                    "--enable-skills",
+                    "aico-write-markdown",
+                    "--disable-skills",
+                    "aico-write-markdown",
+                ).returncode,
+                1,
+            )
+
+            # Disable 2 optional skills -> physically removed from all skill dirs, doctor passes
+            p_dis = run_script(
+                repo,
+                "init.py",
+                "--disable-skills",
+                "aico-write-markdown,aico-ticket-pr",
+                "--json",
+            )
+            self.assertEqual(p_dis.returncode, 0, p_dis.stdout + p_dis.stderr)
+            dis_d = parse_json_output(p_dis)
+            self.assertFalse(dis_d["data"]["optional_skills"]["aico-write-markdown"])
+            self.assertFalse(dis_d["data"]["optional_skills"]["aico-ticket-pr"])
+            self.assertTrue(dis_d["data"]["optional_skills"]["aico-feedback"])
+            for disabled in ("aico-write-markdown", "aico-ticket-pr"):
+                self.assertFalse((repo / ".agents" / "skills" / disabled).exists())
+                self.assertFalse((repo / ".claude" / "skills" / disabled).exists())
+                self.assertFalse((repo / ".github" / "skills" / disabled).exists())
+                # Backup original remains untouched for offline restore
+                self.assertTrue((repo / "management" / "templates" / "optional-skills" / f"{disabled}.md").is_file())
+            self.assertTrue((repo / ".agents" / "skills" / "aico-feedback" / "SKILL.md").is_file())
+
+            p_doc_ok = run_script(repo, "doctor.py", "--json")
+            self.assertEqual(p_doc_ok.returncode, 0, p_doc_ok.stdout + p_doc_ok.stderr)
+
+            # Drift 1: leftover disabled skill in .agents/skills/ is caught by sync_agents --check & doctor
+            leftover = repo / ".agents" / "skills" / "aico-write-markdown" / "SKILL.md"
+            leftover.parent.mkdir(parents=True, exist_ok=True)
+            leftover.write_text("---\nname: aico-write-markdown\ndescription: stray\n---\n", encoding="utf-8")
+            self.assertEqual(run_script(repo, "sync_agents.py", "--check").returncode, 1)
+            p_doc_drift1 = run_script(repo, "doctor.py", "--json")
+            self.assertEqual(p_doc_drift1.returncode, 1)
+            self.assertTrue(any("aico-write-markdown" in e for e in parse_json_output(p_doc_drift1)["errors"]))
+
+            # sync_agents cleans up leftover disabled skill
+            self.assertEqual(run_script(repo, "sync_agents.py").returncode, 0)
+            self.assertFalse((repo / ".agents" / "skills" / "aico-write-markdown").exists())
+
+            # Drift 2: tampering an enabled optional skill is caught and restored from backup template
+            fb_md = repo / ".agents" / "skills" / "aico-feedback" / "SKILL.md"
+            tpl_fb = (repo / "management" / "templates" / "optional-skills" / "aico-feedback.md").read_text(encoding="utf-8")
+            fb_md.write_text(tpl_fb + "\nTAMPERED\n", encoding="utf-8")
+            self.assertEqual(run_script(repo, "sync_agents.py", "--check").returncode, 1)
+            self.assertEqual(run_script(repo, "sync_agents.py").returncode, 0)
+            self.assertEqual(fb_md.read_text(encoding="utf-8"), tpl_fb)
+            self.assertEqual(
+                (repo / ".claude" / "skills" / "aico-feedback" / "SKILL.md").read_text(encoding="utf-8"),
+                tpl_fb,
+            )
+
+            # Offline re-enable via init --enable-skills restores exact content to all tool dirs
+            p_en = run_script(repo, "init.py", "--enable-skills", "aico-write-markdown", "--json")
+            self.assertEqual(p_en.returncode, 0, p_en.stdout + p_en.stderr)
+            tpl_wm = (repo / "management" / "templates" / "optional-skills" / "aico-write-markdown.md").read_text(encoding="utf-8")
+            for base_dir in (".agents", ".claude", ".github"):
+                restored = repo / base_dir / "skills" / "aico-write-markdown" / "SKILL.md"
+                self.assertTrue(restored.is_file())
+                self.assertEqual(restored.read_text(encoding="utf-8"), tpl_wm)
+            self.assertFalse((repo / ".agents" / "skills" / "aico-ticket-pr").exists())
+
+            # Missing backup original triggers ERROR in doctor category 2 without crashing
+            (repo / "management" / "templates" / "optional-skills" / "aico-archive.md").unlink()
+            p_doc_miss = run_script(repo, "doctor.py", "--json")
+            self.assertEqual(p_doc_miss.returncode, 1)
+            miss_d = parse_json_output(p_doc_miss)
+            self.assertTrue(any("退避原本が存在しません" in e for e in miss_d["errors"]), miss_d["errors"])
+
+    def test_optional_skills_regression_empty_subdir_and_init_prevalidation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = setup_installed_repo(
+                Path(td) / "regproj",
+                integration_branch="main",
+                tools="codex",
+            )
+            # Enable claude + copilot + codex, disable aico-write-markdown
+            p_init = run_script(
+                repo,
+                "init.py",
+                "--tools",
+                "claude,codex,copilot",
+                "--disable-skills",
+                "aico-write-markdown",
+                "--json",
+            )
+            self.assertEqual(p_init.returncode, 0, p_init.stdout + p_init.stderr)
+
+            # Finding 001-A: disabled skill has BOTH a file and nested empty subdirs -> single sync cleans up completely
+            for base_dir in (".agents", ".claude", ".github"):
+                skill_root = repo / base_dir / "skills" / "aico-write-markdown"
+                (skill_root / "references" / "nested").mkdir(parents=True, exist_ok=True)
+                (skill_root / "SKILL.md").write_text("---\nname: aico-write-markdown\ndescription: stray\n---\n", encoding="utf-8")
+
+            self.assertEqual(run_script(repo, "sync_agents.py", "--check").returncode, 1)
+            p_sync1 = run_script(repo, "sync_agents.py", "--json")
+            self.assertEqual(p_sync1.returncode, 0, p_sync1.stdout + p_sync1.stderr)
+            for base_dir in (".agents", ".claude", ".github"):
+                self.assertFalse((repo / base_dir / "skills" / "aico-write-markdown").exists())
+            self.assertEqual(run_script(repo, "sync_agents.py", "--check").returncode, 0)
+            p_doc1 = run_script(repo, "doctor.py", "--json")
+            self.assertEqual(p_doc1.returncode, 0, p_doc1.stdout + p_doc1.stderr)
+
+            # Finding 001-B: disabled skill has ONLY an empty subdir -> single sync cleans up completely
+            (repo / ".agents" / "skills" / "aico-write-markdown" / "empty_only").mkdir(parents=True, exist_ok=True)
+            self.assertEqual(run_script(repo, "sync_agents.py", "--check").returncode, 1)
+            self.assertEqual(run_script(repo, "sync_agents.py").returncode, 0)
+            self.assertFalse((repo / ".agents" / "skills" / "aico-write-markdown").exists())
+            self.assertEqual(run_script(repo, "sync_agents.py", "--check").returncode, 0)
+
+            # Finding 002-A: missing backup original prevents init.py from mutating manifest
+            tpl_wm = repo / "management" / "templates" / "optional-skills" / "aico-write-markdown.md"
+            tpl_backup = tpl_wm.read_text(encoding="utf-8")
+            tpl_wm.unlink()
+            manifest_path = repo / "management" / "aico-manifest.json"
+            manifest_before = manifest_path.read_text(encoding="utf-8")
+            p_fail_tpl = run_script(repo, "init.py", "--enable-skills", "aico-write-markdown", "--json")
+            self.assertEqual(p_fail_tpl.returncode, 1)
+            self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest_before)
+            tpl_wm.write_text(tpl_backup, encoding="utf-8", newline="\n")
+
+            # Finding 002-B: CLAUDE.md custom conflict prevents init.py from mutating manifest or writing pr_template
+            # First disable claude so CLAUDE.md can be created with custom user content
+            self.assertEqual(run_script(repo, "init.py", "--tools", "codex").returncode, 0)
+            claude_md = repo / "CLAUDE.md"
+            claude_md.write_text("# Custom CLAUDE instructions without markers\n", encoding="utf-8", newline="\n")
+            manifest_before_claude = manifest_path.read_text(encoding="utf-8")
+            pr_tpl = repo / ".github" / "pull_request_template.md"
+            self.assertFalse(pr_tpl.exists())
+            p_fail_claude = run_script(
+                repo,
+                "init.py",
+                "--tools",
+                "claude,codex",
+                "--pr-template",
+                ".github/pull_request_template.md",
+                "--json",
+            )
+            self.assertEqual(p_fail_claude.returncode, 1)
+            self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest_before_claude)
+            self.assertFalse(pr_tpl.exists())
+
 if __name__ == "__main__":
     unittest.main()

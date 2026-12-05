@@ -11,6 +11,14 @@
     "antigravity",
     "copilot"
   ],
+  "optional_skills": {
+    "aico-write-markdown": true,
+    "aico-ticket-pr": true,
+    "aico-create-runbook": true,
+    "aico-runbook-run": true,
+    "aico-archive": true,
+    "aico-feedback": true
+  },
   "worker_models": {
     "claude": {
       "high": {

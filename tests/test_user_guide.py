@@ -165,5 +165,72 @@ class TestUserGuideSyncAndQuality(unittest.TestCase):
         ):
             self.assertIn(expected, ga_lines)
 
+    def test_optional_skills_single_source_and_rename_consistency(self) -> None:
+        from _lib.frontmatter import parse_frontmatter
+        from _lib.manifest import OPTIONAL_SKILLS
+
+        core_dir = REPO_ROOT / "template" / ".agents" / "skills"
+        opt_dir = REPO_ROOT / "template" / "management" / "templates" / "optional-skills"
+
+        core_names = sorted(p.name for p in core_dir.iterdir() if p.is_dir())
+        self.assertEqual(len(core_names), 15, core_names)
+        self.assertNotIn("aico-markdown-write", core_names)
+        for opt_name in OPTIONAL_SKILLS:
+            self.assertNotIn(opt_name, core_names, f"Optional skill {opt_name} must not be duplicated in template/.agents/skills/")
+
+        opt_files = sorted(p.stem for p in opt_dir.glob("*.md") if p.is_file())
+        self.assertEqual(opt_files, sorted(OPTIONAL_SKILLS))
+        for opt_name in OPTIONAL_SKILLS:
+            opt_file = opt_dir / f"{opt_name}.md"
+            self.assertEqual(check_utf8_lf(opt_file), [], f"UTF-8/LF issue in {opt_file}")
+            text = opt_file.read_text(encoding="utf-8")
+            for term in FORBIDDEN_TERMS:
+                self.assertNotIn(term, text, f"Forbidden term {term!r} found in {opt_name}.md")
+            fm, _ = parse_frontmatter(text)
+            assert fm is not None
+            self.assertEqual(fm.get("name"), opt_name)
+            self.assertTrue(isinstance(fm.get("description"), str) and fm["description"].strip())
+
+        agents_text = (REPO_ROOT / "template" / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn("優先順位", agents_text)
+        self.assertIn("二重適用", agents_text)
+        self.assertIn("optional_skills", agents_text)
+
+        cs_text = (REPO_ROOT / "docs" / "04.user-guide" / "03.cheatsheet.md").read_text(encoding="utf-8")
+        self.assertIn("aico-write-markdown", cs_text)
+        self.assertNotIn("aico-markdown-write", cs_text)
+        self.assertIn("optional_skills", cs_text)
+
+        ug_text = (REPO_ROOT / "docs" / "04.user-guide" / "04.user-guide.md").read_text(encoding="utf-8")
+        self.assertIn("aico-write-markdown", ug_text)
+        self.assertIn("--disable-skills", ug_text)
+        self.assertIn("二重適用", ug_text)
+
+        # Finding 004: all 10 markdown-referencing skills explicitly forbid double-application
+        ref_skill_paths = [
+            core_dir / name / "SKILL.md"
+            for name in (
+                "aico-create-adr",
+                "aico-create-ticket",
+                "aico-discuss",
+                "aico-review-fix",
+                "aico-review",
+                "aico-ticket-plan",
+            )
+        ] + [
+            opt_dir / f"{name}.md"
+            for name in (
+                "aico-create-runbook",
+                "aico-feedback",
+                "aico-runbook-run",
+                "aico-ticket-pr",
+            )
+        ]
+        for sp in ref_skill_paths:
+            stext = sp.read_text(encoding="utf-8")
+            self.assertIn("aico-write-markdown", stext, f"Missing aico-write-markdown ref in {sp}")
+            self.assertNotIn("aico-markdown-write", stext, f"Legacy aico-markdown-write ref in {sp}")
+            self.assertIn("二重適用しない", stext, f"Missing no-double-application wording in {sp}")
+
 if __name__ == "__main__":
     unittest.main()
