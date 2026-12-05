@@ -7,13 +7,13 @@
 | ID | タイトル | 状態 | フェーズ | 作業ブランチ | 親チケット | 更新日時 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | [20261204-220008-ticket-skill-project-override-overlay](20261204-220008-ticket-skill-project-override-overlay/index.md) | スキル別プロジェクト固有オーバーレイ自動注入機構の導入 | open | drafting / working | feature/20261204-220008-ticket-skill-project-override-overlay | - | 2026-12-04 22:00:08 |
-| [20261204-220008-ticket-optional-skills-and-write-markdown](20261204-220008-ticket-optional-skills-and-write-markdown/index.md) | aico-write-markdown 刷新・優先順位明文化および optional_skills の導入 | open | drafting / working | feature/20261204-220008-ticket-optional-skills-and-write-markdown | - | 2026-12-04 22:00:08 |
 
 ## 完了・中止（closed）
 
 | ID | タイトル | 状態 | フェーズ | 作業ブランチ | 親チケット | 更新日時 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | [20261204-225256-ticket-progress-choice-presentation](20261204-225256-ticket-progress-choice-presentation/index.md) | 進行案内の選択肢提示にクライアント指定形式を許可する | done | closing / done | feature/20261204-225256-ticket-progress-choice-presentation | - | 2026-12-05 00:28:16 |
+| [20261204-220008-ticket-optional-skills-and-write-markdown](20261204-220008-ticket-optional-skills-and-write-markdown/index.md) | aico-write-markdown 刷新・優先順位明文化および optional_skills の導入 | done | closing / done | feature/20261204-220008-ticket-optional-skills-and-write-markdown | - | 2026-12-05 20:27:37 |
 | [20261204-020109-ticket-antigravity-subagent-compat](20261204-020109-ticket-antigravity-subagent-compat/index.md) | Antigravity（正規 CLI・ACP ハーネス）のサブエージェント互換性改善と運用方針反映 | done | closing / done | feature/20261204-020109-ticket-antigravity-subagent-compat | - | 2026-12-04 11:37:05 |
 | [20261203-225030-ticket-compact-agents-md](20261203-225030-ticket-compact-agents-md/index.md) | AGENTS.md のコンパクト化 | done | closing / done | feature/20261203-225030-ticket-compact-agents-md | - | 2026-12-04 00:29:06 |
 | [20261203-011811-ticket-improve-docs-tips](20261203-011811-ticket-improve-docs-tips/index.md) | docs/01.tips のコピペ可能なガイドへの改善 | done | closing / done | feature/20261203-011811-ticket-improve-docs-tips | - | 2026-12-03 02:03:09 |
