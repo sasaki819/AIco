@@ -250,10 +250,11 @@ def _perform_install(
 
     mgmt_src = template_dir / "management"
     skills_src = template_dir / ".agents" / "skills"
+    opt_skills_src = mgmt_src / "templates" / "optional-skills"
     tools_src = template_dir / "tools"
     agents_src = template_dir / "AGENTS.md"
 
-    for req in (mgmt_src, skills_src, tools_src, agents_src):
+    for req in (mgmt_src, skills_src, opt_skills_src, tools_src, agents_src):
         if not req.exists():
             raise InstallError(f"配布元の必須テンプレートが欠損しています: {req}")
 
@@ -321,7 +322,7 @@ def _perform_install(
             if _copy_template_file(src_file, dst_file, dry_run=dry_run, executable=is_exec):
                 changed.append(_to_posix_rel(dst_file, repo_root))
 
-    # 2. Copy template/.agents/skills/aico-* -> <repo_root>/.agents/skills/
+    # 2. Copy template/.agents/skills/aico-* (core skills) -> <repo_root>/.agents/skills/
     for skill_dir in sorted(p for p in skills_src.iterdir() if p.is_dir() and p.name.startswith("aico-")):
         for src_file in sorted(skill_dir.rglob("*")):
             if not src_file.is_file():
@@ -330,6 +331,19 @@ def _perform_install(
             dst_file = skills_dst_root / rel
             if _copy_template_file(src_file, dst_file, dry_run=dry_run):
                 changed.append(_to_posix_rel(dst_file, repo_root))
+
+    # 2b. Deploy enabled optional skills from templates/optional-skills/<name>.md -> .agents/skills/<name>/SKILL.md
+    tpl_manifest = json.loads((mgmt_src / "aico-manifest.json").read_text(encoding="utf-8"))
+    tpl_opt_skills = tpl_manifest.get("optional_skills")
+    if isinstance(tpl_opt_skills, dict):
+        for skill_name, is_enabled in sorted(tpl_opt_skills.items()):
+            if is_enabled is True:
+                src_opt = opt_skills_src / f"{skill_name}.md"
+                if not src_opt.is_file():
+                    raise InstallError(f"配布元のオプショナルスキル原本が欠損しています: {src_opt}")
+                dst_opt = skills_dst_root / skill_name / "SKILL.md"
+                if _copy_template_file(src_opt, dst_opt, dry_run=dry_run):
+                    changed.append(_to_posix_rel(dst_opt, repo_root))
 
     # 3. Copy tools/aico.sh & tools/aico.bat (with custom management_root rewrite)
     for wrapper_name, is_bat, is_exec, eol in (
@@ -357,7 +371,6 @@ def _perform_install(
     if _write_text_atomic(agents_dst, new_agents, dry_run=dry_run):
         changed.append("AGENTS.md")
 
-    tpl_manifest = json.loads((mgmt_src / "aico-manifest.json").read_text(encoding="utf-8"))
     meta = {
         "aico_version": tpl_manifest.get("aico_version", AICO_VERSION),
         "management_root": management_root,

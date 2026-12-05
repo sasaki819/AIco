@@ -12,7 +12,7 @@ from typing import Any
 from .cli import AicoError, to_posix_rel
 from .frontmatter import dump_frontmatter, parse_frontmatter
 from .fs import read_text_utf8, write_text_atomic
-from .manifest import ALLOWED_TOOLS, WORKER_LEVELS, AicoContext
+from .manifest import ALLOWED_TOOLS, OPTIONAL_SKILLS, WORKER_LEVELS, AicoContext, resolve_optional_skills
 
 CLAUDE_MD_EXPECTED = "@AGENTS.md\n"
 ANTIGRAVITY_WORKER_TOOLS: tuple[str, ...] = (
@@ -29,6 +29,8 @@ ANTIGRAVITY_WORKER_TOOLS: tuple[str, ...] = (
 class SyncPlan:
     writes: list[tuple[Path, str]] = field(default_factory=list)
     deletes: list[Path] = field(default_factory=list)
+    delete_dirs: list[Path] = field(default_factory=list)
+    cleanup_dirs: list[Path] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
 
@@ -112,20 +114,66 @@ def _worker_target_path(repo_root: Path, tool: str, level: str) -> Path:
     raise AicoError(f"未対応のツールです: {tool}")
 
 
-def _plan_skills_mirror(src_dir: Path, dst_dir: Path, plan: SyncPlan) -> None:
-    if not src_dir.is_dir():
-        return
-    src_files: dict[str, Path] = {}
-    for p in sorted(src_dir.rglob("*")):
-        if "__pycache__" in p.parts:
-            continue
-        if p.is_file():
-            rel = p.relative_to(src_dir).as_posix()
-            src_files[rel] = p
+def _plan_optional_skills(
+    repo: Path,
+    mgmt: Path,
+    manifest: dict[str, Any],
+    plan: SyncPlan,
+) -> dict[str, str]:
+    """Plan optional skill deploy/removal in .agents/skills/ and return effective skills file map."""
+    opt_map = resolve_optional_skills(manifest, strict=True)
+    src_skills = repo / ".agents" / "skills"
+    opt_tpl_dir = mgmt / "templates" / "optional-skills"
 
-    for rel, src_file in sorted(src_files.items()):
+    effective_skills: dict[str, str] = {}
+    if src_skills.is_dir():
+        for p in sorted(src_skills.rglob("*")):
+            if "__pycache__" in p.parts:
+                continue
+            if p.is_file():
+                rel = p.relative_to(src_skills).as_posix()
+                effective_skills[rel] = read_text_utf8(p)
+
+    for skill_name in OPTIONAL_SKILLS:
+        skill_dir = src_skills / skill_name
+        prefix = f"{skill_name}/"
+        if opt_map[skill_name]:
+            tpl_file = opt_tpl_dir / f"{skill_name}.md"
+            if not tpl_file.is_file():
+                raise AicoError(f"オプショナルスキルの原本が見つかりません: {tpl_file}")
+            expected_content = read_text_utf8(tpl_file)
+            rel_md = f"{skill_name}/SKILL.md"
+            dst_md = skill_dir / "SKILL.md"
+            if not dst_md.is_file() or read_text_utf8(dst_md) != expected_content:
+                plan.writes.append((dst_md, expected_content))
+            if skill_dir.is_dir():
+                for extra in sorted(skill_dir.rglob("*")):
+                    if extra.is_file() and extra != dst_md:
+                        plan.deletes.append(extra)
+            for rel in [k for k in list(effective_skills.keys()) if k.startswith(prefix) and k != rel_md]:
+                del effective_skills[rel]
+            effective_skills[rel_md] = expected_content
+        else:
+            for rel in [k for k in list(effective_skills.keys()) if k.startswith(prefix)]:
+                del effective_skills[rel]
+            if skill_dir.is_dir():
+                existing_files = [p for p in sorted(skill_dir.rglob("*")) if p.is_file()]
+                if existing_files:
+                    plan.deletes.extend(existing_files)
+                    plan.cleanup_dirs.append(skill_dir)
+                else:
+                    plan.delete_dirs.append(skill_dir)
+
+    return effective_skills
+
+
+def _plan_skills_mirror_from_map(
+    effective_skills: dict[str, str],
+    dst_dir: Path,
+    plan: SyncPlan,
+) -> None:
+    for rel, content in sorted(effective_skills.items()):
         dst_file = dst_dir / rel
-        content = read_text_utf8(src_file)
         if not dst_file.is_file() or read_text_utf8(dst_file) != content:
             plan.writes.append((dst_file, content))
 
@@ -133,7 +181,7 @@ def _plan_skills_mirror(src_dir: Path, dst_dir: Path, plan: SyncPlan) -> None:
         for p in sorted(dst_dir.rglob("*")):
             if p.is_file():
                 rel = p.relative_to(dst_dir).as_posix()
-                if rel not in src_files:
+                if rel not in effective_skills:
                     plan.deletes.append(p)
 
 
@@ -152,17 +200,28 @@ def plan_sync(ctx: AicoContext, *, only: str = "all") -> SyncPlan:
     enabled = set(ctx.manifest.get("tools", []))
     worker_models = ctx.manifest.get("worker_models", {})
 
-    # 1. Skills mirroring
+    # 1. Optional skills deployment/removal & skills mirroring
     if only in ("all", "skills"):
-        src_skills = repo / ".agents" / "skills"
+        opt_map = resolve_optional_skills(ctx.manifest, strict=True)
+        effective_skills = _plan_optional_skills(repo, mgmt, ctx.manifest, plan)
         for tool, dst in (
             ("claude", repo / ".claude" / "skills"),
             ("copilot", repo / ".github" / "skills"),
         ):
             if tool in enabled:
-                _plan_skills_mirror(src_skills, dst, plan)
+                _plan_skills_mirror_from_map(effective_skills, dst, plan)
+                for skill_name in OPTIONAL_SKILLS:
+                    if not opt_map[skill_name]:
+                        dst_skill_dir = dst / skill_name
+                        if dst_skill_dir.is_dir():
+                            if any(p.is_file() for p in dst_skill_dir.rglob("*")):
+                                plan.cleanup_dirs.append(dst_skill_dir)
+                            else:
+                                plan.delete_dirs.append(dst_skill_dir)
             else:
                 _plan_remove_tree(dst, plan)
+                if dst.is_dir():
+                    plan.cleanup_dirs.append(dst)
 
     # 2. Workers generation & cleanup
     if only in ("all", "workers"):
@@ -253,14 +312,39 @@ def _cleanup_empty_dirs(paths: list[Path], stop_roots: set[Path]) -> None:
                 cur = cur.parent
 
 
+def _cleanup_empty_subtrees(roots: list[Path], stop_roots: set[Path]) -> None:
+    for root_dir in roots:
+        if not root_dir.exists() or not root_dir.is_dir():
+            continue
+        subdirs = sorted(
+            (p for p in root_dir.rglob("*") if p.is_dir()),
+            key=lambda x: len(x.parts),
+            reverse=True,
+        )
+        for d in subdirs:
+            try:
+                d.rmdir()
+            except OSError:
+                pass
+        cur = root_dir
+        while cur not in stop_roots and cur.exists() and cur.is_dir():
+            try:
+                cur.rmdir()
+            except OSError:
+                break
+            cur = cur.parent
+
+
 def apply_sync(
     ctx: AicoContext,
     *,
     only: str = "all",
     dry_run: bool = False,
+    plan: SyncPlan | None = None,
 ) -> tuple[list[str], list[str], list[str]]:
     """Apply agent synchronization. Returns (changed_files, deleted_files, warnings)."""
-    plan = plan_sync(ctx, only=only)
+    if plan is None:
+        plan = plan_sync(ctx, only=only)
     changed: list[str] = []
     deleted: list[str] = []
 
@@ -276,9 +360,21 @@ def apply_sync(
             deleted_paths.append(path)
             deleted.append(to_posix_rel(path, ctx.repo_root))
 
+    for d in plan.delete_dirs:
+        if d.is_dir():
+            if not dry_run:
+                shutil.rmtree(d)
+            deleted.append(to_posix_rel(d, ctx.repo_root))
+
     if not dry_run and deleted_paths:
         _cleanup_empty_dirs(
             deleted_paths,
+            stop_roots={ctx.repo_root.resolve()},
+        )
+
+    if not dry_run and plan.cleanup_dirs:
+        _cleanup_empty_subtrees(
+            plan.cleanup_dirs,
             stop_roots={ctx.repo_root.resolve()},
         )
 
@@ -293,4 +389,6 @@ def check_sync_drift(ctx: AicoContext, *, only: str = "all") -> tuple[list[str],
         drifts.append(f"要作成／更新: {to_posix_rel(path, ctx.repo_root)}")
     for path in plan.deletes:
         drifts.append(f"要削除: {to_posix_rel(path, ctx.repo_root)}")
+    for d in plan.delete_dirs:
+        drifts.append(f"要削除: {to_posix_rel(d, ctx.repo_root)}")
     return drifts, plan.warnings

@@ -461,6 +461,58 @@ class TestAgentsSyncRenderers(unittest.TestCase):
             b_errs, _ = validate_manifest(bad_m)
             self.assertTrue(b_errs, f"Expected error for pr_template={bad_pt!r}")
 
+    def test_optional_skills_validation_and_resolution(self) -> None:
+        from _lib.cli import AicoError
+        from _lib.manifest import OPTIONAL_SKILLS, resolve_optional_skills, validate_manifest
+
+        base_manifest = {
+            "schema_version": 1,
+            "aico_version": "0.2.2",
+            "source_repository": "",
+            "management_root": "management",
+            "integration_branch": "main",
+            "tools": ["claude"],
+            "worker_models": {
+                t: {lvl: {"model": "m", "effort": "low"} for lvl in ("high", "middle", "low")}
+                for t in ("claude", "codex", "antigravity", "copilot")
+            },
+        }
+        # Missing optional_skills key is backward-compatible -> all True
+        errs, _ = validate_manifest(base_manifest)
+        self.assertEqual(errs, [])
+        self.assertEqual(resolve_optional_skills(base_manifest), {k: True for k in OPTIONAL_SKILLS})
+
+        # Partial optional_skills with False -> missing keys default to True
+        partial = dict(base_manifest, optional_skills={"aico-write-markdown": False, "aico-ticket-pr": False})
+        errs, _ = validate_manifest(partial)
+        self.assertEqual(errs, [])
+        resolved = resolve_optional_skills(partial)
+        self.assertFalse(resolved["aico-write-markdown"])
+        self.assertFalse(resolved["aico-ticket-pr"])
+        self.assertTrue(resolved["aico-archive"])
+        self.assertTrue(resolved["aico-feedback"])
+
+        # Unknown skill name -> ERROR
+        bad_key = dict(base_manifest, optional_skills={"aico-unknown": False})
+        errs, _ = validate_manifest(bad_key)
+        self.assertTrue(any("未知のスキル名" in e for e in errs), errs)
+        with self.assertRaises(AicoError):
+            resolve_optional_skills(bad_key, strict=True)
+
+        # Non-bool values (str / int / None) -> ERROR
+        for bad_val in ("false", 0, 1, None):
+            bad_type = dict(base_manifest, optional_skills={"aico-write-markdown": bad_val})
+            errs, _ = validate_manifest(bad_type)
+            self.assertTrue(any("真偽値" in e for e in errs), (bad_val, errs))
+            with self.assertRaises(AicoError):
+                resolve_optional_skills(bad_type, strict=True)
+
+        # Non-dict optional_skills -> ERROR
+        for bad_container in (["aico-write-markdown"], None, "aico-write-markdown"):
+            bad_obj = dict(base_manifest, optional_skills=bad_container)
+            errs, _ = validate_manifest(bad_obj)
+            self.assertTrue(any("オブジェクト" in e for e in errs), (bad_container, errs))
+
 
 if __name__ == "__main__":
     unittest.main()

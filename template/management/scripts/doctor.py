@@ -20,12 +20,12 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from _lib.agents_sync import CLAUDE_MD_EXPECTED, check_sync_drift
-from _lib.cli import EXIT_ERROR, EXIT_OK, add_common_args, emit_result, run_cli, to_posix_rel
+from _lib.cli import EXIT_ERROR, EXIT_OK, AicoError, add_common_args, emit_result, run_cli, to_posix_rel
 from _lib.frontmatter import parse_frontmatter
 from _lib.fs import check_utf8_lf, read_text_utf8
 from _lib.git_utils import branch_exists, get_current_branch, is_git_available, run_git
 from _lib.indexes import check_index_freshness
-from _lib.manifest import resolve_context, validate_manifest, validate_pr_template_path
+from _lib.manifest import OPTIONAL_SKILLS, resolve_context, validate_manifest, validate_pr_template_path
 from _lib.markdown_links import check_links_in_file, check_markdown_structure
 from _lib.markers import validate_markers
 from _lib.validation import (
@@ -282,8 +282,21 @@ def main() -> int:
                         "tools/aico.sh init --pr-template <パス> で雛形を配置するか、aico-manifest.json の pr_template を確認してください",
                     )
 
+    opt_tpl_dir = ctx.management_root / "templates" / "optional-skills"
+    for opt_skill in OPTIONAL_SKILLS:
+        opt_tpl = opt_tpl_dir / f"{opt_skill}.md"
+        if not opt_tpl.is_file():
+            cat2_issue = True
+            _add_item(
+                checks,
+                cat,
+                "ERROR",
+                f"オプショナルスキルの退避原本が存在しません: {to_posix_rel(opt_tpl, ctx.repo_root)}",
+                "tools/aico.sh update でテンプレートを復元するか、配布元の template/management/templates/optional-skills/ を確認してください",
+            )
+
     if not cat2_issue:
-        _add_item(checks, cat, "OK", "aico-manifest.json および worker_models は妥当です")
+        _add_item(checks, cat, "OK", "aico-manifest.json・worker_models および optional_skills は妥当です")
 
     # =========================================================================
     # Category 3: コンテキスト・配置構造
@@ -390,13 +403,18 @@ def main() -> int:
     # =========================================================================
     cat = "スキル・ワーカー同期"
     cat4_issue = False
-    drifts, sync_warns = check_sync_drift(ctx, only="all")
-    for d in drifts:
+    try:
+        drifts, sync_warns = check_sync_drift(ctx, only="all")
+    except AicoError as exc:
         cat4_issue = True
-        _add_item(checks, cat, "ERROR", f"同期ドリフト: {d}", "tools/aico.sh sync_agents を実行してください")
-    for w in sync_warns:
-        cat4_issue = True
-        _add_item(checks, cat, "WARN", w, "CLAUDE.md や設定を確認してください")
+        _add_item(checks, cat, "ERROR", f"同期状態の確認に失敗しました: {exc}", "aico-manifest.json やテンプレートを確認してください")
+    else:
+        for d in drifts:
+            cat4_issue = True
+            _add_item(checks, cat, "ERROR", f"同期ドリフト: {d}", "tools/aico.sh sync_agents を実行してください")
+        for w in sync_warns:
+            cat4_issue = True
+            _add_item(checks, cat, "WARN", w, "CLAUDE.md や設定を確認してください")
 
     if skills_root.is_dir():
         for sd in sorted(p for p in skills_root.iterdir() if p.is_dir()):
