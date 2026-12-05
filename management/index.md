@@ -8,7 +8,7 @@
 
 | 区分 | 件数（状態内訳） | 一覧 |
 | :--- | :--- | :--- |
-| 議事録 | active: 0 / closed: 6 | [02.discussions/index.md](02.discussions/index.md) |
+| 議事録 | active: 1 / closed: 6 | [02.discussions/index.md](02.discussions/index.md) |
 | ADR | accepted: 2 / open: 0 / その他: 0 | [03.adr/index.md](03.adr/index.md) |
 | チケット | active: 1 / closed: 8 | [04.tickets/index.md](04.tickets/index.md) |
 | Runbook | 2件 | [05.runbooks/index.md](05.runbooks/index.md) |

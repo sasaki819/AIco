@@ -4,6 +4,7 @@
 
 | ID | タイトル | 状態 | 更新日時 |
 | :--- | :--- | :--- | :--- |
+| [20261205-204527-discussion-git-rebase-and-index-conflict-handling](20261205-204527-discussion-git-rebase-and-index-conflict-handling.md) | Git リベース・マージ時の AIco 管理一覧競合解消と運用方針の検討 | in-progress | 2026-12-05 20:45:27 |
 | [20261204-225211-discussion-progress-choice-presentation](20261204-225211-discussion-progress-choice-presentation.md) | 進行案内における選択肢の提示方式 | done | 2026-12-04 22:52:56 |
 | [20261204-130001-discussion-release-via-runbook](20261204-130001-discussion-release-via-runbook.md) | 新バージョンリリース対応の Runbook 化検討 | done | 2026-12-04 20:39:14 |
 | [20261204-124630-discussion-skill-customization-and-write-markdown](20261204-124630-discussion-skill-customization-and-write-markdown.md) | aico-write-markdown 刷新・衝突対策およびスキル別プロジェクト固有チューニングの検討 | done | 2026-12-04 22:00:08 |
