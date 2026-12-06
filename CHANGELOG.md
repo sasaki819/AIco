@@ -2,6 +2,51 @@
 
 AIco のバージョン履歴を記録する。バージョニングはセマンティックバージョニング（`MAJOR.MINOR.PATCH`、Git タグ `vMAJOR.MINOR.PATCH`）に従う。
 
+## [v0.3.0] - 2026-12-06
+
+### 変更内容
+
+* **スキル別プロジェクト固有オーバーレイ自動注入機構の導入**
+  * 導入先が `<management_root>/custom/skills/<skill-name>.md` へ配置したプロジェクト固有ルールを、`sync_agents.py` が対応する `.agents/skills/<skill-name>/SKILL.md` の末尾専用マーカー領域（`<!-- AICO:OVERRIDE:BEGIN -->` 〜 `<!-- AICO:OVERRIDE:END -->`）へ自動注入し、有効な全ツール同期先（`.claude/skills/`・`.github/skills/` へのミラー同期を含む）へ反映する機構を追加した。
+  * 未配置スキルにはマーカーを付与せず、削除または空／空白のみのファイルは次回 `sync_agents.py` でクリーン除去される（べき等性・`--dry-run`・`--check` 対応）。外部シンボリックリンク・破損リンク・非 UTF-8/CRLF・禁止マーカー行（`<!-- AICO:`）に対する入力ガードを備える。
+  * `installer/upgrade.py` が `<management_root>/custom/skills/` をプロジェクト固有領域として保護し、既存 `AICO:OVERRIDE` 破損時の事前 fail-closed 停止、コアスキルのベース部生バイト比較による誤差分抑止、および原本差し替え後の自動再注入を行うようにした。
+  * `doctor.py` にオーバーレイ未同期・マーカー破損・対象外／無効化済みスキル向け配置警告の非中断検知および `custom/skills/` の論理パス除外を追加した。
+* **オプショナルスキル切替機構（`optional_skills`）の導入と `aico-write-markdown` 刷新**
+  * `aico-manifest.json` へ任意キー `optional_skills`（6 スキル：`aico-write-markdown`・`aico-archive`・`aico-create-runbook`・`aico-runbook-run`・`aico-ticket-pr`・`aico-feedback`、既定すべて `true`）を追加し、`tools/aico.{sh,bat} init` の `--enable-skills` / `--disable-skills` および対話ウィザードでオフライン往復切替できるようにした（退避原本を `<management_root>/templates/optional-skills/` へ配置）。
+  * 旧 `aico-markdown-write` を `aico-write-markdown` へ改名・全面拡充し、規約・スキルの 3 段階優先順位（プロジェクト固有 ＞ AIco 組み込み規約・スキル ＞ 個人（ユーザーレベル）設定・スキル）および同目的重複時の二重適用禁止を `AGENTS.md`・関連スキル・ユーザーガイドへ明文化した。
+* **Antigravity ワーカー定義互換性改善と `AGENTS.md` コンパクト化・進行案内改善**
+  * `agents_sync.py` の Antigravity ワーカー生成に `subagent: true`・`mainAgent: false`・`tools` リスト出力を追加し（既存の `effort` 除外仕様も維持）、外部 ACP フォールバック方針を仕様書・ガイドへ整備した。
+  * `template/AGENTS.md` の AIco 管理ブロックを 23 行構成へコンパクト化し、進行案内の選択提示で単一選択に限りクライアント指定の選択 UI 形式を許容するよう `AGENTS.md`・関連スキル・仕様書を整理した。
+* **ドキュメント・ガイド・自動テストの拡充**
+  * `docs/01.tips/`（`ai-agent-tips.md`・`write-markdown.md`・`recommended-agents-md.md`）、`docs/03.spec/` 5 ファイル、`docs/04.user-guide/` および `template/management/01.manual/`（オーバーレイ記述例 3 種：GitHub Issues 連携・ADR 起票基準・レビュー委譲先／独自サブエージェントを含む）を更新した。
+  * 単体・結合・アップグレード・ガイドテストを拡充し、全 52 テストを通過させた。
+
+### 変更意図（なぜ変更したか）
+
+* AIco 由来領域（`.agents/skills/aico-*`）を直接改造することなく、プロジェクト固有の運用ルール（Issue 連携・ADR 基準・レビュー委譲先等）をスキル単位で安全に上書き・追記し、将来のアップデートでも設定を維持できるようにするためである。
+* 導入プロジェクトの規模や運用形態に応じてオプショナルな 6 スキルを着脱できるようにしつつ、`aico-write-markdown` の品質規約を実用レベルへ拡充し、あわせて `AGENTS.md` の常時読み込み負荷を低減するためである。
+* Antigravity の実機ワーカー仕様との不整合を解消し、対応 4 ツール横断での再現性を高めるためである。
+
+### 移行要否と具体的な移行手順
+
+* **移行要否**：マイグレーションスクリプト不要（`schema_version: 1` 維持・後方互換の MINOR アップデート）。旧版マニフェストで `optional_skills` が未記載の場合は `installer/upgrade.py` が既定値 `true` で自動補完し、廃止された旧 `aico-markdown-write` スキルも自動削除される。
+* **`v0.2.x` からのアップデート手順**：導入先プロジェクトの統合ブランチ（作業ツリーがクリーンな状態）で以下を実行する。
+  1. `tools/aico.sh update`（Windows は `tools\aico.bat update`）を実行し、AIco 由来領域・`optional_skills` 補完・`aico-write-markdown` 切替・`AGENTS.md` 管理ブロックおよび `aico_version` を `0.3.0` へ更新する。
+  2. `tools/aico.sh doctor --strict` で `ERROR=0` を確認し、更新差分をコミットする（プロジェクト固有文書や記録から旧スキル名 `aico-markdown-write` を参照している場合は `aico-write-markdown` へ読み替えること）。
+  3. 必要に応じて `tools/aico.sh init --disable-skills <skill>` でのスキル着脱や、`<management_root>/custom/skills/<skill-name>.md` 作成＋`tools/aico.sh sync_agents` でオーバーレイを適用する。
+* **新規導入手順**：導入先プロジェクトの Git リポジトリルートで以下を実行する。
+  1. `uv run --refresh https://raw.githubusercontent.com/sasaki819/AIco/latest/installer/install.py`（特定版固定時は `latest` を `v0.3.0` へ置換）を実行する。
+  2. `tools/aico.sh init`（Windows は `tools\aico.bat init`）で初期設定・ツール同期・診断を実施し、初回コミットを行う。
+
+### 検証済み環境および未確認環境
+
+* **検証済み環境**
+  * **Linux**：Python 3.14.4 / `uv` 0.13.8 / Git 2.53.0（自動テスト 52/52 OK）
+* **未確認環境**
+  * Windows 11 実機検証（段階 3 の自己適用コミット前に実測・反映する）
+  * macOS 実機での動作確認
+  * 各 AI ツール実機（Claude Code / Codex / Antigravity / GitHub Copilot）すべてを横断したワーカー委譲・同期資産の網羅的実機確認
+
 ## [v0.2.2] - 2026-12-03
 
 ### 変更内容
