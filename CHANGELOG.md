@@ -41,9 +41,9 @@ AIco のバージョン履歴を記録する。バージョニングはセマン
 ### 検証済み環境および未確認環境
 
 * **検証済み環境**
-  * **Linux**：Python 3.14.4 / `uv` 0.13.8 / Git 2.53.0（自動テスト 52/52 OK）
+  * **Linux**：Python 3.14.4 / `uv` 0.13.8 / Git 2.53.0（自動テスト 52/52 OK、AIco 本体への `v0.2.2` → `v0.3.0` ドッグフーディング自己適用および `doctor --strict` `OK=9 / WARN=0 / ERROR=0`）
+  * **Windows 11（PowerShell / `core.autocrlf=true`）**：Python 3.15.2 / `uv` 0.13.10 / Git 2.56.1.windows.1（管理者権限：自動テスト 52/52 OK、通常ユーザー権限 `gsudo -i Medium`・開発者モード OFF：50 ok / 2 skipped、`tools\aico.bat doctor --strict` `OK=9 / WARN=0 / ERROR=0`）
 * **未確認環境**
-  * Windows 11 実機検証（段階 3 の自己適用コミット前に実測・反映する）
   * macOS 実機での動作確認
   * 各 AI ツール実機（Claude Code / Codex / Antigravity / GitHub Copilot）すべてを横断したワーカー委譲・同期資産の網羅的実機確認
 

@@ -19,13 +19,13 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from _lib.agents_sync import CLAUDE_MD_EXPECTED, check_sync_drift
-from _lib.cli import EXIT_ERROR, EXIT_OK, add_common_args, emit_result, run_cli, to_posix_rel
+from _lib.agents_sync import CLAUDE_MD_EXPECTED, diagnose_sync
+from _lib.cli import EXIT_ERROR, EXIT_OK, AicoError, add_common_args, emit_result, run_cli, to_posix_rel
 from _lib.frontmatter import parse_frontmatter
 from _lib.fs import check_utf8_lf, read_text_utf8
 from _lib.git_utils import branch_exists, get_current_branch, is_git_available, run_git
 from _lib.indexes import check_index_freshness
-from _lib.manifest import resolve_context, validate_manifest, validate_pr_template_path
+from _lib.manifest import OPTIONAL_SKILLS, resolve_context, validate_manifest, validate_pr_template_path
 from _lib.markdown_links import check_links_in_file, check_markdown_structure
 from _lib.markers import validate_markers
 from _lib.validation import (
@@ -152,6 +152,39 @@ def _build_cache_untrack_targets(tracked_paths: list[str]) -> list[str]:
 
 def _format_git_rm_target(path: str) -> str:
     return f'"{path}"' if any(ch.isspace() for ch in path) else path
+
+
+def _is_under_logical_dir(path: Path, directory: Path) -> bool:
+    """Return True if path is logically under directory WITHOUT calling resolve()."""
+    try:
+        path.relative_to(directory)
+        return True
+    except ValueError:
+        return False
+
+
+def _sync_error_remediation(error: str, mgmt_rel: str) -> str:
+    if f"{mgmt_rel}/custom/skills" in error or "custom/skills/" in error or error.startswith(f"{mgmt_rel}/custom:"):
+        return f"{mgmt_rel}/custom/skills/ の該当ファイル（シンボリックリンク・UTF-8/LF・禁止マーカー行）を修正してください"
+    if error.startswith("CLAUDE.md "):
+        return "独自内容を AGENTS.md マーカー外へ退避してから tools/aico.sh sync_agents を実行してください"
+    return "aico-manifest.json やテンプレートを確認してください"
+
+
+def _sync_warn_remediation(warning: str, mgmt_rel: str) -> str:
+    if warning.startswith("CLAUDE.md "):
+        return "CLAUDE.md の内容を確認してください"
+    if "H1 見出し" in warning:
+        return "オーバーレイ本文の見出しを H2（## ）以下へ変更し、tools/aico.sh sync_agents を実行してください"
+    if "空または空白のみ" in warning:
+        return "不要な場合はファイルを削除するか本文を記述し、tools/aico.sh sync_agents を実行してください"
+    if "サブディレクトリ" in warning or ".md 以外" in warning:
+        return f"{mgmt_rel}/custom/skills/ 直下の不要なディレクトリ・非 .md ファイルを整理してください"
+    if "無効化されているスキル" in warning:
+        return "不要なオーバーレイを削除するか、tools/aico.sh init --enable-skills <skill> でスキルを有効化してください"
+    if "非 aico-*" in warning or "存在しないまたは廃止済み" in warning:
+        return f"{mgmt_rel}/custom/skills/ の対象スキル名を確認し、不要なオーバーレイを削除してください"
+    return "設定および対象ファイルを確認してください"
 
 
 def _add_item(
@@ -282,8 +315,21 @@ def main() -> int:
                         "tools/aico.sh init --pr-template <パス> で雛形を配置するか、aico-manifest.json の pr_template を確認してください",
                     )
 
+    opt_tpl_dir = ctx.management_root / "templates" / "optional-skills"
+    for opt_skill in OPTIONAL_SKILLS:
+        opt_tpl = opt_tpl_dir / f"{opt_skill}.md"
+        if not opt_tpl.is_file():
+            cat2_issue = True
+            _add_item(
+                checks,
+                cat,
+                "ERROR",
+                f"オプショナルスキルの退避原本が存在しません: {to_posix_rel(opt_tpl, ctx.repo_root)}",
+                "tools/aico.sh update でテンプレートを復元するか、配布元の template/management/templates/optional-skills/ を確認してください",
+            )
+
     if not cat2_issue:
-        _add_item(checks, cat, "OK", "aico-manifest.json および worker_models は妥当です")
+        _add_item(checks, cat, "OK", "aico-manifest.json・worker_models および optional_skills は妥当です")
 
     # =========================================================================
     # Category 3: コンテキスト・配置構造
@@ -390,13 +436,22 @@ def main() -> int:
     # =========================================================================
     cat = "スキル・ワーカー同期"
     cat4_issue = False
-    drifts, sync_warns = check_sync_drift(ctx, only="all")
-    for d in drifts:
+    mgmt_rel = to_posix_rel(ctx.management_root, ctx.repo_root)
+    try:
+        drifts, sync_errors, sync_warns = diagnose_sync(ctx, only="all")
+    except AicoError as exc:
         cat4_issue = True
-        _add_item(checks, cat, "ERROR", f"同期ドリフト: {d}", "tools/aico.sh sync_agents を実行してください")
-    for w in sync_warns:
-        cat4_issue = True
-        _add_item(checks, cat, "WARN", w, "CLAUDE.md や設定を確認してください")
+        _add_item(checks, cat, "ERROR", f"同期状態の確認に失敗しました: {exc}", "aico-manifest.json やテンプレートを確認してください")
+    else:
+        for err in sync_errors:
+            cat4_issue = True
+            _add_item(checks, cat, "ERROR", err, _sync_error_remediation(err, mgmt_rel))
+        for d in drifts:
+            cat4_issue = True
+            _add_item(checks, cat, "ERROR", f"同期ドリフト: {d}", "tools/aico.sh sync_agents を実行してください")
+        for w in sync_warns:
+            cat4_issue = True
+            _add_item(checks, cat, "WARN", w, _sync_warn_remediation(w, mgmt_rel))
 
     if skills_root.is_dir():
         for sd in sorted(p for p in skills_root.iterdir() if p.is_dir()):
@@ -507,8 +562,29 @@ def main() -> int:
                     cat5_issue = True
                     _add_item(checks, cat, "ERROR", f"{rel_r}: findings マーカーがありません")
 
+    if skills_root.is_dir():
+        for sd in sorted(p for p in skills_root.iterdir() if p.is_dir()):
+            skill_md = sd / "SKILL.md"
+            if not skill_md.is_file():
+                continue
+            rel_skill = to_posix_rel(skill_md, ctx.repo_root)
+            try:
+                skill_text = read_text_utf8(skill_md)
+            except AicoError:
+                continue
+            _, sm_errs = validate_markers(skill_text)
+            for e in sm_errs:
+                cat5_issue = True
+                _add_item(
+                    checks,
+                    cat,
+                    "ERROR",
+                    f"{rel_skill}: {e}",
+                    "SKILL.md の AICO:OVERRIDE マーカーを修復し、tools/aico.sh sync_agents を実行してください",
+                )
+
     if not cat5_issue:
-        _add_item(checks, cat, "OK", "すべての管理マーカー・自動生成マーカーは正常です")
+        _add_item(checks, cat, "OK", "すべての管理マーカー・自動生成マーカー・オーバーレイマーカーは正常です")
 
     # =========================================================================
     # Category 6: 記録・frontmatter・状態・相互参照
@@ -516,10 +592,13 @@ def main() -> int:
     cat = "記録・frontmatter・状態・相互参照"
     cat6_issue = record_load_failed
 
+    custom_skills_dir = ctx.management_root / "custom" / "skills"
     all_md_files = sorted(
         p
         for p in ctx.management_root.rglob("*.md")
-        if p.is_file() and "__pycache__" not in p.parts
+        if not _is_under_logical_dir(p, custom_skills_dir)
+        and p.is_file()
+        and "__pycache__" not in p.parts
     )
     for md in all_md_files:
         for ee in check_utf8_lf(md):
@@ -783,8 +862,11 @@ def main() -> int:
             cat7_issue = True
             _add_item(checks, cat, "ERROR", f"一覧鮮度チェックに失敗しました: {exc}")
 
-    templates_dir = (ctx.management_root / "templates").resolve()
+    templates_logical_dir = ctx.management_root / "templates"
+    templates_dir = templates_logical_dir.resolve()
     for md in all_md_files:
+        if _is_under_logical_dir(md, templates_logical_dir):
+            continue
         rel_md = to_posix_rel(md, ctx.repo_root)
         # Skip templates for link/structure checks (they contain template placeholders)
         try:
