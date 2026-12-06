@@ -232,5 +232,28 @@ class TestUserGuideSyncAndQuality(unittest.TestCase):
             self.assertNotIn("aico-markdown-write", stext, f"Legacy aico-markdown-write ref in {sp}")
             self.assertIn("二重適用しない", stext, f"Missing no-double-application wording in {sp}")
 
+    def test_skill_overlay_docs_and_examples_consistency(self) -> None:
+        agents_text = (REPO_ROOT / "template" / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn("management/custom/skills/<skill-name>.md", agents_text)
+        self.assertIn("スキル別オーバーレイ", agents_text)
+        self.assertLessEqual(len(agents_text.splitlines()), 28)
+
+        cs_text = (REPO_ROOT / "docs" / "04.user-guide" / "03.cheatsheet.md").read_text(encoding="utf-8")
+        self.assertIn("management/custom/skills/<skill-name>.md", cs_text)
+
+        ug_text = (REPO_ROOT / "docs" / "04.user-guide" / "04.user-guide.md").read_text(encoding="utf-8")
+        for expected in (
+            "management/custom/skills/<skill-name>.md",
+            "<!-- AICO:OVERRIDE:BEGIN -->",
+            "GitHub Issues",
+            "ADR 起票基準",
+            "aico-create-ticket.md",
+            "aico-create-adr.md",
+            "aico-review.md",
+            "独自",
+        ):
+            self.assertIn(expected, ug_text, f"Missing {expected!r} in 04.user-guide.md")
+
+
 if __name__ == "__main__":
     unittest.main()

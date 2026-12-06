@@ -125,6 +125,52 @@ class TestMarkers(unittest.TestCase):
         self.assertTrue(len(errs4) >= 1)
 
 
+    def test_override_block_roundtrip_trim_idempotency_and_errors(self) -> None:
+        base = "---\nname: aico-review\ndescription: test\n---\n\n# aico-review\n\nLine with break  \n"
+        raw_override = "\n   \n  ## Project Rules  \n\n  - indented item  \n\n  Inline `<!-- AICO:OVERRIDE:BEGIN -->` mention\n\t\n"
+        injected = markers.upsert_override_block(base, raw_override)
+
+        expected = (
+            base
+            + "\n<!-- AICO:OVERRIDE:BEGIN -->\n\n"
+            + "  ## Project Rules  \n\n  - indented item  \n\n  Inline `<!-- AICO:OVERRIDE:BEGIN -->` mention\n\n"
+            + "<!-- AICO:OVERRIDE:END -->\n"
+        )
+        self.assertEqual(injected, expected)
+        # Idempotent re-application
+        self.assertEqual(markers.upsert_override_block(injected, raw_override), expected)
+        # Replace with new body
+        replaced = markers.upsert_override_block(injected, "## Updated\n\n- rule 2\n")
+        self.assertIn("## Updated\n\n- rule 2", replaced)
+        self.assertNotIn("Project Rules", replaced)
+        # Clean removal via remove_override_block & whitespace-only upsert -> byte-identical to original base
+        self.assertEqual(markers.remove_override_block(injected), base)
+        self.assertEqual(markers.upsert_override_block(injected, "   \n\t\n"), base)
+        self.assertEqual(markers.remove_override_block(base), base)
+
+        # Forbidden marker lines (fence-agnostic line-leading only)
+        self.assertEqual(markers.find_forbidden_marker_lines("text `<!-- AICO:BEGIN -->` ok\n"), [])
+        fenced_forbidden = "```markdown\n  <!-- AICO:OVERRIDE:BEGIN -->\n```\n"
+        self.assertEqual(markers.find_forbidden_marker_lines(fenced_forbidden), [2])
+        with self.assertRaises(AicoError):
+            markers.upsert_override_block(base, fenced_forbidden)
+
+        # Marker corruption detection for AICO:OVERRIDE
+        for broken in (
+            base + "\n<!-- AICO:OVERRIDE:BEGIN -->\nhello\n",
+            base + "\n<!-- AICO:OVERRIDE:END -->\n",
+            base + "\n<!-- AICO:OVERRIDE:END -->\n<!-- AICO:OVERRIDE:BEGIN -->\n",
+            base + "\n<!-- AICO:OVERRIDE:BEGIN -->\na\n<!-- AICO:OVERRIDE:END -->\n<!-- AICO:OVERRIDE:BEGIN -->\nb\n<!-- AICO:OVERRIDE:END -->\n",
+            "<!-- AICO:BEGIN -->\n<!-- AICO:OVERRIDE:BEGIN -->\n<!-- AICO:OVERRIDE:END -->\n<!-- AICO:END -->\n",
+            base + "\n<!-- AICO:OVERRIDE:BEGIN -->\na\n<!-- AICO:END -->\n",
+            injected + "trailing text after end\n",
+        ):
+            _, errs = markers.validate_markers(broken)
+            self.assertTrue(len(errs) >= 1, f"Expected marker error for: {broken!r}")
+            with self.assertRaises(AicoError):
+                markers.remove_override_block(broken)
+
+
 class TestFs(unittest.TestCase):
     def test_utf8_lf_checks(self) -> None:
         with tempfile.TemporaryDirectory() as td:

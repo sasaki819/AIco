@@ -32,6 +32,12 @@ AICO_VERSION = "0.2.2"
 DEFAULT_SOURCE_REPO = "https://github.com/sasaki819/AIco.git"
 MANAGED_BEGIN = "<!-- AICO:BEGIN -->"
 MANAGED_END = "<!-- AICO:END -->"
+MANAGED_BEGIN_RE = re.compile(r"^[ \t]*<!-- AICO:BEGIN -->[ \t]*$")
+MANAGED_END_RE = re.compile(r"^[ \t]*<!-- AICO:END -->[ \t]*$")
+AUTO_BEGIN_RE = re.compile(r"^[ \t]*<!-- AICO:AUTO:BEGIN:([^>\s]+) -->[ \t]*$")
+AUTO_END_RE = re.compile(r"^[ \t]*<!-- AICO:AUTO:END:([^>\s]+) -->[ \t]*$")
+OVERRIDE_BEGIN_RE = re.compile(r"^[ \t]*<!-- AICO:OVERRIDE:BEGIN -->[ \t]*$")
+OVERRIDE_END_RE = re.compile(r"^[ \t]*<!-- AICO:OVERRIDE:END -->[ \t]*$")
 SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -326,6 +332,196 @@ def _mirror_tree(
     return changed
 
 
+def _format_marker_tag(kind: str, label: str | None) -> str:
+    if kind == "managed":
+        return "AICO:BEGIN"
+    if kind == "override":
+        return "AICO:OVERRIDE:BEGIN"
+    return f"AICO:AUTO:BEGIN:{label}"
+
+
+def _strip_override_block_for_upgrade(text: str, rel_path: str) -> str:
+    """Validate AIco markers in a SKILL.md and return base text without AICO:OVERRIDE block.
+
+    Raises UpgradeError (fail-closed) if any marker is malformed or trailing non-blank text
+    appears after <!-- AICO:OVERRIDE:END -->.
+    """
+    lines = text.splitlines()
+    blocks: list[tuple[str, str | None, int, int]] = []
+    errors: list[str] = []
+
+    open_block: tuple[str, str | None, int] | None = None
+    seen_managed = False
+    seen_override = False
+    seen_auto_labels: set[str] = set()
+
+    for idx, line in enumerate(lines):
+        lineno = idx + 1
+        if MANAGED_BEGIN_RE.match(line):
+            if open_block is not None:
+                errors.append(f"L{lineno}: マーカーが入れ子になっています（AICO:BEGIN）")
+            elif seen_managed:
+                errors.append(f"L{lineno}: AICO:BEGIN ブロックが重複しています")
+                open_block = ("managed", None, idx)
+            else:
+                seen_managed = True
+                open_block = ("managed", None, idx)
+            continue
+
+        if MANAGED_END_RE.match(line):
+            if open_block is None:
+                errors.append(f"L{lineno}: 対応する AICO:BEGIN がない AICO:END を検出しました")
+            elif open_block[0] != "managed":
+                tag = _format_marker_tag(open_block[0], open_block[1])
+                errors.append(f"L{lineno}: {tag} に対して AICO:END が閉じられています")
+                open_block = None
+            else:
+                blocks.append(("managed", None, open_block[2], idx))
+                open_block = None
+            continue
+
+        if OVERRIDE_BEGIN_RE.match(line):
+            if open_block is not None:
+                errors.append(f"L{lineno}: マーカーが入れ子になっています（AICO:OVERRIDE:BEGIN）")
+            elif seen_override:
+                errors.append(f"L{lineno}: AICO:OVERRIDE:BEGIN ブロックが重複しています")
+                open_block = ("override", None, idx)
+            else:
+                seen_override = True
+                open_block = ("override", None, idx)
+            continue
+
+        if OVERRIDE_END_RE.match(line):
+            if open_block is None:
+                errors.append(f"L{lineno}: 対応する AICO:OVERRIDE:BEGIN がない AICO:OVERRIDE:END を検出しました")
+            elif open_block[0] != "override":
+                tag = _format_marker_tag(open_block[0], open_block[1])
+                errors.append(f"L{lineno}: {tag} に対して AICO:OVERRIDE:END が閉じられています")
+                open_block = None
+            else:
+                blocks.append(("override", None, open_block[2], idx))
+                open_block = None
+            continue
+
+        m_begin = AUTO_BEGIN_RE.match(line)
+        if m_begin:
+            label = m_begin.group(1)
+            if open_block is not None:
+                errors.append(f"L{lineno}: マーカーが入れ子になっています（AICO:AUTO:BEGIN:{label}）")
+            elif label in seen_auto_labels:
+                errors.append(f"L{lineno}: 同一 <id> の AICO:AUTO ブロックが重複しています: {label}")
+                open_block = ("auto", label, idx)
+            else:
+                seen_auto_labels.add(label)
+                open_block = ("auto", label, idx)
+            continue
+
+        m_end = AUTO_END_RE.match(line)
+        if m_end:
+            label = m_end.group(1)
+            if open_block is None:
+                errors.append(f"L{lineno}: 対応する開始マーカーがない AICO:AUTO:END:{label} を検出しました")
+            elif open_block[0] != "auto":
+                tag = _format_marker_tag(open_block[0], open_block[1])
+                errors.append(f"L{lineno}: {tag} に対して AICO:AUTO:END:{label} が閉じられています")
+                open_block = None
+            elif open_block[1] != label:
+                errors.append(f"L{lineno}: マーカー <id> が不一致です（開始: {open_block[1]}, 終了: {label}）")
+                open_block = None
+            else:
+                blocks.append(("auto", label, open_block[2], idx))
+                open_block = None
+            continue
+
+    if open_block is not None:
+        tag = _format_marker_tag(open_block[0], open_block[1])
+        errors.append(f"L{open_block[2] + 1}: {tag} に対応する終了マーカーが欠落しています")
+
+    override_blocks = [b for b in blocks if b[0] == "override"]
+    if override_blocks:
+        last_end = override_blocks[-1][3]
+        for trail_idx in range(last_end + 1, len(lines)):
+            if lines[trail_idx].strip() != "":
+                errors.append(f"L{trail_idx + 1}: AICO:OVERRIDE:END の後ろに空行以外のテキストが存在します")
+                break
+
+    if errors:
+        raise UpgradeError(f"{rel_path}: AICO:OVERRIDE マーカーが破損しています: " + "; ".join(errors))
+
+    if not override_blocks:
+        return text
+
+    begin_line = override_blocks[0][2]
+    before_lines = list(lines[:begin_line])
+    while before_lines and before_lines[-1] == "":
+        before_lines.pop()
+    if not before_lines:
+        return ""
+    return "\n".join(before_lines) + "\n"
+
+
+def _mirror_core_skill_dir(
+    src_dir: Path,
+    dst_dir: Path,
+    repo_root: Path,
+    *,
+    dry_run: bool,
+) -> list[str]:
+    """Mirror a core skill directory, comparing SKILL.md base (without AICO:OVERRIDE) in UTF-8/LF raw bytes."""
+    changed: list[str] = []
+    expected_rels: set[Path] = set()
+
+    for src_file in sorted(src_dir.rglob("*")):
+        if not src_file.is_file() or "__pycache__" in src_file.parts or src_file.suffix.lower() in {".pyc", ".pyo", ".pyd"}:
+            continue
+        rel = src_file.relative_to(src_dir)
+        expected_rels.add(rel)
+        dst_file = dst_dir / rel
+
+        if rel == Path("SKILL.md"):
+            src_text = src_file.read_bytes().decode("utf-8")
+            src_bytes = src_text.replace("\r\n", "\n").replace("\r", "\n").encode("utf-8")
+            needs_write = True
+            if dst_file.is_file():
+                dst_raw = dst_file.read_bytes()
+                has_bom = dst_raw.startswith(b"\xef\xbb\xbf")
+                has_cr = b"\r" in dst_raw
+                if not has_bom and not has_cr:
+                    try:
+                        dst_decoded = dst_raw.decode("utf-8")
+                    except UnicodeDecodeError:
+                        needs_write = True
+                    else:
+                        base_text = _strip_override_block_for_upgrade(
+                            dst_decoded, _to_posix_rel(dst_file, repo_root)
+                        )
+                        if base_text.encode("utf-8") == src_bytes:
+                            needs_write = False
+            if needs_write:
+                if _write_bytes_atomic(dst_file, src_bytes, dry_run=dry_run):
+                    changed.append(_to_posix_rel(dst_file, repo_root))
+        else:
+            if _copy_template_file(src_file, dst_file, dry_run=dry_run, executable=False):
+                changed.append(_to_posix_rel(dst_file, repo_root))
+
+    deleted_paths: list[Path] = []
+    if dst_dir.is_dir():
+        for dst_file in sorted(dst_dir.rglob("*")):
+            if not dst_file.is_file() or "__pycache__" in dst_file.parts or dst_file.suffix.lower() in {".pyc", ".pyo", ".pyd"}:
+                continue
+            rel = dst_file.relative_to(dst_dir)
+            if rel not in expected_rels:
+                if not dry_run:
+                    dst_file.unlink()
+                deleted_paths.append(dst_file)
+                changed.append(_to_posix_rel(dst_file, repo_root))
+
+    if not dry_run and deleted_paths:
+        _cleanup_empty_dirs(deleted_paths, stop_roots={dst_dir.resolve(), repo_root.resolve()})
+
+    return changed
+
+
 def _load_migrations(migrations_dir: Path) -> list[tuple[str, str, str, ModuleType]]:
     """Return list of (name, from_ver, to_ver, module)."""
     loaded: list[tuple[str, str, str, ModuleType]] = []
@@ -514,17 +710,7 @@ def _run_upgrade(
     changed: list[str] = []
     warnings: list[str] = []
 
-    # Step 2: Safely replace AIco-owned areas
-    # 2a. AGENTS.md marker-only replacement
-    agents_dst = repo_root / "AGENTS.md"
-    if not agents_dst.is_file():
-        raise UpgradeError("リポジトリルートに AGENTS.md が存在しません")
-    new_block = _extract_managed_block((template_dir / "AGENTS.md").read_text(encoding="utf-8"))
-    new_agents = _replace_managed_block(agents_dst.read_text(encoding="utf-8"), new_block)
-    if _write_text_atomic(agents_dst, new_agents, dry_run=dry_run):
-        changed.append("AGENTS.md")
-
-    # 2b. .agents/skills/aico-* mirror (core skills only; optional skills are managed via templates/optional-skills + sync_agents)
+    # Pre-collect skill lists and validate existing AICO:OVERRIDE markers BEFORE writing any files (fail-closed)
     skills_src = template_dir / ".agents" / "skills"
     skills_dst = repo_root / ".agents" / "skills"
     template_core_skills = sorted(
@@ -542,9 +728,39 @@ def _run_upgrade(
             if isinstance(k, str) and k.startswith("aico-"):
                 template_optional_skills.add(k)
 
+    cur_opt_cfg = cur_manifest.get("optional_skills") if isinstance(cur_manifest.get("optional_skills"), dict) else {}
+    enabled_opt_skills = {
+        s for s in template_optional_skills if cur_opt_cfg.get(s, True) is not False
+    }
+    for skill_name in sorted(set(template_core_skills) | enabled_opt_skills):
+        existing_md = skills_dst / skill_name / "SKILL.md"
+        if existing_md.is_file():
+            raw_md = existing_md.read_bytes()
+            raw_no_bom = raw_md[3:] if raw_md.startswith(b"\xef\xbb\xbf") else raw_md
+            try:
+                decoded_md = raw_no_bom.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                if skill_name in enabled_opt_skills:
+                    raise UpgradeError(
+                        f"有効なオプショナルスキルが UTF-8 として読み込めません: {_to_posix_rel(existing_md, repo_root)}"
+                    ) from exc
+            else:
+                _strip_override_block_for_upgrade(decoded_md, _to_posix_rel(existing_md, repo_root))
+
+    # Step 2: Safely replace AIco-owned areas
+    # 2a. AGENTS.md marker-only replacement
+    agents_dst = repo_root / "AGENTS.md"
+    if not agents_dst.is_file():
+        raise UpgradeError("リポジトリルートに AGENTS.md が存在しません")
+    new_block = _extract_managed_block((template_dir / "AGENTS.md").read_text(encoding="utf-8"))
+    new_agents = _replace_managed_block(agents_dst.read_text(encoding="utf-8"), new_block)
+    if _write_text_atomic(agents_dst, new_agents, dry_run=dry_run):
+        changed.append("AGENTS.md")
+
+    # 2b. .agents/skills/aico-* mirror (core skills only; SKILL.md compares base without AICO:OVERRIDE in UTF-8/LF bytes)
     for skill_name in template_core_skills:
         changed.extend(
-            _mirror_tree(
+            _mirror_core_skill_dir(
                 skills_src / skill_name,
                 skills_dst / skill_name,
                 repo_root,

@@ -1308,5 +1308,354 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
             self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest_before_claude)
             self.assertFalse(pr_tpl.exists())
 
+    def test_skill_overlay_injection_removal_dry_run_check_and_doctor(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = setup_installed_repo(
+                Path(td) / "overlayproj",
+                integration_branch="main",
+                tools="claude,codex,copilot",
+            )
+            review_md = repo / ".agents" / "skills" / "aico-review" / "SKILL.md"
+            pr_md = repo / ".agents" / "skills" / "aico-ticket-pr" / "SKILL.md"
+            discuss_md = repo / ".agents" / "skills" / "aico-discuss" / "SKILL.md"
+
+            orig_review = review_md.read_bytes()
+            orig_pr = pr_md.read_bytes()
+            orig_discuss = discuss_md.read_bytes()
+
+            ov_dir = repo / "management" / "custom" / "skills"
+            ov_dir.mkdir(parents=True, exist_ok=True)
+            (ov_dir / ".gitkeep").write_text("", encoding="utf-8")
+            (ov_dir / "aico-review.md").write_text(
+                "\n   \n## プロジェクト固有レビュー規約  \n\n  - `worker-high` を優先し `<!-- AICO:OVERRIDE:BEGIN -->` を本文中で言及可  \n\t\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            (ov_dir / "aico-ticket-pr.md").write_text(
+                "## PR 固有ルール\n\n* 関連 Issue 番号を記載する。\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+
+            # Before sync: --check fails, doctor detects Category 4 drift ERROR
+            self.assertEqual(run_script(repo, "sync_agents.py", "--check").returncode, 1)
+            p_doc_drift = run_script(repo, "doctor.py", "--json")
+            self.assertEqual(p_doc_drift.returncode, 1)
+            doc_drift = parse_json_output(p_doc_drift)
+            self.assertTrue(
+                any("同期ドリフト" in e and "aico-review/SKILL.md" in e for e in doc_drift["errors"]),
+                doc_drift["errors"],
+            )
+
+            # --dry-run must not mutate any files
+            snap_before = snapshot_tree(repo)
+            p_dry = run_script(repo, "sync_agents.py", "--dry-run", "--json")
+            self.assertEqual(p_dry.returncode, 0, p_dry.stdout + p_dry.stderr)
+            self.assertEqual(snapshot_tree(repo), snap_before)
+
+            # Apply sync
+            p_sync = run_script(repo, "sync_agents.py", "--json")
+            self.assertEqual(p_sync.returncode, 0, p_sync.stdout + p_sync.stderr)
+            sync_data = parse_json_output(p_sync)
+            self.assertEqual(sync_data["warnings"], [])
+            self.assertNotIn(".agents/skills/aico-discuss/SKILL.md", sync_data["changed_files"])
+            self.assertEqual(discuss_md.read_bytes(), orig_discuss)
+            self.assertNotIn("AICO:OVERRIDE", discuss_md.read_text(encoding="utf-8"))
+
+            # Verify injection & mirror consistency across .agents, .claude, .github
+            for skill_name, expected_snippet in (
+                ("aico-review", "  - `worker-high` を優先し `<!-- AICO:OVERRIDE:BEGIN -->` を本文中で言及可  "),
+                ("aico-ticket-pr", "* 関連 Issue 番号を記載する。"),
+            ):
+                ag_bytes = (repo / ".agents" / "skills" / skill_name / "SKILL.md").read_bytes()
+                cl_bytes = (repo / ".claude" / "skills" / skill_name / "SKILL.md").read_bytes()
+                gh_bytes = (repo / ".github" / "skills" / skill_name / "SKILL.md").read_bytes()
+                self.assertEqual(ag_bytes, cl_bytes)
+                self.assertEqual(ag_bytes, gh_bytes)
+                txt = ag_bytes.decode("utf-8")
+                self.assertIn("<!-- AICO:OVERRIDE:BEGIN -->\n\n", txt)
+                self.assertIn(expected_snippet, txt)
+                self.assertTrue(txt.endswith("\n\n<!-- AICO:OVERRIDE:END -->\n"))
+
+            # Idempotency & clean doctor
+            p_sync2 = run_script(repo, "sync_agents.py", "--json")
+            self.assertEqual(p_sync2.returncode, 0)
+            self.assertEqual(parse_json_output(p_sync2)["changed_files"], [])
+            self.assertEqual(run_script(repo, "sync_agents.py", "--check").returncode, 0)
+            p_doc_ok = run_script(repo, "doctor.py", "--json")
+            self.assertEqual(p_doc_ok.returncode, 0, p_doc_ok.stdout + p_doc_ok.stderr)
+            doc_ok = parse_json_output(p_doc_ok)
+            self.assertEqual(doc_ok["errors"], [])
+            # No Category 4/5/6/7 warnings either (only optional worker_models warnings if unset)
+            for chk in doc_ok["data"]["checks"]:
+                if chk["category"] in ("スキル・ワーカー同期", "マーカー整合", "記録・frontmatter・状態・相互参照", "一覧鮮度・リンク・Markdown構造"):
+                    self.assertEqual(chk["level"], "OK", chk)
+
+            # Empty/whitespace-only overlay -> WARN + clean removal to original bytes
+            (ov_dir / "aico-ticket-pr.md").write_text("  \n\t\n", encoding="utf-8", newline="\n")
+            p_sync_empty = run_script(repo, "sync_agents.py", "--json")
+            self.assertEqual(p_sync_empty.returncode, 0, p_sync_empty.stdout + p_sync_empty.stderr)
+            empty_res = parse_json_output(p_sync_empty)
+            self.assertEqual(empty_res["status"], "warn")
+            self.assertTrue(any("空または空白のみ" in w for w in empty_res["warnings"]), empty_res["warnings"])
+            for base_dir in (".agents", ".claude", ".github"):
+                self.assertEqual((repo / base_dir / "skills" / "aico-ticket-pr" / "SKILL.md").read_bytes(), orig_pr)
+
+            # Deleting overlay file -> drift then clean removal to byte-identical original
+            (ov_dir / "aico-review.md").unlink()
+            (ov_dir / "aico-ticket-pr.md").unlink()
+            self.assertEqual(run_script(repo, "sync_agents.py", "--check").returncode, 1)
+            p_sync_rm = run_script(repo, "sync_agents.py", "--json")
+            self.assertEqual(p_sync_rm.returncode, 0, p_sync_rm.stdout + p_sync_rm.stderr)
+            for base_dir in (".agents", ".claude", ".github"):
+                self.assertEqual((repo / base_dir / "skills" / "aico-review" / "SKILL.md").read_bytes(), orig_review)
+            self.assertEqual(run_script(repo, "sync_agents.py", "--check").returncode, 0)
+
+    def test_skill_overlay_guards_warnings_and_doctor_non_aborting(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = setup_installed_repo(
+                base / "guardproj",
+                integration_branch="main",
+                tools="claude,codex,copilot",
+            )
+            # Disable optional skill aico-archive
+            self.assertEqual(
+                run_script(repo, "init.py", "--disable-skills", "aico-archive").returncode,
+                0,
+            )
+
+            ov_dir = repo / "management" / "custom" / "skills"
+            ov_dir.mkdir(parents=True, exist_ok=True)
+
+            # 1. All WARN cases
+            (ov_dir / "aico-archive.md").write_text("## disabled skill overlay\n", encoding="utf-8", newline="\n")
+            (ov_dir / "aico-markdown-write.md").write_text("## obsolete skill overlay\n", encoding="utf-8", newline="\n")
+            (ov_dir / "my-custom.md").write_text("## non-aico skill overlay\n", encoding="utf-8", newline="\n")
+            (ov_dir / "notes.txt").write_text("not markdown\n", encoding="utf-8", newline="\n")
+            (ov_dir / "aico-review").mkdir()
+            (ov_dir / "aico-review" / "SKILL.md").write_text("## wrong nested layout\n", encoding="utf-8", newline="\n")
+            (ov_dir / "aico-discuss.md").write_text(
+                "# Top Heading\n\n```markdown\n# Fenced Heading\n```\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+
+            p_sync_w = run_script(repo, "sync_agents.py", "--json")
+            self.assertEqual(p_sync_w.returncode, 0, p_sync_w.stdout + p_sync_w.stderr)
+            w_res = parse_json_output(p_sync_w)
+            self.assertEqual(w_res["status"], "warn")
+            joined_w = "\n".join(w_res["warnings"])
+            for expected_kw in (
+                "無効化されているスキル 'aico-archive'",
+                "存在しないまたは廃止済みのスキル 'aico-markdown-write'",
+                "非 aico-* スキル 'my-custom'",
+                ".md 以外のファイル",
+                "サブディレクトリ",
+                "H1 見出し（# ）",
+            ):
+                self.assertIn(expected_kw, joined_w)
+            # H1 warning overlay is still injected
+            self.assertIn("# Top Heading", (repo / ".agents" / "skills" / "aico-discuss" / "SKILL.md").read_text(encoding="utf-8"))
+
+            # Fenced-only H1 must NOT warn
+            (ov_dir / "aico-discuss.md").write_text(
+                "## Safe Heading\n\n```markdown\n# Fenced Only\n```\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            p_sync_f = run_script(repo, "sync_agents.py", "--json")
+            self.assertEqual(p_sync_f.returncode, 0)
+            self.assertFalse(any("H1 見出し" in w for w in parse_json_output(p_sync_f)["warnings"]))
+
+            # Doctor exits 0 with WARN, exits 1 with --strict; Category 6/7 do NOT complain about custom/skills/
+            p_doc_w = run_script(repo, "doctor.py", "--json")
+            self.assertEqual(p_doc_w.returncode, 0, p_doc_w.stdout + p_doc_w.stderr)
+            doc_w = parse_json_output(p_doc_w)
+            self.assertEqual(doc_w["errors"], [])
+            for chk in doc_w["data"]["checks"]:
+                if chk["category"] in ("記録・frontmatter・状態・相互参照", "一覧鮮度・リンク・Markdown構造"):
+                    self.assertEqual(chk["level"], "OK", chk)
+            self.assertEqual(run_script(repo, "doctor.py", "--strict", "--json").returncode, 1)
+
+            # 2. Input guard priority & fail-closed ERRORs + doctor non-aborting collection
+            # Input guard on a nonexistent skill name MUST be ERROR (before target skill check)
+            (ov_dir / "aico-nonexistent-crlf.md").write_bytes("## crlf\r\n".encode("utf-8"))
+            (ov_dir / "aico-nonexistent-bom.md").write_bytes(b"\xef\xbb\xbf## bom\n")
+            (ov_dir / "aico-nonexistent-marker.md").write_text(
+                "```markdown\n<!-- AICO:BEGIN -->\n```\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            outside_file = base / "outside_secret.md"
+            outside_file.write_text("## secret\n", encoding="utf-8", newline="\n")
+            ext_link = ov_dir / "aico-review.md"
+            broken_link = ov_dir / "aico-ticket-plan.md"
+            symlink_supported = True
+            try:
+                ext_link.symlink_to(outside_file)
+                broken_link.symlink_to(ov_dir / "does-not-exist.md")
+            except OSError:
+                symlink_supported = False
+
+            # Corrupt TWO SKILL.md files (one core, one enabled optional) simultaneously
+            core_corrupt = repo / ".agents" / "skills" / "aico-create-ticket" / "SKILL.md"
+            opt_corrupt = repo / ".agents" / "skills" / "aico-feedback" / "SKILL.md"
+            core_corrupt.write_text(
+                core_corrupt.read_text(encoding="utf-8") + "\n<!-- AICO:OVERRIDE:BEGIN -->\nunclosed\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            opt_corrupt.write_text(
+                opt_corrupt.read_text(encoding="utf-8")
+                + "\n<!-- AICO:OVERRIDE:BEGIN -->\n\n## ok\n\n<!-- AICO:OVERRIDE:END -->\ntrailing garbage\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+
+            # sync_agents.py is fail-closed (exit 1, zero modifications)
+            snap_err = snapshot_tree(repo)
+            self.assertEqual(run_script(repo, "sync_agents.py", "--json").returncode, 1)
+            self.assertEqual(snapshot_tree(repo), snap_err)
+
+            # doctor.py collects ALL errors without aborting and without duplicating across categories
+            p_doc_err = run_script(repo, "doctor.py", "--json")
+            self.assertEqual(p_doc_err.returncode, 1)
+            doc_err = parse_json_output(p_doc_err)
+            cat4_errs = [c["message"] for c in doc_err["data"]["checks"] if c["category"] == "スキル・ワーカー同期" and c["level"] == "ERROR"]
+            cat5_errs = [c["message"] for c in doc_err["data"]["checks"] if c["category"] == "マーカー整合" and c["level"] == "ERROR"]
+            cat6_errs = [c["message"] for c in doc_err["data"]["checks"] if c["category"] == "記録・frontmatter・状態・相互参照" and c["level"] == "ERROR"]
+            cat7_errs = [c["message"] for c in doc_err["data"]["checks"] if c["category"] == "一覧鮮度・リンク・Markdown構造" and c["level"] == "ERROR"]
+
+            joined_cat4 = "\n".join(cat4_errs)
+            self.assertIn("aico-nonexistent-crlf.md", joined_cat4)
+            self.assertIn("aico-nonexistent-bom.md", joined_cat4)
+            self.assertIn("aico-nonexistent-marker.md", joined_cat4)
+            if symlink_supported:
+                self.assertIn("aico-review.md", joined_cat4)
+                self.assertIn("aico-ticket-plan.md", joined_cat4)
+            # SKILL.md AICO:OVERRIDE corruption reported in Cat 5 (BOTH skills), NOT duplicated in Cat 4
+            self.assertFalse(any("AICO:OVERRIDE" in m for m in cat4_errs), cat4_errs)
+            joined_cat5 = "\n".join(cat5_errs)
+            self.assertIn("aico-create-ticket/SKILL.md", joined_cat5)
+            self.assertIn("aico-feedback/SKILL.md", joined_cat5)
+            # custom/skills/ completely excluded from Cat 6 & Cat 7 (no double reporting or symlink bypass)
+            self.assertEqual(cat6_errs, [], cat6_errs)
+            self.assertEqual(cat7_errs, [], cat7_errs)
+
+
+    def test_skill_overlay_review_regressions(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = setup_installed_repo(base / "ovreg", integration_branch="main")
+            custom_dir = repo / "management" / "custom"
+            custom_skills = custom_dir / "skills"
+            custom_skills.mkdir(parents=True, exist_ok=True)
+
+            # Inject overlays into both core and optional skills first
+            (custom_skills / "aico-review.md").write_text("## 追加観点\n\n* 境界条件を確認する\n", encoding="utf-8", newline="\n")
+            (custom_skills / "aico-feedback.md").write_text("## 補足\n\n* 社内管理番号を付記する\n", encoding="utf-8", newline="\n")
+            p_sync = run_script(repo, "sync_agents.py", "--json")
+            self.assertEqual(p_sync.returncode, 0, p_sync.stdout + p_sync.stderr)
+
+            # [Finding 003] UTF-8 BOM in existing core SKILL.md -> cleaned & idempotent (no infinite drift loop)
+            rev_md = repo / ".agents" / "skills" / "aico-review" / "SKILL.md"
+            rev_md.write_bytes(b"\xef\xbb\xbf" + rev_md.read_bytes())
+            p_chk_bom = run_script(repo, "sync_agents.py", "--check", "--json")
+            self.assertEqual(p_chk_bom.returncode, 1)
+            p_fix_bom = run_script(repo, "sync_agents.py", "--json")
+            self.assertEqual(p_fix_bom.returncode, 0, p_fix_bom.stdout + p_fix_bom.stderr)
+            for target_md in (
+                rev_md,
+                repo / ".claude" / "skills" / "aico-review" / "SKILL.md",
+                repo / ".github" / "skills" / "aico-review" / "SKILL.md",
+            ):
+                self.assertFalse(target_md.read_bytes().startswith(b"\xef\xbb\xbf"), str(target_md))
+            p_chk_after = run_script(repo, "sync_agents.py", "--check", "--json")
+            self.assertEqual(p_chk_after.returncode, 0, p_chk_after.stdout + p_chk_after.stderr)
+
+            # [Finding 004] custom/skills/CLAUDE.md warning remediation must NOT misclassify as root CLAUDE.md
+            claude_ov = custom_skills / "CLAUDE.md"
+            claude_ov.write_text("## 誤配置\n\n* テスト\n", encoding="utf-8", newline="\n")
+            p_doc_claude = run_script(repo, "doctor.py", "--json")
+            self.assertEqual(p_doc_claude.returncode, 0, p_doc_claude.stdout + p_doc_claude.stderr)
+            doc_claude = parse_json_output(p_doc_claude)
+            claude_warns = [
+                c for c in doc_claude["data"]["checks"]
+                if c["category"] == "スキル・ワーカー同期" and c["level"] == "WARN" and "custom/skills/CLAUDE.md" in c["message"]
+            ]
+            self.assertEqual(len(claude_warns), 1, doc_claude)
+            self.assertIn("custom/skills/", claude_warns[0]["remediation"])
+            self.assertNotIn("CLAUDE.md の内容を確認してください", claude_warns[0]["remediation"])
+            claude_ov.unlink()
+
+            # [Finding 002] custom/skills replaced with regular file -> ONLY dir error, NO spurious drift on existing overlays
+            shutil.rmtree(custom_skills)
+            custom_skills.write_text("not a dir\n", encoding="utf-8", newline="\n")
+            p_doc_file = run_script(repo, "doctor.py", "--json")
+            self.assertEqual(p_doc_file.returncode, 1)
+            doc_file = parse_json_output(p_doc_file)
+            cat4_file_errs = [
+                c["message"] for c in doc_file["data"]["checks"]
+                if c["category"] == "スキル・ワーカー同期" and c["level"] == "ERROR"
+            ]
+            self.assertTrue(any("ディレクトリではなくファイルが存在します" in m for m in cat4_file_errs), cat4_file_errs)
+            self.assertFalse(any(m.startswith("同期ドリフト:") for m in cat4_file_errs), cat4_file_errs)
+            custom_skills.unlink()
+
+            # [Finding 001] Parent custom dir as external symlink or broken symlink -> rejected & no spurious drift
+            outside_custom = base / "outside_custom"
+            (outside_custom / "skills").mkdir(parents=True)
+            (outside_custom / "skills" / "aico-review.md").write_text("## 外部\n\n* 脱出テスト\n", encoding="utf-8", newline="\n")
+            shutil.rmtree(custom_dir)
+            symlink_ok = True
+            try:
+                custom_dir.symlink_to(outside_custom)
+            except OSError:
+                symlink_ok = False
+
+            if symlink_ok:
+                snap_ext = snapshot_tree(repo)
+                p_ext_sync = run_script(repo, "sync_agents.py", "--json")
+                self.assertEqual(p_ext_sync.returncode, 1)
+                self.assertEqual(snapshot_tree(repo), snap_ext)
+                self.assertNotIn("脱出テスト", rev_md.read_text(encoding="utf-8"))
+
+                p_doc_ext = run_script(repo, "doctor.py", "--json")
+                self.assertEqual(p_doc_ext.returncode, 1)
+                doc_ext = parse_json_output(p_doc_ext)
+                cat4_ext_checks = [
+                    c for c in doc_ext["data"]["checks"]
+                    if c["category"] == "スキル・ワーカー同期" and c["level"] == "ERROR"
+                ]
+                self.assertTrue(
+                    any("リポジトリ外を参照するシンボリックリンク" in c["message"] for c in cat4_ext_checks),
+                    cat4_ext_checks,
+                )
+                self.assertTrue(
+                    any("custom/skills/" in c["remediation"] for c in cat4_ext_checks),
+                    cat4_ext_checks,
+                )
+                self.assertFalse(
+                    any(c["message"].startswith("同期ドリフト:") for c in cat4_ext_checks),
+                    cat4_ext_checks,
+                )
+
+                # Broken parent custom symlink
+                custom_dir.unlink()
+                custom_dir.symlink_to(repo / "management" / "does-not-exist-custom")
+                p_broken_sync = run_script(repo, "sync_agents.py", "--json")
+                self.assertEqual(p_broken_sync.returncode, 1)
+                p_doc_broken = run_script(repo, "doctor.py", "--json")
+                self.assertEqual(p_doc_broken.returncode, 1)
+                doc_broken = parse_json_output(p_doc_broken)
+                cat4_broken_errs = [
+                    c["message"] for c in doc_broken["data"]["checks"]
+                    if c["category"] == "スキル・ワーカー同期" and c["level"] == "ERROR"
+                ]
+                self.assertTrue(any("破損シンボリックリンク" in m for m in cat4_broken_errs), cat4_broken_errs)
+                self.assertFalse(any(m.startswith("同期ドリフト:") for m in cat4_broken_errs), cat4_broken_errs)
+
+
 if __name__ == "__main__":
     unittest.main()
