@@ -960,5 +960,134 @@ def verify(ctx):
                 self.assertEqual(p_upg.returncode, 1, p_upg.stdout + p_upg.stderr)
                 self.assertEqual(m_path.read_text(encoding="utf-8"), m_raw)
 
+    def test_upgrade_protects_custom_skills_base_compares_core_and_reinjects_overlay(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = setup_installed_repo(
+                base / "ov_upgrade",
+                integration_branch="main",
+                tools="claude,codex,copilot",
+                commit=False,
+            )
+            ov_dir = repo / "management" / "custom" / "skills"
+            ov_dir.mkdir(parents=True, exist_ok=True)
+            rev_ov_text = "## レビュー固有ルール\n\n* セキュリティ観点の追加確認を行う。\n"
+            tkt_ov_text = "## 起票固有ルール\n\n* GitHub Issue 番号を併記する。\n"
+            fb_ov_text = "## フィードバック固有ルール\n\n* 社内連絡先を記載しない。\n"
+            (ov_dir / "aico-review.md").write_text(rev_ov_text, encoding="utf-8", newline="\n")
+            (ov_dir / "aico-create-ticket.md").write_text(tkt_ov_text, encoding="utf-8", newline="\n")
+            (ov_dir / "aico-feedback.md").write_text(fb_ov_text, encoding="utf-8", newline="\n")
+
+            self.assertEqual(run_script(repo, "sync_agents.py").returncode, 0)
+            git(repo, "add", "-A")
+            git(repo, "commit", "-m", "chore: configure skill overlays")
+
+            # Prepare v0.3.0 source:
+            # - aico-review/SKILL.md is UNCHANGED in base
+            # - aico-create-ticket/SKILL.md base IS UPDATED + extra auxiliary file references/extra.md added
+            # - aico-feedback.md optional template IS UPDATED
+            src_vnext = make_source_copy(base / "src_vnext", version="0.3.0", strip_git=True)
+            ct_src = src_vnext / "template" / ".agents" / "skills" / "aico-create-ticket" / "SKILL.md"
+            ct_src.write_text(
+                ct_src.read_text(encoding="utf-8") + "\n<!-- v0.3.0 core update -->\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            aux_src = src_vnext / "template" / ".agents" / "skills" / "aico-create-ticket" / "references" / "extra.md"
+            aux_src.parent.mkdir(parents=True, exist_ok=True)
+            aux_src.write_text("# Extra Reference\n", encoding="utf-8", newline="\n")
+            fb_src = src_vnext / "template" / "management" / "templates" / "optional-skills" / "aico-feedback.md"
+            fb_src.write_text(
+                fb_src.read_text(encoding="utf-8") + "\n<!-- v0.3.0 optional update -->\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+
+            # 1. --dry-run must NOT mutate files and must NOT flag unchanged core skill aico-review/SKILL.md
+            snap_before = snapshot_tree(repo)
+            p_dry = run_script(repo, "update.py", "--source", str(src_vnext), "--dry-run", "--json")
+            self.assertEqual(p_dry.returncode, 0, p_dry.stdout + p_dry.stderr)
+            dry_res = parse_json_output(p_dry)
+            self.assertEqual(snapshot_tree(repo), snap_before)
+            self.assertNotIn(".agents/skills/aico-review/SKILL.md", dry_res["changed_files"])
+            self.assertIn(".agents/skills/aico-create-ticket/SKILL.md", dry_res["changed_files"])
+            self.assertIn(".agents/skills/aico-create-ticket/references/extra.md", dry_res["changed_files"])
+
+            # 2. Real upgrade protects custom/skills/, updates bases + aux file, and re-injects overlays
+            p_upg = run_script(repo, "update.py", "--source", str(src_vnext), "--json")
+            self.assertEqual(p_upg.returncode, 0, p_upg.stdout + p_upg.stderr)
+            self.assertEqual((ov_dir / "aico-review.md").read_text(encoding="utf-8"), rev_ov_text)
+            self.assertEqual((ov_dir / "aico-create-ticket.md").read_text(encoding="utf-8"), tkt_ov_text)
+            self.assertEqual((ov_dir / "aico-feedback.md").read_text(encoding="utf-8"), fb_ov_text)
+
+            for base_dir in (".agents", ".claude", ".github"):
+                rev_after = (repo / base_dir / "skills" / "aico-review" / "SKILL.md").read_text(encoding="utf-8")
+                self.assertIn("セキュリティ観点の追加確認を行う。", rev_after)
+                ct_after = (repo / base_dir / "skills" / "aico-create-ticket" / "SKILL.md").read_text(encoding="utf-8")
+                self.assertIn("<!-- v0.3.0 core update -->", ct_after)
+                self.assertIn("GitHub Issue 番号を併記する。", ct_after)
+                self.assertTrue((repo / base_dir / "skills" / "aico-create-ticket" / "references" / "extra.md").is_file())
+                fb_after = (repo / base_dir / "skills" / "aico-feedback" / "SKILL.md").read_text(encoding="utf-8")
+                self.assertIn("<!-- v0.3.0 optional update -->", fb_after)
+                self.assertIn("社内連絡先を記載しない。", fb_after)
+            self.assertEqual(run_script(repo, "doctor.py", "--json").returncode, 0)
+
+            git(repo, "add", "-A")
+            git(repo, "commit", "-m", "chore: upgraded to v0.3.0")
+
+            # 3. CRLF in existing core SKILL.md (with valid overlay) IS detected and normalized on upgrade
+            rev_skill_p = repo / ".agents" / "skills" / "aico-review" / "SKILL.md"
+            rev_skill_p.write_bytes(rev_skill_p.read_text(encoding="utf-8").replace("\n", "\r\n").encode("utf-8"))
+            git(repo, "add", "-A")
+            git(repo, "commit", "-m", "chore: introduce CRLF into aico-review SKILL.md")
+
+            src_vnext2 = make_source_copy(base / "src_vnext2", version="0.3.1", strip_git=True)
+            p_dry_crlf = run_script(repo, "update.py", "--source", str(src_vnext2), "--dry-run", "--json")
+            self.assertEqual(p_dry_crlf.returncode, 0, p_dry_crlf.stdout + p_dry_crlf.stderr)
+            self.assertIn(".agents/skills/aico-review/SKILL.md", parse_json_output(p_dry_crlf)["changed_files"])
+
+            p_upg_crlf = run_script(repo, "update.py", "--source", str(src_vnext2), "--json")
+            self.assertEqual(p_upg_crlf.returncode, 0, p_upg_crlf.stdout + p_upg_crlf.stderr)
+            rev_raw_after = rev_skill_p.read_bytes()
+            self.assertNotIn(b"\r", rev_raw_after)
+            self.assertIn("セキュリティ観点の追加確認を行う。", rev_raw_after.decode("utf-8"))
+            git(repo, "add", "-A")
+            git(repo, "commit", "-m", "chore: upgraded to v0.3.1")
+
+            # 4. Corrupted AICO:OVERRIDE marker in existing core SKILL.md -> fail-closed with ZERO file modifications
+            rev_skill_p.write_text(
+                rev_skill_p.read_text(encoding="utf-8") + "corrupted trailing line\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            git(repo, "add", "-A")
+            git(repo, "commit", "-m", "chore: corrupt aico-review AICO:OVERRIDE marker")
+
+            src_vnext3 = make_source_copy(base / "src_vnext3", version="0.3.2", strip_git=True)
+            agents_src3 = src_vnext3 / "template" / "AGENTS.md"
+            agents_src3.write_text(
+                agents_src3.read_text(encoding="utf-8").replace("<!-- AICO:END -->", "\n<!-- v0.3.2 note -->\n<!-- AICO:END -->"),
+                encoding="utf-8",
+                newline="\n",
+            )
+            snap_corrupt = snapshot_tree(repo)
+            p_fail = run_script(repo, "update.py", "--source", str(src_vnext3), "--json")
+            self.assertEqual(p_fail.returncode, 1, p_fail.stdout + p_fail.stderr)
+            self.assertEqual(snapshot_tree(repo), snap_corrupt)
+
+            # 5. [Finding 005] Non-UTF-8 corrupted enabled optional skill SKILL.md -> fail-closed with ZERO file modifications
+            git(repo, "checkout", "--", ".agents/skills/aico-review/SKILL.md")
+            git(repo, "reset", "--hard", "HEAD~1")
+            fb_skill_p = repo / ".agents" / "skills" / "aico-feedback" / "SKILL.md"
+            fb_skill_p.write_bytes(b"\xff\xfeinvalid-utf8-bytes")
+            git(repo, "add", "-A")
+            git(repo, "commit", "-m", "chore: corrupt enabled optional skill with non-utf8 bytes")
+
+            snap_non_utf8 = snapshot_tree(repo)
+            p_fail_opt = run_script(repo, "update.py", "--source", str(src_vnext3), "--json")
+            self.assertEqual(p_fail_opt.returncode, 1, p_fail_opt.stdout + p_fail_opt.stderr)
+            self.assertEqual(snapshot_tree(repo), snap_non_utf8)
+
+
 if __name__ == "__main__":
     unittest.main()
