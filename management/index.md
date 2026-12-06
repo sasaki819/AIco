@@ -10,7 +10,7 @@
 | :--- | :--- | :--- |
 | 議事録 | active: 1 / closed: 6 | [02.discussions/index.md](02.discussions/index.md) |
 | ADR | accepted: 2 / open: 0 / その他: 0 | [03.adr/index.md](03.adr/index.md) |
-| チケット | active: 1 / closed: 8 | [04.tickets/index.md](04.tickets/index.md) |
+| チケット | active: 0 / closed: 9 | [04.tickets/index.md](04.tickets/index.md) |
 | Runbook | 2件 | [05.runbooks/index.md](05.runbooks/index.md) |
 
 <!-- AICO:AUTO:END:summary -->
@@ -19,8 +19,6 @@
 
 <!-- AICO:AUTO:BEGIN:active-tickets -->
 
-| ID | タイトル | 状態 | フェーズ | 作業ブランチ | 更新日時 |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| [20261204-220008-ticket-skill-project-override-overlay](04.tickets/20261204-220008-ticket-skill-project-override-overlay/index.md) | スキル別プロジェクト固有オーバーレイ自動注入機構の導入 | open | drafting / working | feature/20261204-220008-ticket-skill-project-override-overlay | 2026-12-04 22:00:08 |
+該当する記録はない。
 
 <!-- AICO:AUTO:END:active-tickets -->
