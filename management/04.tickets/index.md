@@ -4,7 +4,11 @@
 
 ## 進行中（active）
 
-該当する記録はない。
+| ID | タイトル | 状態 | フェーズ | 作業ブランチ | 親チケット | 更新日時 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| [20261211-080653-ticket-write-markdown-references-and-dir-optional-skills](20261211-080653-ticket-write-markdown-references-and-dir-optional-skills/index.md) | aico-write-markdown の references 分離とディレクトリ型オプショナルスキル対応 | open | drafting / working | feature/20261211-080653-ticket-write-markdown-references-and-dir-optional-skills | - | 2026-12-11 08:06:53 |
+| [20261211-080653-ticket-context-policy-subagent-and-session-reset](20261211-080653-ticket-context-policy-subagent-and-session-reset/index.md) | スキル共通ポリシー（3層分担・委譲基準・案3-1）・セッションリセット導線・開始時確認の整備 | open | drafting / working | feature/20261211-080653-ticket-context-policy-subagent-and-session-reset | - | 2026-12-11 08:06:53 |
+| [20261211-080653-ticket-compact-script-json-and-dedup-output](20261211-080653-ticket-compact-script-json-and-dedup-output/index.md) | スクリプト --json 出力のコンパクト化と二重・全件出力のスリム化 | open | drafting / working | feature/20261211-080653-ticket-compact-script-json-and-dedup-output | - | 2026-12-11 08:06:53 |
 
 ## 完了・中止（closed）
 
