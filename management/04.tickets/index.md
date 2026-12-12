@@ -7,13 +7,13 @@
 | ID | タイトル | 状態 | フェーズ | 作業ブランチ | 親チケット | 更新日時 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | [20261211-080653-ticket-write-markdown-references-and-dir-optional-skills](20261211-080653-ticket-write-markdown-references-and-dir-optional-skills/index.md) | aico-write-markdown の references 分離とディレクトリ型オプショナルスキル対応 | open | drafting / working | feature/20261211-080653-ticket-write-markdown-references-and-dir-optional-skills | - | 2026-12-11 08:06:53 |
-| [20261211-080653-ticket-context-policy-subagent-and-session-reset](20261211-080653-ticket-context-policy-subagent-and-session-reset/index.md) | スキル共通ポリシー（3層分担・委譲基準・案3-1）・セッションリセット導線・開始時確認の整備 | open | drafting / working | feature/20261211-080653-ticket-context-policy-subagent-and-session-reset | - | 2026-12-11 08:06:53 |
 | [20261211-080653-ticket-compact-script-json-and-dedup-output](20261211-080653-ticket-compact-script-json-and-dedup-output/index.md) | スクリプト --json 出力のコンパクト化と二重・全件出力のスリム化 | open | drafting / working | feature/20261211-080653-ticket-compact-script-json-and-dedup-output | - | 2026-12-11 08:06:53 |
 
 ## 完了・中止（closed）
 
 | ID | タイトル | 状態 | フェーズ | 作業ブランチ | 親チケット | 更新日時 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| [20261211-080653-ticket-context-policy-subagent-and-session-reset](20261211-080653-ticket-context-policy-subagent-and-session-reset/index.md) | スキル共通ポリシー（3層分担・委譲基準・案3-1）・セッションリセット導線・開始時確認の整備 | done | closing / done | feature/20261211-080653-ticket-context-policy-subagent-and-session-reset | - | 2026-12-12 18:03:18 |
 | [20261204-225256-ticket-progress-choice-presentation](20261204-225256-ticket-progress-choice-presentation/index.md) | 進行案内の選択肢提示にクライアント指定形式を許可する | done | closing / done | feature/20261204-225256-ticket-progress-choice-presentation | - | 2026-12-05 00:28:16 |
 | [20261204-220008-ticket-skill-project-override-overlay](20261204-220008-ticket-skill-project-override-overlay/index.md) | スキル別プロジェクト固有オーバーレイ自動注入機構の導入 | done | closing / done | feature/20261204-220008-ticket-skill-project-override-overlay | - | 2026-12-06 09:36:48 |
 | [20261204-220008-ticket-optional-skills-and-write-markdown](20261204-220008-ticket-optional-skills-and-write-markdown/index.md) | aico-write-markdown 刷新・優先順位明文化および optional_skills の導入 | done | closing / done | feature/20261204-220008-ticket-optional-skills-and-write-markdown | - | 2026-12-05 20:27:37 |
