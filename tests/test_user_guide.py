@@ -236,7 +236,7 @@ class TestUserGuideSyncAndQuality(unittest.TestCase):
         agents_text = (REPO_ROOT / "template" / "AGENTS.md").read_text(encoding="utf-8")
         self.assertIn("management/custom/skills/<skill-name>.md", agents_text)
         self.assertIn("スキル別オーバーレイ", agents_text)
-        self.assertLessEqual(len(agents_text.splitlines()), 28)
+        self.assertLessEqual(len(agents_text.splitlines()), 40)
 
         cs_text = (REPO_ROOT / "docs" / "04.user-guide" / "03.cheatsheet.md").read_text(encoding="utf-8")
         self.assertIn("management/custom/skills/<skill-name>.md", cs_text)
@@ -253,6 +253,51 @@ class TestUserGuideSyncAndQuality(unittest.TestCase):
             "独自",
         ):
             self.assertIn(expected, ug_text, f"Missing {expected!r} in 04.user-guide.md")
+
+    def test_context_policy_three_layer_and_session_reset_consistency(self) -> None:
+        agents_text = (REPO_ROOT / "template" / "AGENTS.md").read_text(encoding="utf-8")
+        for expected in (
+            "親セッションは",
+            "再委譲せず",
+            "3 ファイル以上",
+            "必須 3 語",
+            "ゴール",
+            "対象範囲",
+            "変更可否",
+            "現在ブランチ",
+            "/clear",
+            "aico-ticket-status",
+        ):
+            self.assertIn(expected, agents_text, f"Missing {expected!r} in template/AGENTS.md")
+
+        core_skills = sorted((REPO_ROOT / "template" / ".agents" / "skills").glob("*/SKILL.md"))
+        opt_skills = sorted((REPO_ROOT / "template" / "management" / "templates" / "optional-skills").glob("*.md"))
+        self.assertEqual(len(core_skills), 15)
+        self.assertEqual(len(opt_skills), 6)
+        for sp in core_skills + opt_skills:
+            stext = sp.read_text(encoding="utf-8")
+            self.assertNotIn("以下の5項目をプロンプトへ明示する", stext, f"Legacy 5-item block remains in {sp}")
+            self.assertNotIn("5項目委譲規約", stext, f"Legacy 5-item wording remains in {sp}")
+            self.assertNotIn("3段階フォールバック", stext, f"Legacy 3-stage fallback remains in {sp}")
+
+        workers_dir = REPO_ROOT / "template" / "management" / "templates" / "workers"
+        for name in ("worker-high.md", "worker-middle.md", "worker-low.md"):
+            wtext = (workers_dir / name).read_text(encoding="utf-8")
+            for expected in ("再委譲せず", "## 返却プロトコル", "## 共通停止条件"):
+                self.assertIn(expected, wtext, f"Missing {expected!r} in {name}")
+
+        for review_skill in ("aico-review", "aico-review-recheck"):
+            rtext = (REPO_ROOT / "template" / ".agents" / "skills" / review_skill / "SKILL.md").read_text(encoding="utf-8")
+            self.assertIn("`review/`", rtext, f"Missing review/ edit scope in {review_skill}")
+            self.assertIn("1 行サマリ", rtext, f"Missing 1-line summary return protocol in {review_skill}")
+
+        for trigger_skill in ("aico-ticket-plan", "aico-ticket-design", "aico-ticket-implement", "aico-review-fix"):
+            ttext = (REPO_ROOT / "template" / ".agents" / "skills" / trigger_skill / "SKILL.md").read_text(encoding="utf-8")
+            self.assertIn("セッションリセット案内を適用", ttext, f"Missing session reset trigger in {trigger_skill}")
+
+        for guide_name in ("02.tutorial.md", "04.user-guide.md"):
+            gtext = (REPO_ROOT / "template" / "management" / "01.manual" / guide_name).read_text(encoding="utf-8")
+            self.assertIn("/clear", gtext, f"Missing /clear guidance in {guide_name}")
 
 
 if __name__ == "__main__":
