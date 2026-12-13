@@ -16,11 +16,12 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 from collections import deque
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import ModuleType
 from typing import Any
 from urllib.parse import urlparse
@@ -41,6 +42,8 @@ OVERRIDE_END_RE = re.compile(r"^[ \t]*<!-- AICO:OVERRIDE:END -->[ \t]*$")
 SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 EXIT_OK = 0
 EXIT_ERROR = 1
+FORBIDDEN_SCRIPT_EXTS = frozenset({".py", ".sh", ".bat", ".ps1"})
+BYTECODE_CACHE_EXTS = frozenset({".pyc", ".pyo", ".pyd"})
 TEXT_LF_EXTENSIONS = frozenset({
     ".md",
     ".py",
@@ -82,6 +85,294 @@ def _to_posix_rel(path: Path, base: Path) -> str:
         return path.resolve().relative_to(base.resolve()).as_posix()
     except ValueError:
         return path.as_posix()
+
+
+def _logical_rel(path: Path, base: Path) -> str:
+    try:
+        return path.relative_to(base).as_posix()
+    except ValueError:
+        return _to_posix_rel(path, base)
+
+
+def _remove_symlink(path: Path) -> None:
+    try:
+        path.unlink()
+    except OSError:
+        if os.name == "nt" and path.is_dir():
+            path.rmdir()
+        else:
+            raise
+
+
+def _check_entry_symlink(path: Path, boundary_resolved: Path, boundary_root: Path) -> str | None:
+    rel = _logical_rel(path, boundary_root)
+    try:
+        resolved = path.resolve()
+    except OSError as exc:
+        return f"{rel}: シンボリックリンクまたはパスの解決に失敗しました: {exc}"
+    try:
+        resolved.relative_to(boundary_resolved)
+    except ValueError:
+        return f"{rel}: 許可されたルート外を参照するシンボリックリンクは許可されていません"
+    if path.is_symlink() and not resolved.exists():
+        return f"{rel}: リンク先が存在しない破損シンボリックリンクです"
+    return None
+
+
+def _validate_utf8_file(file_path: Path, boundary_root: Path, *, reject_bom: bool) -> str | None:
+    rel = _logical_rel(file_path, boundary_root)
+    try:
+        raw = file_path.read_bytes()
+    except OSError as exc:
+        return f"{rel}: ファイルを読み込めません: {exc}"
+    if reject_bom and raw.startswith(b"\xef\xbb\xbf"):
+        return f"{rel}: UTF-8 BOM が含まれています"
+    raw_to_decode = raw[3:] if (not reject_bom and raw.startswith(b"\xef\xbb\xbf")) else raw
+    try:
+        raw_to_decode.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        return f"{rel}: UTF-8 として読み込めません: {exc}"
+    return None
+
+
+def _is_same_or_ancestor(candidate: Path, target: Path) -> bool:
+    try:
+        target.relative_to(candidate)
+        return True
+    except ValueError:
+        return False
+
+
+def _walk_optional_dir(
+    dir_path: Path,
+    *,
+    opt_root_resolved: Path,
+    boundary_root: Path,
+    boundary_resolved: Path,
+    reject_bom: bool,
+    errors: list[str],
+    files_map: dict[str, Path],
+) -> None:
+    """Recursively validate an optional-skills directory (including non-aico subdirs) and collect files."""
+    visited_dirs: set[Path] = {opt_root_resolved, dir_path.resolve()}
+
+    def _walk(cur_dir: Path, rel_prefix: PurePosixPath | None) -> None:
+        try:
+            entries = sorted(cur_dir.iterdir(), key=lambda p: p.name)
+        except OSError as exc:
+            errors.append(f"{_logical_rel(cur_dir, boundary_root)}: ディレクトリの読み込みに失敗しました: {exc}")
+            return
+        for entry in entries:
+            if entry.name == "__pycache__" and not entry.is_symlink() and entry.is_dir():
+                continue
+            if entry.suffix.lower() in BYTECODE_CACHE_EXTS and not entry.is_symlink() and entry.is_file():
+                continue
+            rel_obj = PurePosixPath(entry.name) if rel_prefix is None else rel_prefix / entry.name
+            rel_key = rel_obj.as_posix()
+            rel_entry = _logical_rel(entry, boundary_root)
+            entry_sym_err = _check_entry_symlink(entry, boundary_resolved, boundary_root)
+            if entry_sym_err:
+                errors.append(entry_sym_err)
+                continue
+            if entry.is_dir():
+                if entry.name == "scripts":
+                    errors.append(
+                        f"{rel_entry}: 退避原本ディレクトリ配下に scripts/ ディレクトリの混入は禁止されています"
+                    )
+                    continue
+                resolved_sub = entry.resolve()
+                if resolved_sub in visited_dirs or _is_same_or_ancestor(resolved_sub, opt_root_resolved):
+                    errors.append(f"{rel_entry}: 循環参照ディレクトリを検出しました")
+                    continue
+                visited_dirs.add(resolved_sub)
+                _walk(entry, rel_obj)
+            elif entry.is_file():
+                if entry.suffix.lower() in FORBIDDEN_SCRIPT_EXTS:
+                    errors.append(
+                        f"{rel_entry}: 退避原本配下に禁止拡張子ファイル（{entry.suffix.lower()}）が混入しています"
+                    )
+                    continue
+                enc_err = _validate_utf8_file(entry, boundary_root, reject_bom=reject_bom)
+                if enc_err:
+                    errors.append(enc_err)
+                    continue
+                files_map[rel_key] = entry
+            else:
+                errors.append(f"{rel_entry}: 不正なファイル種別です")
+
+    _walk(dir_path, None)
+
+
+def _validate_and_collect_optional_skills(
+    opt_tpl_dir: Path,
+    boundary_root: Path,
+    *,
+    declared_skills: set[str] | None = None,
+    allow_missing_root: bool = False,
+    allow_missing_skills: bool = False,
+    reject_bom: bool = True,
+) -> tuple[set[str], dict[str, Path]]:
+    """Validate optional-skills directory (single .md, dir with SKILL.md, and stray entries) fail-closed."""
+    if not opt_tpl_dir.exists() and not opt_tpl_dir.is_symlink():
+        if allow_missing_root:
+            return set(), {}
+        raise UpgradeError(
+            f"配布元に optional-skills ディレクトリが見つかりません: {_logical_rel(opt_tpl_dir, boundary_root)}"
+        )
+
+    boundary_resolved = boundary_root.resolve()
+    root_sym_err = _check_entry_symlink(opt_tpl_dir, boundary_resolved, boundary_root)
+    if root_sym_err:
+        raise UpgradeError(root_sym_err)
+    if not opt_tpl_dir.is_dir():
+        raise UpgradeError(
+            f"{_logical_rel(opt_tpl_dir, boundary_root)}: ディレクトリではなくファイルが存在します"
+        )
+
+    opt_root_resolved = opt_tpl_dir.resolve()
+    errors: list[str] = []
+    discovered: set[str] = set()
+    declared = set(declared_skills or ())
+    known_entry_names = declared | {f"{s}.md" for s in declared}
+    all_copy_files: dict[str, Path] = {}
+
+    try:
+        top_entries = sorted(opt_tpl_dir.iterdir(), key=lambda p: p.name)
+    except OSError as exc:
+        raise UpgradeError(f"optional-skills の読み込みに失敗しました: {exc}") from exc
+
+    for entry in top_entries:
+        if entry.name == "__pycache__" and not entry.is_symlink() and entry.is_dir():
+            continue
+        if entry.suffix.lower() in BYTECODE_CACHE_EXTS and not entry.is_symlink() and entry.is_file():
+            continue
+        rel_entry = _logical_rel(entry, boundary_root)
+        sym_err = _check_entry_symlink(entry, boundary_resolved, boundary_root)
+        if sym_err:
+            is_skill_candidate = (
+                entry.name in known_entry_names
+                or (entry.name.startswith("aico-") and entry.suffix.lower() not in FORBIDDEN_SCRIPT_EXTS)
+            )
+            if not is_skill_candidate:
+                errors.append(sym_err)
+                continue
+            if entry.name.endswith(".md") and entry.stem.startswith("aico-"):
+                discovered.add(entry.stem)
+            elif entry.name.startswith("aico-"):
+                discovered.add(entry.name)
+            continue
+
+        if entry.is_dir() and entry.name == "scripts":
+            errors.append(f"{rel_entry}: 退避原本ディレクトリ配下に scripts/ ディレクトリの混入は禁止されています")
+            continue
+        if entry.is_file() and entry.suffix.lower() in FORBIDDEN_SCRIPT_EXTS:
+            errors.append(f"{rel_entry}: 退避原本配下に禁止拡張子ファイル（{entry.suffix.lower()}）が混入しています")
+            continue
+
+        if entry.name.endswith(".md") and entry.stem.startswith("aico-"):
+            discovered.add(entry.stem)
+        elif entry.name.startswith("aico-"):
+            discovered.add(entry.name)
+        elif entry.is_dir():
+            if _is_same_or_ancestor(entry.resolve(), opt_root_resolved):
+                errors.append(f"{rel_entry}: 循環参照ディレクトリを検出しました")
+                continue
+            non_skill_files: dict[str, Path] = {}
+            _walk_optional_dir(
+                entry,
+                opt_root_resolved=opt_root_resolved,
+                boundary_root=boundary_root,
+                boundary_resolved=boundary_resolved,
+                reject_bom=reject_bom,
+                errors=errors,
+                files_map=non_skill_files,
+            )
+            for sub_rel, sub_path in non_skill_files.items():
+                all_copy_files[f"{entry.name}/{sub_rel}"] = sub_path
+        elif entry.is_file():
+            enc_err = _validate_utf8_file(entry, boundary_root, reject_bom=reject_bom)
+            if enc_err:
+                errors.append(enc_err)
+                continue
+            all_copy_files[entry.name] = entry
+        else:
+            errors.append(f"{rel_entry}: 不正なファイル種別です")
+
+    target_skills = sorted(discovered | declared)
+    for skill_name in target_skills:
+        md_path = opt_tpl_dir / f"{skill_name}.md"
+        dir_path = opt_tpl_dir / skill_name
+        md_present = md_path.exists() or md_path.is_symlink()
+        dir_present = dir_path.exists() or dir_path.is_symlink()
+        rel_md = _logical_rel(md_path, boundary_root)
+        rel_dir = _logical_rel(dir_path, boundary_root)
+
+        if md_present and dir_present:
+            errors.append(
+                f"オプショナルスキルの退避原本が競合しています（単一ファイルとディレクトリが両存）: {rel_md}, {rel_dir}"
+            )
+            continue
+        if not md_present and not dir_present:
+            if not allow_missing_skills:
+                errors.append(f"オプショナルスキルの退避原本が存在しません: {rel_md} または {rel_dir}/")
+            continue
+
+        if md_present:
+            sym_err = _check_entry_symlink(md_path, boundary_resolved, boundary_root)
+            if sym_err:
+                errors.append(sym_err)
+                continue
+            if not md_path.is_file():
+                errors.append(f"オプショナルスキルの退避原本種別が不正です（ファイルではありません）: {rel_md}")
+                continue
+            enc_err = _validate_utf8_file(md_path, boundary_root, reject_bom=reject_bom)
+            if enc_err:
+                errors.append(enc_err)
+                continue
+            all_copy_files[f"{skill_name}.md"] = md_path
+            continue
+
+        sym_err = _check_entry_symlink(dir_path, boundary_resolved, boundary_root)
+        if sym_err:
+            errors.append(sym_err)
+            continue
+        if not dir_path.is_dir():
+            errors.append(f"オプショナルスキルの退避原本種別が不正です（ディレクトリではありません）: {rel_dir}")
+            continue
+        if _is_same_or_ancestor(dir_path.resolve(), opt_root_resolved):
+            errors.append(f"{rel_dir}: 循環参照ディレクトリを検出しました")
+            continue
+
+        files_map: dict[str, Path] = {}
+        dir_errors: list[str] = []
+        _walk_optional_dir(
+            dir_path,
+            opt_root_resolved=opt_root_resolved,
+            boundary_root=boundary_root,
+            boundary_resolved=boundary_resolved,
+            reject_bom=reject_bom,
+            errors=dir_errors,
+            files_map=files_map,
+        )
+        skill_md_path = dir_path / "SKILL.md"
+        if not skill_md_path.exists() and not skill_md_path.is_symlink():
+            dir_errors.append(f"{rel_dir}: ディレクトリ型オプショナルスキルに SKILL.md が存在しません")
+        elif skill_md_path.is_dir():
+            dir_errors.append(
+                f"{_logical_rel(skill_md_path, boundary_root)}: SKILL.md はディレクトリではなくファイルである必要があります"
+            )
+        elif not skill_md_path.is_symlink() and not skill_md_path.is_file():
+            dir_errors.append(f"{_logical_rel(skill_md_path, boundary_root)}: SKILL.md が通常ファイルではありません")
+
+        if dir_errors:
+            errors.extend(dir_errors)
+        else:
+            for rel_in_skill, src_path in files_map.items():
+                all_copy_files[f"{skill_name}/{rel_in_skill}"] = src_path
+
+    if errors:
+        raise UpgradeError("\n".join(errors))
+    return discovered, all_copy_files
 
 
 def _emit(
@@ -293,6 +584,22 @@ def _cleanup_empty_dirs(paths: list[Path], stop_roots: set[Path]) -> None:
                 cur = cur.parent
 
 
+def _has_any_file_or_symlink(directory: Path) -> bool:
+    try:
+        entries = list(directory.iterdir())
+    except OSError:
+        return True
+    for entry in entries:
+        if entry.is_symlink() or entry.is_file():
+            return True
+        if entry.is_dir():
+            if _has_any_file_or_symlink(entry):
+                return True
+        else:
+            return True
+    return False
+
+
 def _mirror_tree(
     src_dir: Path,
     dst_dir: Path,
@@ -300,34 +607,111 @@ def _mirror_tree(
     *,
     dry_run: bool,
     executable_top_py: bool = False,
+    optional_skills_files: dict[str, Path] | None = None,
 ) -> list[str]:
     changed: list[str] = []
     expected_rels: set[Path] = set()
+    expected_rel_posix: set[str] = set()
+    expected_dir_posix: set[str] = set()
+    src_entries: list[tuple[Path, Path]] = []
+
+    def _register_src_entry(src_file: Path, rel: Path) -> None:
+        expected_rels.add(rel)
+        rel_posix = rel.as_posix()
+        expected_rel_posix.add(rel_posix)
+        parent = PurePosixPath(rel_posix).parent
+        while parent != PurePosixPath("."):
+            expected_dir_posix.add(parent.as_posix())
+            parent = parent.parent
+        src_entries.append((src_file, rel))
 
     for src_file in sorted(src_dir.rglob("*")):
-        if not src_file.is_file() or "__pycache__" in src_file.parts or src_file.suffix.lower() in {".pyc", ".pyo", ".pyd"}:
+        if not src_file.is_file() or "__pycache__" in src_file.parts or src_file.suffix.lower() in BYTECODE_CACHE_EXTS:
             continue
         rel = src_file.relative_to(src_dir)
-        expected_rels.add(rel)
-        dst_file = dst_dir / rel
-        is_exec = executable_top_py and len(rel.parts) == 1 and src_file.suffix == ".py"
-        if _copy_template_file(src_file, dst_file, dry_run=dry_run, executable=is_exec):
-            changed.append(_to_posix_rel(dst_file, repo_root))
+        if optional_skills_files is not None and len(rel.parts) >= 1 and rel.parts[0] == "optional-skills":
+            continue
+        _register_src_entry(src_file, rel)
+
+    if optional_skills_files is not None:
+        for opt_rel_posix, src_file in sorted(optional_skills_files.items()):
+            _register_src_entry(src_file, Path("optional-skills") / opt_rel_posix)
+        src_entries.sort(key=lambda item: item[1].as_posix())
 
     deleted_paths: list[Path] = []
-    if dst_dir.is_dir():
+    if dst_dir.is_symlink():
+        if not dry_run:
+            _remove_symlink(dst_dir)
+        changed.append(_logical_rel(dst_dir, repo_root))
+    elif dst_dir.is_file():
+        if not dry_run:
+            dst_dir.unlink()
+        changed.append(_logical_rel(dst_dir, repo_root))
+    elif dst_dir.is_dir():
         for dst_file in sorted(dst_dir.rglob("*")):
-            if not dst_file.is_file() or "__pycache__" in dst_file.parts or dst_file.suffix.lower() in {".pyc", ".pyo", ".pyd"}:
+            if "__pycache__" in dst_file.parts or dst_file.suffix.lower() in BYTECODE_CACHE_EXTS:
                 continue
-            rel = dst_file.relative_to(dst_dir)
-            if rel not in expected_rels:
-                if not dry_run:
-                    dst_file.unlink()
-                deleted_paths.append(dst_file)
-                changed.append(_to_posix_rel(dst_file, repo_root))
+            if dst_file.is_file() or dst_file.is_symlink():
+                rel = dst_file.relative_to(dst_dir)
+                if rel not in expected_rels:
+                    if not dry_run:
+                        if dst_file.is_symlink():
+                            _remove_symlink(dst_file)
+                        else:
+                            dst_file.unlink()
+                    deleted_paths.append(dst_file)
+                    changed.append(_logical_rel(dst_file, repo_root))
+
+        # Remove unexpected empty directories (e.g. leftover dir-type optional skill dirs)
+        def _walk_empty(cur_dir: Path, rel_prefix: str) -> None:
+            try:
+                entries = sorted(cur_dir.iterdir(), key=lambda p: p.name)
+            except OSError:
+                return
+            for entry in entries:
+                if entry.is_symlink() or not entry.is_dir() or entry.name == "__pycache__":
+                    continue
+                rel_d = entry.name if not rel_prefix else f"{rel_prefix}/{entry.name}"
+                if rel_d not in expected_dir_posix and not _has_any_file_or_symlink(entry):
+                    if not dry_run:
+                        shutil.rmtree(entry)
+                    changed.append(_logical_rel(entry, repo_root))
+                    continue
+                _walk_empty(entry, rel_d)
+
+        _walk_empty(dst_dir, "")
 
     if not dry_run and deleted_paths:
-        _cleanup_empty_dirs(deleted_paths, stop_roots={dst_dir.resolve(), repo_root.resolve()})
+        _cleanup_empty_dirs(deleted_paths, stop_roots={dst_dir, dst_dir.resolve(), repo_root, repo_root.resolve()})
+
+    for src_file, rel in src_entries:
+        dst_file = dst_dir / rel
+        was_symlink = dst_file.is_symlink()
+        if not dry_run:
+            # Guard against ancestor file or leaf directory collisions
+            cur = dst_dir
+            for part in rel.parts[:-1]:
+                cur = cur / part
+                if cur.is_symlink():
+                    _remove_symlink(cur)
+                elif cur.is_file():
+                    cur.unlink()
+            if was_symlink:
+                _remove_symlink(dst_file)
+            elif dst_file.is_dir():
+                shutil.rmtree(dst_file)
+        is_exec = executable_top_py and len(rel.parts) == 1 and src_file.suffix == ".py"
+        if src_dir.name == "templates" and len(rel.parts) >= 1 and rel.parts[0] == "optional-skills":
+            opt_text = src_file.read_bytes().decode("utf-8")
+            if _write_text_atomic(dst_file, opt_text, dry_run=dry_run, executable=is_exec, eol="\n") or (
+                dry_run and was_symlink
+            ):
+                changed.append(_logical_rel(dst_file, repo_root))
+        else:
+            if _copy_template_file(src_file, dst_file, dry_run=dry_run, executable=is_exec) or (
+                dry_run and was_symlink
+            ):
+                changed.append(_logical_rel(dst_file, repo_root))
 
     return changed
 
@@ -710,23 +1094,42 @@ def _run_upgrade(
     changed: list[str] = []
     warnings: list[str] = []
 
-    # Pre-collect skill lists and validate existing AICO:OVERRIDE markers BEFORE writing any files (fail-closed)
+    # Pre-collect skill lists and validate optional-skills templates & existing AICO:OVERRIDE markers BEFORE writing any files (fail-closed)
     skills_src = template_dir / ".agents" / "skills"
     skills_dst = repo_root / ".agents" / "skills"
     template_core_skills = sorted(
         p.name for p in skills_src.iterdir() if p.is_dir() and p.name.startswith("aico-")
     )
     opt_tpl_dir = template_dir / "management" / "templates" / "optional-skills"
-    template_optional_skills: set[str] = set()
-    if opt_tpl_dir.is_dir():
-        for p in opt_tpl_dir.glob("*.md"):
-            if p.is_file() and p.stem.startswith("aico-"):
-                template_optional_skills.add(p.stem)
     tpl_opt_cfg = tpl_manifest.get("optional_skills")
+    declared_tpl_opt: set[str] = set()
     if isinstance(tpl_opt_cfg, dict):
-        for k in tpl_opt_cfg:
-            if isinstance(k, str) and k.startswith("aico-"):
-                template_optional_skills.add(k)
+        for k, v in tpl_opt_cfg.items():
+            if not isinstance(k, str) or not k.startswith("aico-") or not isinstance(v, bool):
+                raise UpgradeError(f"配布元の optional_skills 設定が不正です: {k!r}={v!r}")
+            declared_tpl_opt.add(k)
+    elif tpl_opt_cfg is not None:
+        raise UpgradeError("配布元の optional_skills はオブジェクトである必要があります")
+
+    discovered_opt, src_opt_copy_files = _validate_and_collect_optional_skills(
+        opt_tpl_dir,
+        source_root,
+        declared_skills=declared_tpl_opt,
+        allow_missing_root=False,
+        allow_missing_skills=False,
+        reject_bom=True,
+    )
+    template_optional_skills = discovered_opt | declared_tpl_opt
+
+    target_opt_tpl_dir = mgmt_root / "templates" / "optional-skills"
+    _validate_and_collect_optional_skills(
+        target_opt_tpl_dir,
+        repo_root,
+        declared_skills=None,
+        allow_missing_root=True,
+        allow_missing_skills=True,
+        reject_bom=False,
+    )
 
     cur_opt_cfg = cur_manifest.get("optional_skills") if isinstance(cur_manifest.get("optional_skills"), dict) else {}
     enabled_opt_skills = {
@@ -793,6 +1196,7 @@ def _run_upgrade(
                 repo_root,
                 dry_run=dry_run,
                 executable_top_py=exec_py,
+                optional_skills_files=src_opt_copy_files if subdir == "templates" else None,
             )
         )
 

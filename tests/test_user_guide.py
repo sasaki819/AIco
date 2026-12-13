@@ -166,6 +166,7 @@ class TestUserGuideSyncAndQuality(unittest.TestCase):
             self.assertIn(expected, ga_lines)
 
     def test_optional_skills_single_source_and_rename_consistency(self) -> None:
+        from _lib.agents_sync import resolve_all_optional_skills_originals
         from _lib.frontmatter import parse_frontmatter
         from _lib.manifest import OPTIONAL_SKILLS
 
@@ -178,15 +179,30 @@ class TestUserGuideSyncAndQuality(unittest.TestCase):
         for opt_name in OPTIONAL_SKILLS:
             self.assertNotIn(opt_name, core_names, f"Optional skill {opt_name} must not be duplicated in template/.agents/skills/")
 
-        opt_files = sorted(p.stem for p in opt_dir.glob("*.md") if p.is_file())
-        self.assertEqual(opt_files, sorted(OPTIONAL_SKILLS))
+        single_opt = sorted(p.stem for p in opt_dir.glob("*.md") if p.is_file())
+        dir_opt = sorted(p.name for p in opt_dir.iterdir() if p.is_dir())
+        self.assertEqual(set(single_opt) & set(dir_opt), set(), "Single .md and directory optional skills must not coexist")
+        self.assertEqual(sorted(single_opt + dir_opt), sorted(OPTIONAL_SKILLS))
+        self.assertEqual(len(OPTIONAL_SKILLS), 6)
+        self.assertIn("aico-write-markdown", dir_opt)
+        self.assertNotIn("aico-write-markdown", single_opt)
+
+        resolved_opt, opt_errs = resolve_all_optional_skills_originals(
+            opt_dir, REPO_ROOT, OPTIONAL_SKILLS, check_encoding=True
+        )
+        self.assertEqual(opt_errs, [], opt_errs)
+        self.assertEqual(sorted(resolved_opt.keys()), sorted(OPTIONAL_SKILLS))
+
         for opt_name in OPTIONAL_SKILLS:
-            opt_file = opt_dir / f"{opt_name}.md"
-            self.assertEqual(check_utf8_lf(opt_file), [], f"UTF-8/LF issue in {opt_file}")
-            text = opt_file.read_text(encoding="utf-8")
-            for term in FORBIDDEN_TERMS:
-                self.assertNotIn(term, text, f"Forbidden term {term!r} found in {opt_name}.md")
-            fm, _ = parse_frontmatter(text)
+            files_map = resolved_opt[opt_name]
+            self.assertIn("SKILL.md", files_map)
+            for rel_key, fpath in files_map.items():
+                self.assertEqual(check_utf8_lf(fpath), [], f"UTF-8/LF issue in {opt_name}/{rel_key}")
+                text = fpath.read_text(encoding="utf-8")
+                for term in FORBIDDEN_TERMS:
+                    self.assertNotIn(term, text, f"Forbidden term {term!r} found in {opt_name}/{rel_key}")
+            skill_text = files_map["SKILL.md"].read_text(encoding="utf-8")
+            fm, _ = parse_frontmatter(skill_text)
             assert fm is not None
             self.assertEqual(fm.get("name"), opt_name)
             self.assertTrue(isinstance(fm.get("description"), str) and fm["description"].strip())
@@ -218,7 +234,7 @@ class TestUserGuideSyncAndQuality(unittest.TestCase):
                 "aico-ticket-plan",
             )
         ] + [
-            opt_dir / f"{name}.md"
+            resolved_opt[name]["SKILL.md"]
             for name in (
                 "aico-create-runbook",
                 "aico-feedback",
@@ -231,6 +247,47 @@ class TestUserGuideSyncAndQuality(unittest.TestCase):
             self.assertIn("aico-write-markdown", stext, f"Missing aico-write-markdown ref in {sp}")
             self.assertNotIn("aico-markdown-write", stext, f"Legacy aico-markdown-write ref in {sp}")
             self.assertIn("二重適用しない", stext, f"Missing no-double-application wording in {sp}")
+
+    def test_write_markdown_two_layer_structure_and_quality(self) -> None:
+        opt_dir = REPO_ROOT / "template" / "management" / "templates" / "optional-skills"
+        wm_dir = (opt_dir / "aico-write-markdown").resolve()
+        self.assertFalse((opt_dir / "aico-write-markdown.md").exists())
+        self.assertFalse((REPO_ROOT / "template" / ".agents" / "skills" / "aico-write-markdown").exists())
+        self.assertTrue(wm_dir.is_dir())
+
+        skill_md = wm_dir / "SKILL.md"
+        guide_md = wm_dir / "references" / "writing-guide.md"
+        self.assertTrue(skill_md.is_file())
+        self.assertTrue(guide_md.is_file())
+
+        # Check SKILL.md size (~65-75 lines), branching condition, UTF-8/LF, structure, and relative links
+        self.assertEqual(check_utf8_lf(skill_md), [])
+        skill_text = skill_md.read_text(encoding="utf-8")
+        skill_lines = skill_text.splitlines()
+        self.assertGreaterEqual(len(skill_lines), 65, f"SKILL.md too short: {len(skill_lines)}")
+        self.assertLessEqual(len(skill_lines), 75, f"SKILL.md too long: {len(skill_lines)}")
+        self.assertEqual(check_markdown_structure(skill_text), [])
+        for kw in ("references/writing-guide.md", "読まない", "完結", "新規長文執筆・推敲時のみ参照"):
+            self.assertIn(kw, skill_text)
+
+        links = extract_relative_links(skill_text)
+        link_paths = [lk.path_part for lk in links]
+        self.assertIn("references/writing-guide.md", link_paths)
+        for lk in links:
+            resolved = (skill_md.parent / lk.path_part).resolve()
+            self.assertTrue(resolved.is_relative_to(wm_dir), f"Link escapes skill dir: {lk.path_part}")
+            self.assertTrue(resolved.is_file(), f"Broken link in aico-write-markdown/SKILL.md: {lk.path_part}")
+
+        # Check references/writing-guide.md UTF-8/LF, line budget (~90-100), and zero structure warnings
+        self.assertEqual(check_utf8_lf(guide_md), [])
+        guide_text = guide_md.read_text(encoding="utf-8")
+        guide_lines = guide_text.splitlines()
+        self.assertGreaterEqual(len(guide_lines), 90, f"writing-guide.md too short: {len(guide_lines)}")
+        self.assertLessEqual(len(guide_lines), 100, f"writing-guide.md too long: {len(guide_lines)}")
+        self.assertEqual(check_markdown_structure(guide_text), [])
+        for term in FORBIDDEN_TERMS:
+            self.assertNotIn(term, skill_text)
+            self.assertNotIn(term, guide_text)
 
     def test_skill_overlay_docs_and_examples_consistency(self) -> None:
         agents_text = (REPO_ROOT / "template" / "AGENTS.md").read_text(encoding="utf-8")
@@ -271,7 +328,15 @@ class TestUserGuideSyncAndQuality(unittest.TestCase):
             self.assertIn(expected, agents_text, f"Missing {expected!r} in template/AGENTS.md")
 
         core_skills = sorted((REPO_ROOT / "template" / ".agents" / "skills").glob("*/SKILL.md"))
-        opt_skills = sorted((REPO_ROOT / "template" / "management" / "templates" / "optional-skills").glob("*.md"))
+        opt_root = REPO_ROOT / "template" / "management" / "templates" / "optional-skills"
+        opt_single = sorted(opt_root.glob("*.md"))
+        opt_dirs = sorted(opt_root.glob("*/SKILL.md"))
+        self.assertEqual(
+            {p.stem for p in opt_single} & {p.parent.name for p in opt_dirs},
+            set(),
+            "Single .md and directory optional skills must not coexist",
+        )
+        opt_skills = opt_single + opt_dirs
         self.assertEqual(len(core_skills), 15)
         self.assertEqual(len(opt_skills), 6)
         for sp in core_skills + opt_skills:

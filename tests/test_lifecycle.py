@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 
 from tests.helpers import (
     INSTALLER_DIR,
@@ -223,6 +225,260 @@ class TestInstallAndInit(unittest.TestCase):
             p_nontty = run_wrapper(repo, "init", "--dry-run", "--json", stdin_text="")
             self.assertEqual(p_nontty.returncode, 0, p_nontty.stdout + p_nontty.stderr)
             self.assertEqual(snapshot_tree(repo), snap_init)
+
+    def test_install_optional_skills_fail_closed_on_invalid_sources(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = init_git_repo(base / "proj_fail", default_branch="main")
+            (repo / "AGENTS.md").write_text("# Custom Header\n", encoding="utf-8", newline="\n")
+            git(repo, "add", ".")
+            git(repo, "commit", "-m", "add AGENTS.md")
+            snap_before = snapshot_tree(repo)
+
+            src_base = make_source_copy(base / "src_clean", version="0.3.0", strip_git=True)
+
+            def _assert_fail_closed(
+                case_name: str,
+                mutator: Any,
+                expected_substrings: list[str],
+                forbidden_substrings: list[str] | None = None,
+            ) -> None:
+                with self.subTest(case=case_name):
+                    src_case = base / f"src_{case_name}"
+                    shutil.copytree(src_base, src_case)
+                    opt_dir = src_case / "template" / "management" / "templates" / "optional-skills"
+                    mutator(opt_dir)
+                    proc = run_cmd(
+                        [sys.executable, str(src_case / "installer" / "install.py"), "--source", str(src_case), "--json"],
+                        repo,
+                    )
+                    self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                    payload = parse_json_output(proc)
+                    self.assertEqual(payload["status"], "error", payload)
+                    joined = "\n".join(payload["errors"])
+                    for sub in expected_substrings:
+                        self.assertIn(sub, joined, payload)
+                    for forbid in (forbidden_substrings or []):
+                        self.assertNotIn(forbid, joined, payload)
+                    self.assertEqual(snapshot_tree(repo), snap_before)
+                    self.assertFalse((repo / "management").exists())
+                    self.assertFalse((repo / ".agents").exists())
+                    self.assertFalse((repo / "tools").exists())
+
+            _assert_fail_closed(
+                "conflict_md_and_dir",
+                lambda d: (d / "aico-write-markdown.md").write_text(
+                    "---\nname: aico-write-markdown\ndescription: dup\n---\n",
+                    encoding="utf-8",
+                    newline="\n",
+                ),
+                ["競合", "aico-write-markdown"],
+            )
+            _assert_fail_closed(
+                "missing_skill_md",
+                lambda d: (d / "aico-write-markdown" / "SKILL.md").unlink(),
+                ["SKILL.md が存在しません", "aico-write-markdown"],
+            )
+            _assert_fail_closed(
+                "scripts_dir_under_skill",
+                lambda d: (
+                    (d / "aico-write-markdown" / "scripts").mkdir(),
+                    (d / "aico-write-markdown" / "scripts" / "helper.txt").write_text("x\n", encoding="utf-8", newline="\n"),
+                ),
+                ["scripts/", "禁止"],
+            )
+            _assert_fail_closed(
+                "scripts_dir_at_root",
+                lambda d: (
+                    (d / "scripts").mkdir(),
+                    (d / "scripts" / "helper.txt").write_text("x\n", encoding="utf-8", newline="\n"),
+                ),
+                ["scripts/", "禁止"],
+            )
+            _assert_fail_closed(
+                "scripts_dir_under_non_aico_dir",
+                lambda d: (
+                    (d / "extra" / "scripts").mkdir(parents=True),
+                    (d / "extra" / "scripts" / "helper.txt").write_text("x\n", encoding="utf-8", newline="\n"),
+                ),
+                ["extra/scripts", "禁止"],
+            )
+            _assert_fail_closed(
+                "forbidden_ext_top_no_duplicate_error",
+                lambda d: (d / "aico-evil.py").write_text("print(1)\n", encoding="utf-8", newline="\n"),
+                ["aico-evil.py", "禁止拡張子", ".py"],
+                forbidden_substrings=["種別が不正です（ディレクトリではありません）"],
+            )
+            _assert_fail_closed(
+                "forbidden_ext_in_skill_and_non_aico",
+                lambda d: (
+                    (d / "aico-write-markdown" / "references" / "run.sh").write_text("echo 1\n", encoding="utf-8", newline="\n"),
+                    (d / "extra").mkdir(),
+                    (d / "extra" / "tool.ps1").write_text("Write-Host 1\n", encoding="utf-8", newline="\n"),
+                ),
+                ["run.sh", "tool.ps1", "禁止拡張子"],
+            )
+            _assert_fail_closed(
+                "bom_in_skill_md",
+                lambda d: (d / "aico-feedback.md").write_bytes(b"\xef\xbb\xbf" + (d / "aico-feedback.md").read_bytes()),
+                ["aico-feedback.md", "UTF-8 BOM"],
+            )
+            _assert_fail_closed(
+                "bom_in_dir_skill_reference",
+                lambda d: (d / "aico-write-markdown" / "references" / "writing-guide.md").write_bytes(
+                    b"\xef\xbb\xbf# Guide\n"
+                ),
+                ["writing-guide.md", "UTF-8 BOM"],
+            )
+            _assert_fail_closed(
+                "bom_in_non_aico_top_and_subdir",
+                lambda d: (
+                    (d / "notes.txt").write_bytes(b"\xef\xbb\xbf# Note\n"),
+                    (d / "extra").mkdir(),
+                    (d / "extra" / "readme.md").write_bytes(b"\xef\xbb\xbf# Sub\n"),
+                ),
+                ["notes.txt", "extra/readme.md", "UTF-8 BOM"],
+            )
+            _assert_fail_closed(
+                "non_utf8_in_skill_md",
+                lambda d: (d / "aico-feedback.md").write_bytes(b"\xff\xfeinvalid-utf8"),
+                ["aico-feedback.md", "UTF-8 として読み込めません"],
+            )
+            _assert_fail_closed(
+                "non_utf8_in_dir_skill_reference",
+                lambda d: (d / "aico-write-markdown" / "references" / "writing-guide.md").write_bytes(b"\xff\xfe\x00bad"),
+                ["writing-guide.md", "UTF-8 として読み込めません"],
+            )
+            _assert_fail_closed(
+                "non_utf8_in_non_aico_top_and_subdir",
+                lambda d: (
+                    (d / "bad_top.txt").write_bytes(b"\xff\xfetop"),
+                    (d / "extra").mkdir(),
+                    (d / "extra" / "bad_sub.bin").write_bytes(b"\xff\xfesub"),
+                ),
+                ["bad_top.txt", "extra/bad_sub.bin", "UTF-8 として読み込めません"],
+            )
+
+    def test_install_optional_skills_symlink_guards_with_skip(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = init_git_repo(base / "proj_sym_fail", default_branch="main")
+            snap_before = snapshot_tree(repo)
+            src_base = make_source_copy(base / "src_clean", version="0.3.0", strip_git=True)
+
+            outside_file = base / "outside.md"
+            outside_file.write_text("# Outside\n", encoding="utf-8", newline="\n")
+            outside_dir = base / "outside_dir"
+            outside_dir.mkdir()
+            (outside_dir / "SKILL.md").write_text("---\nname: ext\ndescription: ext\n---\n", encoding="utf-8", newline="\n")
+
+            def _assert_sym_fail(case_name: str, mutator: Any, expected_substrings: list[str]) -> None:
+                with self.subTest(case=case_name):
+                    src_case = base / f"src_{case_name}"
+                    shutil.copytree(src_base, src_case)
+                    opt_dir = src_case / "template" / "management" / "templates" / "optional-skills"
+                    mutator(opt_dir)
+                    proc = run_cmd(
+                        [sys.executable, str(src_case / "installer" / "install.py"), "--source", str(src_case), "--json"],
+                        repo,
+                    )
+                    self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                    payload = parse_json_output(proc)
+                    joined = "\n".join(payload["errors"])
+                    for sub in expected_substrings:
+                        self.assertIn(sub, joined, payload)
+                    self.assertEqual(snapshot_tree(repo), snap_before)
+                    self.assertFalse((repo / "management").exists())
+                    self.assertFalse((repo / ".agents").exists())
+
+            _assert_sym_fail(
+                "external_file_symlink_skill",
+                lambda d: (
+                    (d / "aico-feedback.md").unlink(),
+                    create_symlink_or_skip(self, d / "aico-feedback.md", outside_file),
+                ),
+                ["aico-feedback.md", "配布元ルート外"],
+            )
+            _assert_sym_fail(
+                "external_dir_symlink_skill",
+                lambda d: (
+                    shutil.rmtree(d / "aico-write-markdown"),
+                    create_symlink_or_skip(self, d / "aico-write-markdown", outside_dir),
+                ),
+                ["aico-write-markdown", "配布元ルート外"],
+            )
+            _assert_sym_fail(
+                "broken_symlink_in_dir_skill",
+                lambda d: create_symlink_or_skip(
+                    self,
+                    d / "aico-write-markdown" / "references" / "broken.md",
+                    d / "aico-write-markdown" / "references" / "missing.md",
+                ),
+                ["broken.md", "破損シンボリックリンク"],
+            )
+            _assert_sym_fail(
+                "external_symlink_non_aico_file",
+                lambda d: create_symlink_or_skip(self, d / "stray_link.md", outside_file),
+                ["stray_link.md", "配布元ルート外"],
+            )
+            _assert_sym_fail(
+                "broken_symlink_in_non_aico_dir",
+                lambda d: (
+                    (d / "extra").mkdir(),
+                    create_symlink_or_skip(self, d / "extra" / "broken.md", d / "extra" / "missing.md"),
+                ),
+                ["extra/broken.md", "破損シンボリックリンク"],
+            )
+            _assert_sym_fail(
+                "circular_dir_symlink",
+                lambda d: create_symlink_or_skip(self, d / "aico-write-markdown" / "loop", Path("..")),
+                ["loop", "循環参照"],
+            )
+
+    def test_install_optional_skills_valid_internal_dir_symlink_consistency(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            src = make_source_copy(base / "src_sym_ok", version="0.3.0", strip_git=True)
+            shared_refs = src / "shared_assets" / "wm_refs"
+            shared_refs.mkdir(parents=True)
+            shared_extra = src / "shared_assets" / "extra"
+            shared_extra.mkdir(parents=True)
+
+            opt_dir = src / "template" / "management" / "templates" / "optional-skills"
+            orig_refs = opt_dir / "aico-write-markdown" / "references"
+            expected_guide_bytes = (orig_refs / "writing-guide.md").read_bytes()
+            shutil.move(str(orig_refs / "writing-guide.md"), str(shared_refs / "writing-guide.md"))
+            orig_refs.rmdir()
+            create_symlink_or_skip(self, orig_refs, shared_refs)
+
+            (shared_extra / "note.md").write_text("# Extra Note\n", encoding="utf-8", newline="\n")
+            (shared_extra / "__pycache__").mkdir()
+            (shared_extra / "__pycache__" / "ignored.pyc").write_bytes(b"\x00\x01")
+            (shared_extra / "ignored.pyc").write_bytes(b"\x00\x01")
+            create_symlink_or_skip(self, opt_dir / "notes", shared_extra)
+
+            repo = init_git_repo(base / "proj_sym_ok", default_branch="main")
+            p_inst = run_cmd(
+                [sys.executable, str(src / "installer" / "install.py"), "--source", str(src), "--json"],
+                repo,
+            )
+            self.assertEqual(p_inst.returncode, 0, p_inst.stdout + p_inst.stderr)
+
+            tpl_guide = repo / "management" / "templates" / "optional-skills" / "aico-write-markdown" / "references" / "writing-guide.md"
+            dep_guide = repo / ".agents" / "skills" / "aico-write-markdown" / "references" / "writing-guide.md"
+            tpl_note = repo / "management" / "templates" / "optional-skills" / "notes" / "note.md"
+            self.assertTrue(tpl_guide.is_file() and not tpl_guide.is_symlink())
+            self.assertTrue(dep_guide.is_file() and not dep_guide.is_symlink())
+            self.assertEqual(tpl_guide.read_bytes(), expected_guide_bytes)
+            self.assertEqual(dep_guide.read_bytes(), expected_guide_bytes)
+            self.assertTrue(tpl_note.is_file())
+            self.assertFalse((repo / "management" / "templates" / "optional-skills" / "notes" / "ignored.pyc").exists())
+            self.assertFalse((repo / "management" / "templates" / "optional-skills" / "notes" / "__pycache__").exists())
+
+            p_init = run_wrapper(repo, "init", "--integration-branch", "main", "--tools", "claude,codex", "--json")
+            self.assertEqual(p_init.returncode, 0, p_init.stdout + p_init.stderr)
+            p_doc = run_script(repo, "doctor.py", "--json")
+            self.assertEqual(p_doc.returncode, 0, p_doc.stdout + p_doc.stderr)
 
 
 class TestUpdateUpgradeAndMigrations(unittest.TestCase):
@@ -857,6 +1113,8 @@ def verify(ctx):
             installed_skills = sorted(p.name for p in (repo_fresh / ".agents" / "skills").iterdir() if p.is_dir())
             self.assertEqual(len(installed_skills), 21, installed_skills)
             self.assertIn("aico-write-markdown", installed_skills)
+            self.assertTrue((repo_fresh / ".agents" / "skills" / "aico-write-markdown" / "SKILL.md").is_file())
+            self.assertTrue((repo_fresh / ".agents" / "skills" / "aico-write-markdown" / "references" / "writing-guide.md").is_file())
             self.assertNotIn("aico-markdown-write", installed_skills)
 
             # 2. Disable 2 optional skills, then upgrade to next version -> false settings preserved & not resurrected
@@ -934,6 +1192,7 @@ def verify(ctx):
             for base_dir in (".agents", ".claude", ".github"):
                 self.assertFalse((repo_legacy / base_dir / "skills" / "aico-markdown-write").exists())
                 self.assertTrue((repo_legacy / base_dir / "skills" / "aico-write-markdown" / "SKILL.md").is_file())
+                self.assertTrue((repo_legacy / base_dir / "skills" / "aico-write-markdown" / "references" / "writing-guide.md").is_file())
             p_doc_mig = run_script(repo_legacy, "doctor.py", "--json")
             self.assertEqual(p_doc_mig.returncode, 0, p_doc_mig.stdout + p_doc_mig.stderr)
 
@@ -1087,6 +1346,509 @@ def verify(ctx):
             p_fail_opt = run_script(repo, "update.py", "--source", str(src_vnext3), "--json")
             self.assertEqual(p_fail_opt.returncode, 1, p_fail_opt.stdout + p_fail_opt.stderr)
             self.assertEqual(snapshot_tree(repo), snap_non_utf8)
+
+    def test_upgrade_migrates_legacy_single_file_write_markdown_to_dir_layout(self) -> None:
+        legacy_wm_text = (
+            "---\n"
+            "name: aico-write-markdown\n"
+            "description: legacy v0.3.0 single-file write-markdown\n"
+            "---\n\n"
+            "# aico-write-markdown\n\n"
+            "LEGACY_V030_SINGLE_FILE_MARKER\n"
+        )
+
+        def _setup_v030_single_file_repo(repo_dir: Path, *, disable_wm: bool = False, overlay_text: str | None = None) -> Path:
+            repo = setup_installed_repo(
+                repo_dir,
+                integration_branch="main",
+                tools="claude,codex,copilot",
+                commit=False,
+            )
+            opt_dir = repo / "management" / "templates" / "optional-skills"
+            shutil.rmtree(opt_dir / "aico-write-markdown")
+            (opt_dir / "aico-write-markdown.md").write_text(legacy_wm_text, encoding="utf-8", newline="\n")
+
+            if overlay_text is not None:
+                ov_dir = repo / "management" / "custom" / "skills"
+                ov_dir.mkdir(parents=True, exist_ok=True)
+                (ov_dir / "aico-write-markdown.md").write_text(overlay_text, encoding="utf-8", newline="\n")
+
+            if disable_wm:
+                p_dis = run_script(repo, "init.py", "--disable-skills", "aico-write-markdown", "--json")
+                self.assertEqual(p_dis.returncode, 0, p_dis.stdout + p_dis.stderr)
+            else:
+                p_sync = run_script(repo, "sync_agents.py", "--json")
+                self.assertEqual(p_sync.returncode, 0, p_sync.stdout + p_sync.stderr)
+
+            m_path = repo / "management" / "aico-manifest.json"
+            m_data = json.loads(m_path.read_text(encoding="utf-8"))
+            m_data["aico_version"] = "0.3.0"
+            m_path.write_text(json.dumps(m_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+            git(repo, "add", "-A")
+            git(repo, "commit", "-m", "chore: simulate v0.3.0 single-file aico-write-markdown")
+            return repo
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            src_vnext = make_source_copy(base / "src_v031", version="0.3.1", strip_git=True)
+            expected_skill_bytes = (
+                src_vnext / "template" / "management" / "templates" / "optional-skills" / "aico-write-markdown" / "SKILL.md"
+            ).read_bytes()
+            expected_guide_bytes = (
+                src_vnext / "template" / "management" / "templates" / "optional-skills" / "aico-write-markdown" / "references" / "writing-guide.md"
+            ).read_bytes()
+
+            # Case 1: Enabled -> --dry-run is non-mutating, real upgrade removes old .md and deploys 2-layer dir
+            repo_en = _setup_v030_single_file_repo(base / "v030_enabled")
+            self.assertFalse((repo_en / ".agents" / "skills" / "aico-write-markdown" / "references").exists())
+
+            snap_en = snapshot_tree(repo_en)
+            p_dry = run_script(repo_en, "update.py", "--source", str(src_vnext), "--dry-run", "--json")
+            self.assertEqual(p_dry.returncode, 0, p_dry.stdout + p_dry.stderr)
+            self.assertEqual(snapshot_tree(repo_en), snap_en)
+
+            p_upg_en = run_script(repo_en, "update.py", "--source", str(src_vnext), "--json")
+            self.assertEqual(p_upg_en.returncode, 0, p_upg_en.stdout + p_upg_en.stderr)
+            self.assertFalse((repo_en / "management" / "templates" / "optional-skills" / "aico-write-markdown.md").exists())
+            self.assertEqual(
+                (repo_en / "management" / "templates" / "optional-skills" / "aico-write-markdown" / "SKILL.md").read_bytes(),
+                expected_skill_bytes,
+            )
+            self.assertEqual(
+                (repo_en / "management" / "templates" / "optional-skills" / "aico-write-markdown" / "references" / "writing-guide.md").read_bytes(),
+                expected_guide_bytes,
+            )
+            for base_dir in (".agents", ".claude", ".github"):
+                self.assertEqual(
+                    (repo_en / base_dir / "skills" / "aico-write-markdown" / "SKILL.md").read_bytes(),
+                    expected_skill_bytes,
+                )
+                self.assertEqual(
+                    (repo_en / base_dir / "skills" / "aico-write-markdown" / "references" / "writing-guide.md").read_bytes(),
+                    expected_guide_bytes,
+                )
+            self.assertEqual(run_script(repo_en, "doctor.py", "--json").returncode, 0)
+
+            # Case 2: Overlay configured -> old .md removed, new SKILL.md updated + overlay re-injected, references/ deployed, doctor OK
+            ov_text = "## プロジェクト固有 Markdown ルール\n\n* 箇条書きの句点は統一する。\n"
+            repo_ov = _setup_v030_single_file_repo(base / "v030_overlay", overlay_text=ov_text)
+            self.assertIn(
+                "LEGACY_V030_SINGLE_FILE_MARKER",
+                (repo_ov / ".agents" / "skills" / "aico-write-markdown" / "SKILL.md").read_text(encoding="utf-8"),
+            )
+
+            p_upg_ov = run_script(repo_ov, "update.py", "--source", str(src_vnext), "--json")
+            self.assertEqual(p_upg_ov.returncode, 0, p_upg_ov.stdout + p_upg_ov.stderr)
+            self.assertFalse((repo_ov / "management" / "templates" / "optional-skills" / "aico-write-markdown.md").exists())
+            self.assertEqual(
+                (repo_ov / "management" / "custom" / "skills" / "aico-write-markdown.md").read_text(encoding="utf-8"),
+                ov_text,
+            )
+            for base_dir in (".agents", ".claude", ".github"):
+                skill_text = (repo_ov / base_dir / "skills" / "aico-write-markdown" / "SKILL.md").read_text(encoding="utf-8")
+                self.assertNotIn("LEGACY_V030_SINGLE_FILE_MARKER", skill_text)
+                self.assertIn("references/writing-guide.md", skill_text)
+                self.assertIn("<!-- AICO:OVERRIDE:BEGIN -->", skill_text)
+                self.assertIn("* 箇条書きの句点は統一する。", skill_text)
+                guide_path = repo_ov / base_dir / "skills" / "aico-write-markdown" / "references" / "writing-guide.md"
+                self.assertEqual(guide_path.read_bytes(), expected_guide_bytes)
+                self.assertNotIn("AICO:OVERRIDE", guide_path.read_text(encoding="utf-8"))
+            self.assertEqual(run_script(repo_ov, "doctor.py", "--json").returncode, 0)
+
+            # Case 3: Disabled -> backup updated to new dir, false & undeployed preserved, then init --enable-skills restores 2 layers
+            repo_dis = _setup_v030_single_file_repo(base / "v030_disabled", disable_wm=True)
+            p_upg_dis = run_script(repo_dis, "update.py", "--source", str(src_vnext), "--json")
+            self.assertEqual(p_upg_dis.returncode, 0, p_upg_dis.stdout + p_upg_dis.stderr)
+            self.assertFalse((repo_dis / "management" / "templates" / "optional-skills" / "aico-write-markdown.md").exists())
+            self.assertEqual(
+                (repo_dis / "management" / "templates" / "optional-skills" / "aico-write-markdown" / "SKILL.md").read_bytes(),
+                expected_skill_bytes,
+            )
+            self.assertEqual(
+                (repo_dis / "management" / "templates" / "optional-skills" / "aico-write-markdown" / "references" / "writing-guide.md").read_bytes(),
+                expected_guide_bytes,
+            )
+            m_dis = json.loads((repo_dis / "management" / "aico-manifest.json").read_text(encoding="utf-8"))
+            self.assertFalse(m_dis["optional_skills"]["aico-write-markdown"])
+            for base_dir in (".agents", ".claude", ".github"):
+                self.assertFalse((repo_dis / base_dir / "skills" / "aico-write-markdown").exists())
+            self.assertEqual(run_script(repo_dis, "doctor.py", "--json").returncode, 0)
+
+            # Subsequent init --enable-skills restores both SKILL.md and references/writing-guide.md
+            p_reen = run_script(repo_dis, "init.py", "--enable-skills", "aico-write-markdown", "--json")
+            self.assertEqual(p_reen.returncode, 0, p_reen.stdout + p_reen.stderr)
+            for base_dir in (".agents", ".claude", ".github"):
+                self.assertEqual(
+                    (repo_dis / base_dir / "skills" / "aico-write-markdown" / "SKILL.md").read_bytes(),
+                    expected_skill_bytes,
+                )
+                self.assertEqual(
+                    (repo_dis / base_dir / "skills" / "aico-write-markdown" / "references" / "writing-guide.md").read_bytes(),
+                    expected_guide_bytes,
+                )
+            self.assertEqual(run_script(repo_dis, "doctor.py", "--json").returncode, 0)
+
+    def test_upgrade_optional_skills_fail_closed_on_invalid_sources(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            src_v1 = make_source_copy(base / "src_v1", version="0.1.0", strip_git=True)
+            src_v2_base = make_source_copy(base / "src_v2_clean", version="0.2.0", strip_git=True)
+
+            base_repo = setup_installed_repo(
+                base / "base_proj",
+                integration_branch="main",
+                tools="claude,codex,copilot",
+                source_dir=src_v1,
+            )
+            snap_clean_repo = snapshot_tree(base_repo)
+
+            def _assert_src_fail(
+                case_name: str,
+                mutator: Any,
+                expected_substrings: list[str],
+                forbidden_substrings: list[str] | None = None,
+            ) -> None:
+                with self.subTest(side="source", case=case_name):
+                    src_case = base / f"src_bad_{case_name}"
+                    shutil.copytree(src_v2_base, src_case)
+                    mutator(src_case / "template" / "management" / "templates" / "optional-skills")
+                    proc = run_script(base_repo, "update.py", "--source", str(src_case), "--json")
+                    self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                    payload = parse_json_output(proc)
+                    joined = "\n".join(payload["errors"])
+                    for sub in expected_substrings:
+                        self.assertIn(sub, joined, payload)
+                    for forbid in (forbidden_substrings or []):
+                        self.assertNotIn(forbid, joined, payload)
+                    self.assertEqual(snapshot_tree(base_repo), snap_clean_repo)
+
+            # Part A: Invalid distribution source optional-skills
+            _assert_src_fail(
+                "conflict_md_and_dir",
+                lambda d: (d / "aico-write-markdown.md").write_text(
+                    "---\nname: aico-write-markdown\ndescription: dup\n---\n",
+                    encoding="utf-8",
+                    newline="\n",
+                ),
+                ["競合", "aico-write-markdown"],
+            )
+            _assert_src_fail(
+                "missing_skill_md",
+                lambda d: (d / "aico-write-markdown" / "SKILL.md").unlink(),
+                ["SKILL.md が存在しません", "aico-write-markdown"],
+            )
+            _assert_src_fail(
+                "scripts_dir_under_skill",
+                lambda d: (
+                    (d / "aico-write-markdown" / "scripts").mkdir(),
+                    (d / "aico-write-markdown" / "scripts" / "x.txt").write_text("x\n", encoding="utf-8", newline="\n"),
+                ),
+                ["scripts/", "禁止"],
+            )
+            _assert_src_fail(
+                "scripts_dir_under_non_aico",
+                lambda d: (
+                    (d / "extra" / "scripts").mkdir(parents=True),
+                    (d / "extra" / "scripts" / "x.txt").write_text("x\n", encoding="utf-8", newline="\n"),
+                ),
+                ["extra/scripts", "禁止"],
+            )
+            _assert_src_fail(
+                "forbidden_ext_top_no_duplicate_error",
+                lambda d: (d / "aico-evil.py").write_text("print(1)\n", encoding="utf-8", newline="\n"),
+                ["aico-evil.py", "禁止拡張子", ".py"],
+                forbidden_substrings=["種別が不正です（ディレクトリではありません）"],
+            )
+            _assert_src_fail(
+                "forbidden_ext_in_skill_and_non_aico",
+                lambda d: (
+                    (d / "aico-write-markdown" / "references" / "x.sh").write_text("echo 1\n", encoding="utf-8", newline="\n"),
+                    (d / "extra").mkdir(),
+                    (d / "extra" / "x.ps1").write_text("Write-Host 1\n", encoding="utf-8", newline="\n"),
+                ),
+                ["x.sh", "x.ps1", "禁止拡張子"],
+            )
+            _assert_src_fail(
+                "bom_in_skill_md",
+                lambda d: (d / "aico-feedback.md").write_bytes(b"\xef\xbb\xbf" + (d / "aico-feedback.md").read_bytes()),
+                ["aico-feedback.md", "UTF-8 BOM"],
+            )
+            _assert_src_fail(
+                "bom_in_non_aico_top_and_subdir",
+                lambda d: (
+                    (d / "notes.txt").write_bytes(b"\xef\xbb\xbf# Note\n"),
+                    (d / "extra").mkdir(),
+                    (d / "extra" / "readme.md").write_bytes(b"\xef\xbb\xbf# Sub\n"),
+                ),
+                ["notes.txt", "extra/readme.md", "UTF-8 BOM"],
+            )
+            _assert_src_fail(
+                "non_utf8_in_skill_and_non_aico",
+                lambda d: (
+                    (d / "aico-feedback.md").write_bytes(b"\xff\xfeskill"),
+                    (d / "notes.txt").write_bytes(b"\xff\xfetop"),
+                    (d / "extra").mkdir(),
+                    (d / "extra" / "bad.bin").write_bytes(b"\xff\xfesub"),
+                ),
+                ["aico-feedback.md", "notes.txt", "extra/bad.bin", "UTF-8 として読み込めません"],
+            )
+
+            # Part B: Invalid existing target management/templates/optional-skills
+            def _assert_target_fail(
+                case_name: str,
+                mutator: Any,
+                expected_substrings: list[str],
+                forbidden_substrings: list[str] | None = None,
+                *,
+                direct_upgrade: bool = False,
+            ) -> None:
+                with self.subTest(side="target", case=case_name):
+                    repo_case = base / f"repo_bad_{case_name}"
+                    shutil.copytree(base_repo, repo_case)
+                    mutator(repo_case / "management" / "templates" / "optional-skills")
+                    git(repo_case, "add", "-A")
+                    git(repo_case, "commit", "-m", f"chore: corrupt target optional-skills ({case_name})")
+                    snap_case = snapshot_tree(repo_case)
+
+                    if direct_upgrade:
+                        proc = run_cmd(
+                            [sys.executable, str(src_v2_base / "installer" / "upgrade.py"), "--source", str(src_v2_base), "--json"],
+                            repo_case,
+                        )
+                    else:
+                        proc = run_script(repo_case, "update.py", "--source", str(src_v2_base), "--json")
+                    self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                    payload = parse_json_output(proc)
+                    joined = "\n".join(payload["errors"])
+                    for sub in expected_substrings:
+                        self.assertIn(sub, joined, payload)
+                    for forbid in (forbidden_substrings or []):
+                        self.assertNotIn(forbid, joined, payload)
+                    self.assertEqual(snapshot_tree(repo_case), snap_case)
+
+            _assert_target_fail(
+                "conflict_md_and_dir",
+                lambda d: (d / "aico-write-markdown.md").write_text(
+                    "---\nname: aico-write-markdown\ndescription: dup\n---\n",
+                    encoding="utf-8",
+                    newline="\n",
+                ),
+                ["競合", "aico-write-markdown"],
+                direct_upgrade=True,
+            )
+            _assert_target_fail(
+                "missing_skill_md",
+                lambda d: (d / "aico-write-markdown" / "SKILL.md").unlink(),
+                ["SKILL.md が存在しません", "aico-write-markdown"],
+            )
+            _assert_target_fail(
+                "scripts_dir_under_skill_and_non_aico",
+                lambda d: (
+                    (d / "aico-write-markdown" / "scripts").mkdir(),
+                    (d / "aico-write-markdown" / "scripts" / "x.txt").write_text("x\n", encoding="utf-8", newline="\n"),
+                    (d / "extra" / "scripts").mkdir(parents=True),
+                    (d / "extra" / "scripts" / "y.txt").write_text("y\n", encoding="utf-8", newline="\n"),
+                ),
+                ["aico-write-markdown/scripts", "extra/scripts", "禁止"],
+            )
+            _assert_target_fail(
+                "forbidden_ext_top_no_duplicate_error",
+                lambda d: (
+                    (d / "aico-evil.py").write_text("print(1)\n", encoding="utf-8", newline="\n"),
+                    (d / "aico-write-markdown" / "references" / "x.bat").write_text("echo off\n", encoding="utf-8", newline="\n"),
+                ),
+                ["aico-evil.py", "x.bat", "禁止拡張子"],
+                forbidden_substrings=["種別が不正です（ディレクトリではありません）"],
+            )
+            _assert_target_fail(
+                "non_utf8_in_skill_and_non_aico",
+                lambda d: (
+                    (d / "aico-feedback.md").write_bytes(b"\xff\xfetarget"),
+                    (d / "aico-write-markdown" / "references" / "writing-guide.md").write_bytes(b"\xff\xferef"),
+                    (d / "stray.txt").write_bytes(b"\xff\xfestray"),
+                    (d / "extra").mkdir(),
+                    (d / "extra" / "bad.bin").write_bytes(b"\xff\xfesub"),
+                ),
+                ["aico-feedback.md", "writing-guide.md", "stray.txt", "extra/bad.bin", "UTF-8 として読み込めません"],
+            )
+
+            # Target BOM is tolerated (reject_bom=False) and repaired by Mirror replacement
+            repo_bom = base / "repo_target_bom"
+            shutil.copytree(base_repo, repo_bom)
+            fb_bom = repo_bom / "management" / "templates" / "optional-skills" / "aico-feedback.md"
+            fb_bom.write_bytes(b"\xef\xbb\xbf" + fb_bom.read_bytes())
+            git(repo_bom, "add", "-A")
+            git(repo_bom, "commit", "-m", "chore: introduce BOM into target backup template")
+            p_bom_ok = run_script(repo_bom, "update.py", "--source", str(src_v2_base), "--json")
+            self.assertEqual(p_bom_ok.returncode, 0, p_bom_ok.stdout + p_bom_ok.stderr)
+            self.assertFalse(fb_bom.read_bytes().startswith(b"\xef\xbb\xbf"))
+            self.assertEqual(run_script(repo_bom, "doctor.py", "--json").returncode, 0)
+
+    def test_upgrade_optional_skills_symlink_guards_and_internal_consistency_with_skip(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            src_v1 = make_source_copy(base / "src_v1", version="0.1.0", strip_git=True)
+            src_v2_base = make_source_copy(base / "src_v2_clean", version="0.2.0", strip_git=True)
+
+            base_repo = setup_installed_repo(
+                base / "base_sym_proj",
+                integration_branch="main",
+                tools="claude,codex",
+                source_dir=src_v1,
+            )
+            snap_clean_repo = snapshot_tree(base_repo)
+
+            outside_file = base / "outside.md"
+            outside_file.write_text("# Outside\n", encoding="utf-8", newline="\n")
+            outside_dir = base / "outside_dir"
+            outside_dir.mkdir()
+            (outside_dir / "SKILL.md").write_text("---\nname: ext\ndescription: ext\n---\n", encoding="utf-8", newline="\n")
+
+            # Part A: Distribution source invalid symlinks -> fail-closed
+            def _assert_src_sym_fail(case_name: str, mutator: Any, expected_substrings: list[str]) -> None:
+                with self.subTest(side="source_symlink", case=case_name):
+                    src_case = base / f"src_sym_{case_name}"
+                    shutil.copytree(src_v2_base, src_case)
+                    mutator(src_case / "template" / "management" / "templates" / "optional-skills")
+                    proc = run_script(base_repo, "update.py", "--source", str(src_case), "--json")
+                    self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                    payload = parse_json_output(proc)
+                    joined = "\n".join(payload["errors"])
+                    for sub in expected_substrings:
+                        self.assertIn(sub, joined, payload)
+                    self.assertEqual(snapshot_tree(base_repo), snap_clean_repo)
+
+            _assert_src_sym_fail(
+                "external_file_link",
+                lambda d: (
+                    (d / "aico-feedback.md").unlink(),
+                    create_symlink_or_skip(self, d / "aico-feedback.md", outside_file),
+                ),
+                ["aico-feedback.md", "許可されたルート外"],
+            )
+            _assert_src_sym_fail(
+                "external_dir_link",
+                lambda d: (
+                    shutil.rmtree(d / "aico-write-markdown"),
+                    create_symlink_or_skip(self, d / "aico-write-markdown", outside_dir),
+                ),
+                ["aico-write-markdown", "許可されたルート外"],
+            )
+            _assert_src_sym_fail(
+                "broken_link_in_dir_and_non_aico",
+                lambda d: (
+                    create_symlink_or_skip(self, d / "aico-write-markdown" / "references" / "broken.md", d / "missing.md"),
+                    create_symlink_or_skip(self, d / "stray_broken.md", d / "missing2.md"),
+                ),
+                ["broken.md", "stray_broken.md", "破損シンボリックリンク"],
+            )
+            _assert_src_sym_fail(
+                "circular_dir_link",
+                lambda d: create_symlink_or_skip(self, d / "aico-write-markdown" / "loop", Path("..")),
+                ["loop", "循環参照"],
+            )
+
+            # Part B: Target existing management/templates/optional-skills invalid symlinks -> fail-closed
+            def _assert_target_sym_fail(case_name: str, mutator: Any, expected_substrings: list[str]) -> None:
+                with self.subTest(side="target_symlink", case=case_name):
+                    repo_case = base / f"repo_sym_{case_name}"
+                    shutil.copytree(base_repo, repo_case)
+                    git(repo_case, "config", "core.symlinks", "true")
+                    opt_dir = repo_case / "management" / "templates" / "optional-skills"
+                    link_paths = mutator(opt_dir)
+                    link_targets_before = {lp: os.readlink(lp) for lp in link_paths}
+                    git(repo_case, "add", "-A")
+                    git(repo_case, "commit", "-m", f"chore: target symlink ({case_name})")
+                    snap_case = snapshot_tree(repo_case)
+
+                    proc = run_script(repo_case, "update.py", "--source", str(src_v2_base), "--json")
+                    self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                    payload = parse_json_output(proc)
+                    joined = "\n".join(payload["errors"])
+                    for sub in expected_substrings:
+                        self.assertIn(sub, joined, payload)
+                    self.assertEqual(snapshot_tree(repo_case), snap_case)
+                    for lp, expected_target in link_targets_before.items():
+                        self.assertTrue(lp.is_symlink(), f"Symlink unexpectedly removed: {lp}")
+                        self.assertEqual(os.readlink(lp), expected_target)
+
+            _assert_target_sym_fail(
+                "external_file_link",
+                lambda d: (
+                    (d / "aico-feedback.md").unlink(),
+                    create_symlink_or_skip(self, d / "aico-feedback.md", outside_file),
+                    [d / "aico-feedback.md"],
+                )[-1],
+                ["aico-feedback.md", "許可されたルート外"],
+            )
+            _assert_target_sym_fail(
+                "external_dir_link",
+                lambda d: (
+                    shutil.rmtree(d / "aico-write-markdown"),
+                    create_symlink_or_skip(self, d / "aico-write-markdown", outside_dir),
+                    [d / "aico-write-markdown"],
+                )[-1],
+                ["aico-write-markdown", "許可されたルート外"],
+            )
+            _assert_target_sym_fail(
+                "broken_link",
+                lambda d: (
+                    create_symlink_or_skip(
+                        self, d / "aico-write-markdown" / "references" / "broken.md", d / "missing.md"
+                    ),
+                    create_symlink_or_skip(self, d / "stray_broken.md", d / "missing2.md"),
+                    [d / "aico-write-markdown" / "references" / "broken.md", d / "stray_broken.md"],
+                )[-1],
+                ["broken.md", "stray_broken.md", "破損シンボリックリンク"],
+            )
+            _assert_target_sym_fail(
+                "circular_dir_link",
+                lambda d: (
+                    create_symlink_or_skip(self, d / "aico-write-markdown" / "loop", Path("..")),
+                    [d / "aico-write-markdown" / "loop"],
+                )[-1],
+                ["loop", "循環参照"],
+            )
+
+            # Part C: Valid internal directory symlinks (source & target) stay consistent and non-destructive
+            src_sym_ok = base / "src_v2_internal_sym"
+            shutil.copytree(src_v2_base, src_sym_ok)
+            shared_refs = src_sym_ok / "shared_assets" / "wm_refs"
+            shared_refs.mkdir(parents=True)
+            opt_src_dir = src_sym_ok / "template" / "management" / "templates" / "optional-skills"
+            orig_refs = opt_src_dir / "aico-write-markdown" / "references"
+            updated_guide_text = (orig_refs / "writing-guide.md").read_text(encoding="utf-8") + "\n<!-- symlink-v0.2.0 -->\n"
+            (shared_refs / "writing-guide.md").write_text(updated_guide_text, encoding="utf-8", newline="\n")
+            shutil.rmtree(orig_refs)
+            create_symlink_or_skip(self, orig_refs, shared_refs)
+
+            repo_ok = base / "repo_internal_sym_ok"
+            shutil.copytree(base_repo, repo_ok)
+            git(repo_ok, "config", "core.symlinks", "true")
+            shared_target_doc = repo_ok / "shared_docs"
+            shared_target_doc.mkdir()
+            (shared_target_doc / "keep_me.md").write_text("# Must Not Be Deleted\n", encoding="utf-8", newline="\n")
+            extra_link = repo_ok / "management" / "templates" / "optional-skills" / "extra_link"
+            create_symlink_or_skip(self, extra_link, shared_target_doc)
+            git(repo_ok, "add", "-A")
+            git(repo_ok, "commit", "-m", "chore: valid internal symlink in target optional-skills")
+
+            snap_ok_dry = snapshot_tree(repo_ok)
+            p_dry = run_script(repo_ok, "update.py", "--source", str(src_sym_ok), "--dry-run", "--json")
+            self.assertEqual(p_dry.returncode, 0, p_dry.stdout + p_dry.stderr)
+            self.assertEqual(snapshot_tree(repo_ok), snap_ok_dry)
+
+            p_upg = run_script(repo_ok, "update.py", "--source", str(src_sym_ok), "--json")
+            self.assertEqual(p_upg.returncode, 0, p_upg.stdout + p_upg.stderr)
+            self.assertFalse(extra_link.exists() or extra_link.is_symlink())
+            self.assertEqual((shared_target_doc / "keep_me.md").read_text(encoding="utf-8"), "# Must Not Be Deleted\n")
+
+            tpl_guide = repo_ok / "management" / "templates" / "optional-skills" / "aico-write-markdown" / "references" / "writing-guide.md"
+            self.assertIn("<!-- symlink-v0.2.0 -->", tpl_guide.read_text(encoding="utf-8"))
+            for base_dir in (".agents", ".claude"):
+                dep_guide = repo_ok / base_dir / "skills" / "aico-write-markdown" / "references" / "writing-guide.md"
+                self.assertIn("<!-- symlink-v0.2.0 -->", dep_guide.read_text(encoding="utf-8"))
+            self.assertEqual(run_script(repo_ok, "doctor.py", "--json").returncode, 0)
 
 
 if __name__ == "__main__":

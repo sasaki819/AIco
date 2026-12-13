@@ -1150,7 +1150,16 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
                 self.assertTrue((repo / ".agents" / "skills" / skill_name / "SKILL.md").is_file())
                 self.assertTrue((repo / ".claude" / "skills" / skill_name / "SKILL.md").is_file())
                 self.assertTrue((repo / ".github" / "skills" / skill_name / "SKILL.md").is_file())
-                self.assertTrue((repo / "management" / "templates" / "optional-skills" / f"{skill_name}.md").is_file())
+                if skill_name == "aico-write-markdown":
+                    opt_wm_dir = repo / "management" / "templates" / "optional-skills" / "aico-write-markdown"
+                    self.assertTrue(opt_wm_dir.is_dir())
+                    self.assertTrue((opt_wm_dir / "SKILL.md").is_file())
+                    self.assertTrue((opt_wm_dir / "references" / "writing-guide.md").is_file())
+                    self.assertFalse((repo / "management" / "templates" / "optional-skills" / "aico-write-markdown.md").exists())
+                    for base_dir in (".agents", ".claude", ".github"):
+                        self.assertTrue((repo / base_dir / "skills" / "aico-write-markdown" / "references" / "writing-guide.md").is_file())
+                else:
+                    self.assertTrue((repo / "management" / "templates" / "optional-skills" / f"{skill_name}.md").is_file())
 
             # Validation errors: unknown skill name & overlap between --enable-skills and --disable-skills
             self.assertEqual(
@@ -1186,23 +1195,27 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
                 self.assertFalse((repo / ".agents" / "skills" / disabled).exists())
                 self.assertFalse((repo / ".claude" / "skills" / disabled).exists())
                 self.assertFalse((repo / ".github" / "skills" / disabled).exists())
-                # Backup original remains untouched for offline restore
-                self.assertTrue((repo / "management" / "templates" / "optional-skills" / f"{disabled}.md").is_file())
+            # Backup originals remain untouched for offline restore
+            self.assertTrue((repo / "management" / "templates" / "optional-skills" / "aico-ticket-pr.md").is_file())
+            self.assertTrue((repo / "management" / "templates" / "optional-skills" / "aico-write-markdown" / "SKILL.md").is_file())
+            self.assertTrue((repo / "management" / "templates" / "optional-skills" / "aico-write-markdown" / "references" / "writing-guide.md").is_file())
             self.assertTrue((repo / ".agents" / "skills" / "aico-feedback" / "SKILL.md").is_file())
 
             p_doc_ok = run_script(repo, "doctor.py", "--json")
             self.assertEqual(p_doc_ok.returncode, 0, p_doc_ok.stdout + p_doc_ok.stderr)
 
-            # Drift 1: leftover disabled skill in .agents/skills/ is caught by sync_agents --check & doctor
+            # Drift 1: leftover disabled skill (including references/) in .agents/skills/ is caught by sync_agents --check & doctor
             leftover = repo / ".agents" / "skills" / "aico-write-markdown" / "SKILL.md"
-            leftover.parent.mkdir(parents=True, exist_ok=True)
+            leftover_ref = repo / ".agents" / "skills" / "aico-write-markdown" / "references" / "stray.md"
+            leftover_ref.parent.mkdir(parents=True, exist_ok=True)
             leftover.write_text("---\nname: aico-write-markdown\ndescription: stray\n---\n", encoding="utf-8")
+            leftover_ref.write_text("# stray\n", encoding="utf-8")
             self.assertEqual(run_script(repo, "sync_agents.py", "--check").returncode, 1)
             p_doc_drift1 = run_script(repo, "doctor.py", "--json")
             self.assertEqual(p_doc_drift1.returncode, 1)
             self.assertTrue(any("aico-write-markdown" in e for e in parse_json_output(p_doc_drift1)["errors"]))
 
-            # sync_agents cleans up leftover disabled skill
+            # sync_agents cleans up leftover disabled skill (references/ included)
             self.assertEqual(run_script(repo, "sync_agents.py").returncode, 0)
             self.assertFalse((repo / ".agents" / "skills" / "aico-write-markdown").exists())
 
@@ -1218,14 +1231,22 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
                 tpl_fb,
             )
 
-            # Offline re-enable via init --enable-skills restores exact content to all tool dirs
+            # Offline re-enable via init --enable-skills restores exact 2-layer content to all tool dirs
             p_en = run_script(repo, "init.py", "--enable-skills", "aico-write-markdown", "--json")
             self.assertEqual(p_en.returncode, 0, p_en.stdout + p_en.stderr)
-            tpl_wm = (repo / "management" / "templates" / "optional-skills" / "aico-write-markdown.md").read_text(encoding="utf-8")
+            tpl_wm_skill = (
+                repo / "management" / "templates" / "optional-skills" / "aico-write-markdown" / "SKILL.md"
+            ).read_text(encoding="utf-8")
+            tpl_wm_guide = (
+                repo / "management" / "templates" / "optional-skills" / "aico-write-markdown" / "references" / "writing-guide.md"
+            ).read_text(encoding="utf-8")
             for base_dir in (".agents", ".claude", ".github"):
-                restored = repo / base_dir / "skills" / "aico-write-markdown" / "SKILL.md"
-                self.assertTrue(restored.is_file())
-                self.assertEqual(restored.read_text(encoding="utf-8"), tpl_wm)
+                restored_skill = repo / base_dir / "skills" / "aico-write-markdown" / "SKILL.md"
+                restored_guide = repo / base_dir / "skills" / "aico-write-markdown" / "references" / "writing-guide.md"
+                self.assertTrue(restored_skill.is_file())
+                self.assertTrue(restored_guide.is_file())
+                self.assertEqual(restored_skill.read_text(encoding="utf-8"), tpl_wm_skill)
+                self.assertEqual(restored_guide.read_text(encoding="utf-8"), tpl_wm_guide)
             self.assertFalse((repo / ".agents" / "skills" / "aico-ticket-pr").exists())
 
             # Missing backup original triggers ERROR in doctor category 2 without crashing
@@ -1237,8 +1258,9 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
 
     def test_optional_skills_regression_empty_subdir_and_init_prevalidation(self) -> None:
         with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
             repo = setup_installed_repo(
-                Path(td) / "regproj",
+                base / "regproj",
                 integration_branch="main",
                 tools="codex",
             )
@@ -1276,16 +1298,16 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
             self.assertFalse((repo / ".agents" / "skills" / "aico-write-markdown").exists())
             self.assertEqual(run_script(repo, "sync_agents.py", "--check").returncode, 0)
 
-            # Finding 002-A: missing backup original prevents init.py from mutating manifest
-            tpl_wm = repo / "management" / "templates" / "optional-skills" / "aico-write-markdown.md"
-            tpl_backup = tpl_wm.read_text(encoding="utf-8")
-            tpl_wm.unlink()
+            # Finding 002-A: missing backup original (directory-type) prevents init.py from mutating manifest
+            tpl_wm_dir = repo / "management" / "templates" / "optional-skills" / "aico-write-markdown"
+            tpl_backup_dir = base / "wm_backup"
+            shutil.move(str(tpl_wm_dir), str(tpl_backup_dir))
             manifest_path = repo / "management" / "aico-manifest.json"
             manifest_before = manifest_path.read_text(encoding="utf-8")
             p_fail_tpl = run_script(repo, "init.py", "--enable-skills", "aico-write-markdown", "--json")
             self.assertEqual(p_fail_tpl.returncode, 1)
             self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest_before)
-            tpl_wm.write_text(tpl_backup, encoding="utf-8", newline="\n")
+            shutil.move(str(tpl_backup_dir), str(tpl_wm_dir))
 
             # Finding 002-B: CLAUDE.md custom conflict prevents init.py from mutating manifest or writing pr_template
             # First disable claude so CLAUDE.md can be created with custom user content
@@ -1655,6 +1677,151 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
                 ]
                 self.assertTrue(any("破損シンボリックリンク" in m for m in cat4_broken_errs), cat4_broken_errs)
                 self.assertFalse(any(m.startswith("同期ドリフト:") for m in cat4_broken_errs), cat4_broken_errs)
+
+    def test_dir_optional_skill_references_drift_orphan_empty_dir_and_backup_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = setup_installed_repo(
+                Path(td) / "dir_opt_drift",
+                integration_branch="main",
+                tools="claude,codex,copilot",
+            )
+            opt_wm_dir = repo / "management" / "templates" / "optional-skills" / "aico-write-markdown"
+            orig_guide_bytes = (opt_wm_dir / "references" / "writing-guide.md").read_bytes()
+
+            # 1. Tamper, delete, CRLF, and BOM on deployed references/writing-guide.md across .agents, .claude, .github
+            ag_guide = repo / ".agents" / "skills" / "aico-write-markdown" / "references" / "writing-guide.md"
+            cl_guide = repo / ".claude" / "skills" / "aico-write-markdown" / "references" / "writing-guide.md"
+            gh_guide = repo / ".github" / "skills" / "aico-write-markdown" / "references" / "writing-guide.md"
+
+            ag_guide.write_text("# Tampered\n", encoding="utf-8", newline="\n")
+            cl_guide.unlink()
+            gh_guide.write_bytes(orig_guide_bytes.replace(b"\n", b"\r\n"))
+
+            self.assertEqual(run_script(repo, "sync_agents.py", "--check").returncode, 1)
+            p_doc1 = run_script(repo, "doctor.py", "--json")
+            self.assertEqual(p_doc1.returncode, 1)
+            errs1 = "\n".join(parse_json_output(p_doc1)["errors"])
+            self.assertIn(".agents/skills/aico-write-markdown/references/writing-guide.md", errs1)
+            self.assertIn(".claude/skills/aico-write-markdown/references/writing-guide.md", errs1)
+            self.assertIn(".github/skills/aico-write-markdown/references/writing-guide.md", errs1)
+
+            self.assertEqual(run_script(repo, "sync_agents.py").returncode, 0)
+            for g in (ag_guide, cl_guide, gh_guide):
+                self.assertEqual(g.read_bytes(), orig_guide_bytes)
+
+            # BOM injection in all 3 directories is detected and normalized
+            for g in (ag_guide, cl_guide, gh_guide):
+                g.write_bytes(b"\xef\xbb\xbf" + orig_guide_bytes)
+            self.assertEqual(run_script(repo, "sync_agents.py", "--check").returncode, 1)
+            self.assertEqual(run_script(repo, "doctor.py").returncode, 1)
+            self.assertEqual(run_script(repo, "sync_agents.py").returncode, 0)
+            for g in (ag_guide, cl_guide, gh_guide):
+                self.assertEqual(g.read_bytes(), orig_guide_bytes)
+
+            # 2. Orphan file (references/orphan.md) and empty subdirectories across all 3 directories
+            for base_dir in (".agents", ".claude", ".github"):
+                skill_root = repo / base_dir / "skills" / "aico-write-markdown"
+                (skill_root / "references" / "orphan.md").write_text("# orphan\n", encoding="utf-8", newline="\n")
+                (skill_root / "references" / "empty_sub").mkdir(parents=True, exist_ok=True)
+                (skill_root / "extra_empty").mkdir(parents=True, exist_ok=True)
+
+            self.assertEqual(run_script(repo, "sync_agents.py", "--check").returncode, 1)
+            p_doc2 = run_script(repo, "doctor.py", "--json")
+            self.assertEqual(p_doc2.returncode, 1)
+            errs2 = "\n".join(parse_json_output(p_doc2)["errors"])
+            for base_dir in (".agents", ".claude", ".github"):
+                self.assertIn(f"{base_dir}/skills/aico-write-markdown/references/orphan.md", errs2)
+                self.assertIn(f"{base_dir}/skills/aico-write-markdown/references/empty_sub", errs2)
+                self.assertIn(f"{base_dir}/skills/aico-write-markdown/extra_empty", errs2)
+
+            self.assertEqual(run_script(repo, "sync_agents.py").returncode, 0)
+            for base_dir in (".agents", ".claude", ".github"):
+                skill_root = repo / base_dir / "skills" / "aico-write-markdown"
+                self.assertFalse((skill_root / "references" / "orphan.md").exists())
+                self.assertFalse((skill_root / "references" / "empty_sub").exists())
+                self.assertFalse((skill_root / "extra_empty").exists())
+                self.assertEqual((skill_root / "references" / "writing-guide.md").read_bytes(), orig_guide_bytes)
+            self.assertEqual(run_script(repo, "sync_agents.py", "--check").returncode, 0)
+            self.assertEqual(run_script(repo, "doctor.py").returncode, 0)
+
+            # 3. Backup original anomalies -> fail-closed ERROR without mutating manifest or deployed tree
+            manifest_path = repo / "management" / "aico-manifest.json"
+
+            # 3a. Conflict: both aico-write-markdown.md and aico-write-markdown/ exist
+            conflict_md = repo / "management" / "templates" / "optional-skills" / "aico-write-markdown.md"
+            conflict_md.write_text("---\nname: aico-write-markdown\ndescription: dup\n---\n", encoding="utf-8", newline="\n")
+            snap_conflict = snapshot_tree(repo)
+            manifest_before = manifest_path.read_text(encoding="utf-8")
+
+            p_doc_conf = run_script(repo, "doctor.py", "--json")
+            self.assertEqual(p_doc_conf.returncode, 1)
+            self.assertTrue(any("競合" in e for e in parse_json_output(p_doc_conf)["errors"]))
+            self.assertEqual(run_script(repo, "sync_agents.py", "--check").returncode, 1)
+            self.assertEqual(run_script(repo, "sync_agents.py").returncode, 1)
+            self.assertEqual(run_script(repo, "init.py", "--disable-skills", "aico-archive").returncode, 1)
+            self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest_before)
+            self.assertEqual(snapshot_tree(repo), snap_conflict)
+            conflict_md.unlink()
+
+            # 3b. Missing SKILL.md inside directory-type backup original
+            skill_md_backup = opt_wm_dir / "SKILL.md"
+            skill_md_bytes = skill_md_backup.read_bytes()
+            skill_md_backup.unlink()
+            snap_miss = snapshot_tree(repo)
+
+            p_doc_miss = run_script(repo, "doctor.py", "--json")
+            self.assertEqual(p_doc_miss.returncode, 1)
+            self.assertTrue(any("SKILL.md が存在しません" in e for e in parse_json_output(p_doc_miss)["errors"]))
+            self.assertEqual(run_script(repo, "sync_agents.py", "--check").returncode, 1)
+            self.assertEqual(run_script(repo, "sync_agents.py").returncode, 1)
+            self.assertEqual(run_script(repo, "init.py", "--disable-skills", "aico-archive").returncode, 1)
+            self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest_before)
+            self.assertEqual(snapshot_tree(repo), snap_miss)
+            skill_md_backup.write_bytes(skill_md_bytes)
+
+    def test_dir_optional_skill_overlay_targets_only_skill_md(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = setup_installed_repo(
+                Path(td) / "dir_opt_overlay",
+                integration_branch="main",
+                tools="claude,codex,copilot",
+            )
+            opt_wm_dir = repo / "management" / "templates" / "optional-skills" / "aico-write-markdown"
+            orig_skill_bytes = (opt_wm_dir / "SKILL.md").read_bytes()
+            orig_guide_bytes = (opt_wm_dir / "references" / "writing-guide.md").read_bytes()
+
+            ov_file = repo / "management" / "custom" / "skills" / "aico-write-markdown.md"
+            ov_file.parent.mkdir(parents=True, exist_ok=True)
+            ov_file.write_text("## プロジェクト固有 Markdown 規約\n\n* 見出しは 3 階層までとする。\n", encoding="utf-8", newline="\n")
+
+            self.assertEqual(run_script(repo, "sync_agents.py", "--check").returncode, 1)
+            p_sync = run_script(repo, "sync_agents.py", "--json")
+            self.assertEqual(p_sync.returncode, 0, p_sync.stdout + p_sync.stderr)
+            self.assertEqual(parse_json_output(p_sync)["warnings"], [])
+
+            for base_dir in (".agents", ".claude", ".github"):
+                deployed_skill = repo / base_dir / "skills" / "aico-write-markdown" / "SKILL.md"
+                deployed_guide = repo / base_dir / "skills" / "aico-write-markdown" / "references" / "writing-guide.md"
+                skill_text = deployed_skill.read_text(encoding="utf-8")
+                self.assertIn("<!-- AICO:OVERRIDE:BEGIN -->", skill_text)
+                self.assertIn("* 見出しは 3 階層までとする。", skill_text)
+                self.assertEqual(deployed_guide.read_bytes(), orig_guide_bytes)
+                self.assertNotIn("AICO:OVERRIDE", deployed_guide.read_text(encoding="utf-8"))
+
+            p_doc = run_script(repo, "doctor.py", "--json")
+            self.assertEqual(p_doc.returncode, 0, p_doc.stdout + p_doc.stderr)
+
+            # Removing overlay reversibly restores SKILL.md to original bytes across all 3 tool dirs
+            ov_file.unlink()
+            self.assertEqual(run_script(repo, "sync_agents.py", "--check").returncode, 1)
+            self.assertEqual(run_script(repo, "sync_agents.py").returncode, 0)
+            for base_dir in (".agents", ".claude", ".github"):
+                self.assertEqual((repo / base_dir / "skills" / "aico-write-markdown" / "SKILL.md").read_bytes(), orig_skill_bytes)
+                self.assertEqual(
+                    (repo / base_dir / "skills" / "aico-write-markdown" / "references" / "writing-guide.md").read_bytes(),
+                    orig_guide_bytes,
+                )
+            self.assertEqual(run_script(repo, "sync_agents.py", "--check").returncode, 0)
 
 
 if __name__ == "__main__":
