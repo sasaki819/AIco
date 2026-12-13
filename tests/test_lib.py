@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tests.helpers import SCRIPTS_LIB_ROOT
+from tests.helpers import SCRIPTS_LIB_ROOT, create_symlink_or_skip
 
 if str(SCRIPTS_LIB_ROOT) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_LIB_ROOT))
@@ -558,6 +558,248 @@ class TestAgentsSyncRenderers(unittest.TestCase):
             bad_obj = dict(base_manifest, optional_skills=bad_container)
             errs, _ = validate_manifest(bad_obj)
             self.assertTrue(any("オブジェクト" in e for e in errs), (bad_container, errs))
+
+    def test_optional_skill_originals_mixed_conflict_and_missing_skill_md(self) -> None:
+        from _lib.manifest import OPTIONAL_SKILLS
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            opt_dir = repo / "management" / "templates" / "optional-skills"
+            opt_dir.mkdir(parents=True)
+
+            # Mix single .md and directory-type originals, plus __pycache__ / .pyc noise (ignored)
+            for name in ("aico-ticket-pr", "aico-create-runbook", "aico-runbook-run", "aico-archive", "aico-feedback"):
+                (opt_dir / f"{name}.md").write_text(
+                    f"---\nname: {name}\ndescription: {name}\n---\n",
+                    encoding="utf-8",
+                    newline="\n",
+                )
+            (opt_dir / "__pycache__").mkdir()
+            (opt_dir / "__pycache__" / "junk.pyc").write_bytes(b"\x00\x01")
+            (opt_dir / "stale.pyc").write_bytes(b"\x00\x01")
+
+            wm_dir = opt_dir / "aico-write-markdown"
+            (wm_dir / "references" / "nested").mkdir(parents=True)
+            (wm_dir / "__pycache__").mkdir()
+            (wm_dir / "__pycache__" / "ignored.pyc").write_bytes(b"\x00")
+            (wm_dir / "ignored.pyo").write_bytes(b"\x00")
+            (wm_dir / "SKILL.md").write_text(
+                "---\nname: aico-write-markdown\ndescription: wm\n---\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            (wm_dir / "references" / "writing-guide.md").write_text("# Guide\n", encoding="utf-8", newline="\n")
+            (wm_dir / "references" / "nested" / "note.md").write_text("# Note\n", encoding="utf-8", newline="\n")
+
+            resolved, errs = agents_sync.resolve_all_optional_skills_originals(
+                opt_dir, repo, OPTIONAL_SKILLS, check_encoding=True
+            )
+            self.assertEqual(errs, [], errs)
+            self.assertEqual(set(resolved.keys()), set(OPTIONAL_SKILLS))
+            self.assertEqual(list(resolved["aico-feedback"].keys()), ["SKILL.md"])
+            self.assertEqual(
+                sorted(resolved["aico-write-markdown"].keys()),
+                ["SKILL.md", "references/nested/note.md", "references/writing-guide.md"],
+            )
+
+            # Conflict: both <name>.md and <name>/ exist -> fail-closed error
+            (opt_dir / "aico-write-markdown.md").write_text(
+                "---\nname: aico-write-markdown\ndescription: dup\n---\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            fmap_conflict, conflict_errs = agents_sync.resolve_optional_skill_original(
+                opt_dir, "aico-write-markdown", repo, check_encoding=True
+            )
+            self.assertEqual(fmap_conflict, {})
+            self.assertTrue(any("競合" in e for e in conflict_errs), conflict_errs)
+
+            resolved_part, all_errs = agents_sync.resolve_all_optional_skills_originals(
+                opt_dir, repo, OPTIONAL_SKILLS, check_encoding=True
+            )
+            self.assertNotIn("aico-write-markdown", resolved_part)
+            self.assertIn("aico-feedback", resolved_part)
+            self.assertTrue(any("競合" in e for e in all_errs), all_errs)
+            (opt_dir / "aico-write-markdown.md").unlink()
+
+            # Missing SKILL.md inside directory-type original -> ERROR
+            (wm_dir / "SKILL.md").unlink()
+            fmap_miss, miss_errs = agents_sync.resolve_optional_skill_original(
+                opt_dir, "aico-write-markdown", repo, check_encoding=True
+            )
+            self.assertEqual(fmap_miss, {})
+            self.assertTrue(any("SKILL.md が存在しません" in e for e in miss_errs), miss_errs)
+
+            # SKILL.md is a directory instead of a file -> ERROR
+            (wm_dir / "SKILL.md").mkdir()
+            fmap_dir_md, dir_md_errs = agents_sync.resolve_optional_skill_original(
+                opt_dir, "aico-write-markdown", repo, check_encoding=True
+            )
+            self.assertEqual(fmap_dir_md, {})
+            self.assertTrue(any("ディレクトリではなくファイル" in e for e in dir_md_errs), dir_md_errs)
+
+            # Neither .md nor dir exists -> ERROR
+            fmap_none, none_errs = agents_sync.resolve_optional_skill_original(
+                opt_dir, "aico-nonexistent", repo, check_encoding=True
+            )
+            self.assertEqual(fmap_none, {})
+            self.assertTrue(any("退避原本が存在しません" in e for e in none_errs), none_errs)
+
+    def test_diagnose_sync_collects_all_original_errors_without_aborting(self) -> None:
+        from _lib.manifest import AicoContext
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = base / "repo"
+            mgmt = repo / "management"
+            opt_dir = mgmt / "templates" / "optional-skills"
+            opt_dir.mkdir(parents=True)
+
+            # 1. Valid directory skill + valid single .md skill (must still be planned in writes)
+            wm_dir = opt_dir / "aico-write-markdown"
+            (wm_dir / "references").mkdir(parents=True)
+            (wm_dir / "SKILL.md").write_text("---\nname: aico-write-markdown\ndescription: ok\n---\n", encoding="utf-8", newline="\n")
+            (wm_dir / "references" / "writing-guide.md").write_text("# Guide\n", encoding="utf-8", newline="\n")
+            (opt_dir / "aico-runbook-run.md").write_text("---\nname: aico-runbook-run\ndescription: ok\n---\n", encoding="utf-8", newline="\n")
+
+            # 2. Conflict (.md and dir both exist)
+            (opt_dir / "aico-ticket-pr.md").write_text("---\nname: aico-ticket-pr\ndescription: c1\n---\n", encoding="utf-8", newline="\n")
+            (opt_dir / "aico-ticket-pr").mkdir()
+            (opt_dir / "aico-ticket-pr" / "SKILL.md").write_text("---\nname: aico-ticket-pr\ndescription: c2\n---\n", encoding="utf-8", newline="\n")
+
+            # 3. Missing SKILL.md
+            (opt_dir / "aico-create-runbook" / "references").mkdir(parents=True)
+            (opt_dir / "aico-create-runbook" / "references" / "extra.md").write_text("# Extra\n", encoding="utf-8", newline="\n")
+
+            # 4. Non-UTF-8 single .md
+            (opt_dir / "aico-archive.md").write_bytes(b"\xff\xfeinvalid-utf8")
+
+            # 5. Directory skill with CRLF, BOM, non-UTF-8, scripts/, forbidden extensions, and symlinks
+            fb_dir = opt_dir / "aico-feedback"
+            (fb_dir / "references").mkdir(parents=True)
+            (fb_dir / "scripts").mkdir(parents=True)
+            (fb_dir / "scripts" / "helper.txt").write_text("bad\n", encoding="utf-8", newline="\n")
+            (fb_dir / "SKILL.md").write_bytes(b"---\r\nname: aico-feedback\r\ndescription: crlf\r\n---\r\n")
+            (fb_dir / "references" / "bom.md").write_bytes(b"\xef\xbb\xbf# BOM\n")
+            (fb_dir / "references" / "bad_utf8.md").write_bytes(b"\xff\xfe\x00bad")
+            (fb_dir / "references" / "bad.py").write_text("print(1)\n", encoding="utf-8", newline="\n")
+            (fb_dir / "references" / "bad.sh").write_text("echo 1\n", encoding="utf-8", newline="\n")
+
+            # 6. Direct stray scripts/ and forbidden ext at optional-skills/ root
+            (opt_dir / "scripts").mkdir()
+            (opt_dir / "stray.ps1").write_text("Write-Host 1\n", encoding="utf-8", newline="\n")
+
+            outside_file = base / "outside.md"
+            outside_file.write_text("# Outside\n", encoding="utf-8", newline="\n")
+            symlink_supported = True
+            try:
+                (fb_dir / "references" / "outside_link.md").symlink_to(outside_file)
+                (fb_dir / "references" / "broken_link.md").symlink_to(fb_dir / "references" / "missing_target.md")
+            except OSError as exc:
+                if os.name == "nt" and getattr(exc, "winerror", None) == 1314:
+                    symlink_supported = False
+                else:
+                    raise
+
+            ctx = AicoContext(
+                repo_root=repo,
+                management_root=mgmt,
+                manifest_path=mgmt / "aico-manifest.json",
+                manifest={
+                    "tools": ["claude"],
+                    "optional_skills": {
+                        "aico-write-markdown": True,
+                        "aico-ticket-pr": True,
+                        "aico-create-runbook": True,
+                        "aico-runbook-run": True,
+                        "aico-archive": True,
+                        "aico-feedback": True,
+                    },
+                },
+            )
+
+            # plan_sync(..., collect_errors=True) and diagnose_sync must collect ALL errors without aborting
+            plan = agents_sync.plan_sync(ctx, only="skills", collect_errors=True)
+            drifts, diag_errs, _ = agents_sync.diagnose_sync(ctx, only="skills")
+            self.assertEqual(plan.errors, diag_errs)
+
+            joined = "\n".join(plan.errors)
+            self.assertIn("aico-ticket-pr", joined)
+            self.assertIn("競合", joined)
+            self.assertIn("aico-create-runbook", joined)
+            self.assertIn("SKILL.md が存在しません", joined)
+            self.assertIn("aico-archive.md", joined)
+            self.assertIn("aico-feedback/SKILL.md", joined)
+            self.assertIn("CRLF", joined)
+            self.assertIn("aico-feedback/references/bom.md", joined)
+            self.assertIn("BOM", joined)
+            self.assertIn("aico-feedback/references/bad_utf8.md", joined)
+            self.assertIn("aico-feedback/references/bad.py", joined)
+            self.assertIn("aico-feedback/references/bad.sh", joined)
+            self.assertIn("aico-feedback/scripts", joined)
+            self.assertIn("optional-skills/scripts", joined)
+            self.assertIn("stray.ps1", joined)
+            if symlink_supported:
+                self.assertIn("outside_link.md", joined)
+                self.assertIn("broken_link.md", joined)
+
+            # Valid optional skills were still planned despite errors on other skills
+            planned_write_rels = {p.relative_to(repo).as_posix() for p, _ in plan.writes}
+            self.assertIn(".agents/skills/aico-write-markdown/SKILL.md", planned_write_rels)
+            self.assertIn(".agents/skills/aico-write-markdown/references/writing-guide.md", planned_write_rels)
+            self.assertIn(".agents/skills/aico-runbook-run/SKILL.md", planned_write_rels)
+            self.assertTrue(drifts)
+
+            # collect_errors=False remains fail-closed
+            with self.assertRaises(AicoError):
+                agents_sync.plan_sync(ctx, only="skills", collect_errors=False)
+
+    def test_optional_skill_symlink_guards_with_skip(self) -> None:
+        from _lib.manifest import AicoContext
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = base / "repo"
+            mgmt = repo / "management"
+            opt_dir = mgmt / "templates" / "optional-skills"
+            opt_dir.mkdir(parents=True)
+
+            outside_dir = base / "outside_dir"
+            outside_dir.mkdir()
+            (outside_dir / "SKILL.md").write_text("---\nname: ext\ndescription: ext\n---\n", encoding="utf-8", newline="\n")
+            outside_file = outside_dir / "secret.md"
+            outside_file.write_text("# Secret\n", encoding="utf-8", newline="\n")
+
+            create_symlink_or_skip(self, opt_dir / "aico-archive.md", outside_file)
+            create_symlink_or_skip(self, opt_dir / "aico-ticket-pr", outside_dir)
+            (opt_dir / "aico-feedback").mkdir()
+            (opt_dir / "aico-feedback" / "SKILL.md").write_text(
+                "---\nname: aico-feedback\ndescription: ok\n---\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            create_symlink_or_skip(self, opt_dir / "aico-feedback" / "broken.md", opt_dir / "aico-feedback" / "missing.md")
+
+            for name in ("aico-write-markdown", "aico-create-runbook", "aico-runbook-run"):
+                (opt_dir / f"{name}.md").write_text(
+                    f"---\nname: {name}\ndescription: ok\n---\n",
+                    encoding="utf-8",
+                    newline="\n",
+                )
+
+            ctx = AicoContext(
+                repo_root=repo,
+                management_root=mgmt,
+                manifest_path=mgmt / "aico-manifest.json",
+                manifest={"tools": ["claude"]},
+            )
+            _, errs, _ = agents_sync.diagnose_sync(ctx, only="skills")
+            joined = "\n".join(errs)
+            self.assertIn("aico-archive.md", joined)
+            self.assertIn("aico-ticket-pr", joined)
+            self.assertIn("aico-feedback/broken.md", joined)
+            self.assertIn("リポジトリ外", joined)
+            self.assertIn("破損シンボリックリンク", joined)
 
 
 if __name__ == "__main__":

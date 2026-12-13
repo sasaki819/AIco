@@ -19,7 +19,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import urlparse
 from urllib.request import url2pathname
@@ -34,6 +34,8 @@ CLAUDE_MD_EXPECTED = "@AGENTS.md\n"
 EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_USAGE = 2
+FORBIDDEN_SCRIPT_EXTS = frozenset({".py", ".sh", ".bat", ".ps1"})
+BYTECODE_CACHE_EXTS = frozenset({".pyc", ".pyo", ".pyd"})
 TEXT_LF_EXTENSIONS = frozenset({
     ".md",
     ".py",
@@ -68,6 +70,268 @@ def _to_posix_rel(path: Path, base: Path) -> str:
         return path.resolve().relative_to(base.resolve()).as_posix()
     except ValueError:
         return path.as_posix()
+
+
+def _logical_rel(path: Path, base: Path) -> str:
+    try:
+        return path.relative_to(base).as_posix()
+    except ValueError:
+        return _to_posix_rel(path, base)
+
+
+def _check_entry_symlink(path: Path, boundary_resolved: Path, boundary_root: Path) -> str | None:
+    rel = _logical_rel(path, boundary_root)
+    try:
+        resolved = path.resolve()
+    except OSError as exc:
+        return f"{rel}: シンボリックリンクまたはパスの解決に失敗しました: {exc}"
+    try:
+        resolved.relative_to(boundary_resolved)
+    except ValueError:
+        return f"{rel}: 配布元ルート外を参照するシンボリックリンクは許可されていません"
+    if path.is_symlink() and not resolved.exists():
+        return f"{rel}: リンク先が存在しない破損シンボリックリンクです"
+    return None
+
+
+def _validate_utf8_no_bom(file_path: Path, boundary_root: Path) -> str | None:
+    rel = _logical_rel(file_path, boundary_root)
+    try:
+        raw = file_path.read_bytes()
+    except OSError as exc:
+        return f"{rel}: ファイルを読み込めません: {exc}"
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return f"{rel}: UTF-8 BOM が含まれています"
+    try:
+        raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        return f"{rel}: UTF-8 として読み込めません: {exc}"
+    return None
+
+
+def _is_same_or_ancestor(candidate: Path, target: Path) -> bool:
+    try:
+        target.relative_to(candidate)
+        return True
+    except ValueError:
+        return False
+
+
+def _walk_optional_dir(
+    dir_path: Path,
+    *,
+    opt_root_resolved: Path,
+    source_root: Path,
+    source_resolved: Path,
+    errors: list[str],
+    files_map: dict[str, Path],
+) -> None:
+    """Recursively validate an optional-skills directory (including non-aico subdirs) and collect files."""
+    visited_dirs: set[Path] = {opt_root_resolved, dir_path.resolve()}
+
+    def _walk(cur_dir: Path, rel_prefix: PurePosixPath | None) -> None:
+        try:
+            entries = sorted(cur_dir.iterdir(), key=lambda p: p.name)
+        except OSError as exc:
+            errors.append(f"{_logical_rel(cur_dir, source_root)}: ディレクトリの読み込みに失敗しました: {exc}")
+            return
+        for entry in entries:
+            if entry.name == "__pycache__" and not entry.is_symlink() and entry.is_dir():
+                continue
+            if entry.suffix.lower() in BYTECODE_CACHE_EXTS and not entry.is_symlink() and entry.is_file():
+                continue
+            rel_obj = PurePosixPath(entry.name) if rel_prefix is None else rel_prefix / entry.name
+            rel_key = rel_obj.as_posix()
+            rel_entry = _logical_rel(entry, source_root)
+            entry_sym_err = _check_entry_symlink(entry, source_resolved, source_root)
+            if entry_sym_err:
+                errors.append(entry_sym_err)
+                continue
+            if entry.is_dir():
+                if entry.name == "scripts":
+                    errors.append(
+                        f"{rel_entry}: 退避原本ディレクトリ配下に scripts/ ディレクトリの混入は禁止されています"
+                    )
+                    continue
+                resolved_sub = entry.resolve()
+                if resolved_sub in visited_dirs or _is_same_or_ancestor(resolved_sub, opt_root_resolved):
+                    errors.append(f"{rel_entry}: 循環参照ディレクトリを検出しました")
+                    continue
+                visited_dirs.add(resolved_sub)
+                _walk(entry, rel_obj)
+            elif entry.is_file():
+                if entry.suffix.lower() in FORBIDDEN_SCRIPT_EXTS:
+                    errors.append(
+                        f"{rel_entry}: 退避原本配下に禁止拡張子ファイル（{entry.suffix.lower()}）が混入しています"
+                    )
+                    continue
+                enc_err = _validate_utf8_no_bom(entry, source_root)
+                if enc_err:
+                    errors.append(enc_err)
+                    continue
+                files_map[rel_key] = entry
+            else:
+                errors.append(f"{rel_entry}: 不正なファイル種別です")
+
+    _walk(dir_path, None)
+
+
+def _resolve_optional_skill_sources(
+    opt_tpl_dir: Path,
+    source_root: Path,
+    skill_names: list[str],
+) -> tuple[dict[str, dict[str, Path]], dict[str, Path]]:
+    """Resolve and validate all optional-skills entries (skills and stray files/dirs) fail-closed."""
+    source_resolved = source_root.resolve()
+    root_sym_err = _check_entry_symlink(opt_tpl_dir, source_resolved, source_root)
+    if root_sym_err:
+        raise InstallError(root_sym_err)
+    if not opt_tpl_dir.is_dir():
+        raise InstallError(f"配布元の optional-skills がディレクトリではありません: {_logical_rel(opt_tpl_dir, source_root)}")
+
+    opt_root_resolved = opt_tpl_dir.resolve()
+    errors: list[str] = []
+    discovered_names: set[str] = set(skill_names)
+    known_entry_names = {s for s in skill_names} | {f"{s}.md" for s in skill_names}
+    all_copy_files: dict[str, Path] = {}
+
+    try:
+        top_entries = sorted(opt_tpl_dir.iterdir(), key=lambda p: p.name)
+    except OSError as exc:
+        raise InstallError(f"optional-skills の読み込みに失敗しました: {exc}") from exc
+
+    for entry in top_entries:
+        if entry.name == "__pycache__" and not entry.is_symlink() and entry.is_dir():
+            continue
+        if entry.suffix.lower() in BYTECODE_CACHE_EXTS and not entry.is_symlink() and entry.is_file():
+            continue
+        rel_entry = _logical_rel(entry, source_root)
+        sym_err = _check_entry_symlink(entry, source_resolved, source_root)
+        if sym_err:
+            is_skill_candidate = (
+                entry.name in known_entry_names
+                or (entry.name.startswith("aico-") and entry.suffix.lower() not in FORBIDDEN_SCRIPT_EXTS)
+            )
+            if not is_skill_candidate:
+                errors.append(sym_err)
+                continue
+            if entry.name.endswith(".md") and entry.stem.startswith("aico-"):
+                discovered_names.add(entry.stem)
+            elif entry.name.startswith("aico-"):
+                discovered_names.add(entry.name)
+            continue
+
+        if entry.is_dir() and entry.name == "scripts":
+            errors.append(f"{rel_entry}: 退避原本ディレクトリ配下に scripts/ ディレクトリの混入は禁止されています")
+            continue
+        if entry.is_file() and entry.suffix.lower() in FORBIDDEN_SCRIPT_EXTS:
+            errors.append(f"{rel_entry}: 退避原本配下に禁止拡張子ファイル（{entry.suffix.lower()}）が混入しています")
+            continue
+
+        if entry.name.endswith(".md") and entry.stem.startswith("aico-"):
+            discovered_names.add(entry.stem)
+        elif entry.name.startswith("aico-"):
+            discovered_names.add(entry.name)
+        elif entry.is_dir():
+            if _is_same_or_ancestor(entry.resolve(), opt_root_resolved):
+                errors.append(f"{rel_entry}: 循環参照ディレクトリを検出しました")
+                continue
+            non_skill_files: dict[str, Path] = {}
+            _walk_optional_dir(
+                entry,
+                opt_root_resolved=opt_root_resolved,
+                source_root=source_root,
+                source_resolved=source_resolved,
+                errors=errors,
+                files_map=non_skill_files,
+            )
+            for sub_rel, sub_path in non_skill_files.items():
+                all_copy_files[f"{entry.name}/{sub_rel}"] = sub_path
+        elif entry.is_file():
+            enc_err = _validate_utf8_no_bom(entry, source_root)
+            if enc_err:
+                errors.append(enc_err)
+                continue
+            all_copy_files[entry.name] = entry
+        else:
+            errors.append(f"{rel_entry}: 不正なファイル種別です")
+
+    resolved_map: dict[str, dict[str, Path]] = {}
+    for skill_name in sorted(discovered_names):
+        md_path = opt_tpl_dir / f"{skill_name}.md"
+        dir_path = opt_tpl_dir / skill_name
+        md_present = md_path.exists() or md_path.is_symlink()
+        dir_present = dir_path.exists() or dir_path.is_symlink()
+        rel_md = _logical_rel(md_path, source_root)
+        rel_dir = _logical_rel(dir_path, source_root)
+
+        if md_present and dir_present:
+            errors.append(
+                f"オプショナルスキルの退避原本が競合しています（単一ファイルとディレクトリが両存）: {rel_md}, {rel_dir}"
+            )
+            continue
+        if not md_present and not dir_present:
+            errors.append(f"オプショナルスキルの退避原本が存在しません: {rel_md} または {rel_dir}/")
+            continue
+
+        if md_present:
+            sym_err = _check_entry_symlink(md_path, source_resolved, source_root)
+            if sym_err:
+                errors.append(sym_err)
+                continue
+            if not md_path.is_file():
+                errors.append(f"オプショナルスキルの退避原本種別が不正です（ファイルではありません）: {rel_md}")
+                continue
+            enc_err = _validate_utf8_no_bom(md_path, source_root)
+            if enc_err:
+                errors.append(enc_err)
+                continue
+            resolved_map[skill_name] = {"SKILL.md": md_path}
+            all_copy_files[f"{skill_name}.md"] = md_path
+            continue
+
+        # Directory layout
+        sym_err = _check_entry_symlink(dir_path, source_resolved, source_root)
+        if sym_err:
+            errors.append(sym_err)
+            continue
+        if not dir_path.is_dir():
+            errors.append(f"オプショナルスキルの退避原本種別が不正です（ディレクトリではありません）: {rel_dir}")
+            continue
+        if _is_same_or_ancestor(dir_path.resolve(), opt_root_resolved):
+            errors.append(f"{rel_dir}: 循環参照ディレクトリを検出しました")
+            continue
+
+        files_map: dict[str, Path] = {}
+        dir_errors: list[str] = []
+        _walk_optional_dir(
+            dir_path,
+            opt_root_resolved=opt_root_resolved,
+            source_root=source_root,
+            source_resolved=source_resolved,
+            errors=dir_errors,
+            files_map=files_map,
+        )
+        skill_md_path = dir_path / "SKILL.md"
+        if not skill_md_path.exists() and not skill_md_path.is_symlink():
+            dir_errors.append(f"{rel_dir}: ディレクトリ型オプショナルスキルに SKILL.md が存在しません")
+        elif skill_md_path.is_dir():
+            dir_errors.append(
+                f"{_logical_rel(skill_md_path, source_root)}: SKILL.md はディレクトリではなくファイルである必要があります"
+            )
+        elif not skill_md_path.is_symlink() and not skill_md_path.is_file():
+            dir_errors.append(f"{_logical_rel(skill_md_path, source_root)}: SKILL.md が通常ファイルではありません")
+
+        if dir_errors:
+            errors.extend(dir_errors)
+        else:
+            resolved_map[skill_name] = files_map
+            for rel_in_skill, src_path in files_map.items():
+                all_copy_files[f"{skill_name}/{rel_in_skill}"] = src_path
+
+    if errors:
+        raise InstallError("\n".join(errors))
+    return resolved_map, all_copy_files
 
 
 def _emit(
@@ -255,7 +519,7 @@ def _perform_install(
     agents_src = template_dir / "AGENTS.md"
 
     for req in (mgmt_src, skills_src, opt_skills_src, tools_src, agents_src):
-        if not req.exists():
+        if not req.exists() and not req.is_symlink():
             raise InstallError(f"配布元の必須テンプレートが欠損しています: {req}")
 
     # Conflict checks BEFORE any write
@@ -302,13 +566,36 @@ def _perform_install(
                 "独自内容を AGENTS.md（マーカー外）へ移し、CLAUDE.md を退避・削除してから再実行してください。"
             )
 
+    # Pre-validate optional-skills templates BEFORE any write (fail-closed)
+    tpl_manifest = json.loads((mgmt_src / "aico-manifest.json").read_text(encoding="utf-8"))
+    tpl_opt_skills = tpl_manifest.get("optional_skills")
+    if tpl_opt_skills is None:
+        manifest_opt_names: list[str] = []
+    elif isinstance(tpl_opt_skills, dict):
+        for k, v in tpl_opt_skills.items():
+            if not isinstance(k, str) or not k.startswith("aico-") or not isinstance(v, bool):
+                raise InstallError(f"テンプレートの optional_skills 設定が不正です: {k!r}={v!r}")
+        manifest_opt_names = sorted(tpl_opt_skills.keys())
+    else:
+        raise InstallError("テンプレートの optional_skills はオブジェクトである必要があります")
+
+    resolved_opt_map, opt_copy_files = _resolve_optional_skill_sources(
+        opt_skills_src, source_root, manifest_opt_names
+    )
+    if isinstance(tpl_opt_skills, dict):
+        enabled_opt_names = sorted(k for k, v in tpl_opt_skills.items() if v is True)
+    else:
+        enabled_opt_names = sorted(resolved_opt_map.keys())
+
     changed: list[str] = []
 
     # 1. Copy template/management/ -> <repo_root>/<management_root>/
     for src_file in sorted(mgmt_src.rglob("*")):
-        if not src_file.is_file() or "__pycache__" in src_file.parts or src_file.suffix.lower() in {".pyc", ".pyo", ".pyd"}:
+        if not src_file.is_file() or "__pycache__" in src_file.parts or src_file.suffix.lower() in BYTECODE_CACHE_EXTS:
             continue
         rel = src_file.relative_to(mgmt_src)
+        if len(rel.parts) >= 2 and rel.parts[0] == "templates" and rel.parts[1] == "optional-skills":
+            continue
         dst_file = mgmt_dst / rel
         if rel.as_posix() == "aico-manifest.json":
             manifest_data = json.loads(src_file.read_text(encoding="utf-8"))
@@ -322,28 +609,34 @@ def _perform_install(
             if _copy_template_file(src_file, dst_file, dry_run=dry_run, executable=is_exec):
                 changed.append(_to_posix_rel(dst_file, repo_root))
 
+    # 1b. Copy pre-validated optional-skills/ using resolved traversal (matches Step 2b & symlink rules)
+    opt_dst_root = mgmt_dst / "templates" / "optional-skills"
+    if not dry_run:
+        opt_dst_root.mkdir(parents=True, exist_ok=True)
+    for rel_posix, src_opt in sorted(opt_copy_files.items()):
+        dst_opt = opt_dst_root / rel_posix
+        opt_text = src_opt.read_bytes().decode("utf-8")
+        if _write_text_atomic(dst_opt, opt_text, dry_run=dry_run, eol="\n"):
+            changed.append(_logical_rel(dst_opt, repo_root))
+
     # 2. Copy template/.agents/skills/aico-* (core skills) -> <repo_root>/.agents/skills/
     for skill_dir in sorted(p for p in skills_src.iterdir() if p.is_dir() and p.name.startswith("aico-")):
         for src_file in sorted(skill_dir.rglob("*")):
-            if not src_file.is_file():
+            if not src_file.is_file() or "__pycache__" in src_file.parts or src_file.suffix.lower() in BYTECODE_CACHE_EXTS:
                 continue
             rel = src_file.relative_to(skills_src)
             dst_file = skills_dst_root / rel
             if _copy_template_file(src_file, dst_file, dry_run=dry_run):
                 changed.append(_to_posix_rel(dst_file, repo_root))
 
-    # 2b. Deploy enabled optional skills from templates/optional-skills/<name>.md -> .agents/skills/<name>/SKILL.md
-    tpl_manifest = json.loads((mgmt_src / "aico-manifest.json").read_text(encoding="utf-8"))
-    tpl_opt_skills = tpl_manifest.get("optional_skills")
-    if isinstance(tpl_opt_skills, dict):
-        for skill_name, is_enabled in sorted(tpl_opt_skills.items()):
-            if is_enabled is True:
-                src_opt = opt_skills_src / f"{skill_name}.md"
-                if not src_opt.is_file():
-                    raise InstallError(f"配布元のオプショナルスキル原本が欠損しています: {src_opt}")
-                dst_opt = skills_dst_root / skill_name / "SKILL.md"
-                if _copy_template_file(src_opt, dst_opt, dry_run=dry_run):
-                    changed.append(_to_posix_rel(dst_opt, repo_root))
+    # 2b. Deploy enabled optional skills (single .md or dir) -> .agents/skills/<name>/
+    for skill_name in enabled_opt_names:
+        opt_files = resolved_opt_map[skill_name]
+        for rel_posix, src_opt in sorted(opt_files.items()):
+            dst_opt = skills_dst_root / skill_name / rel_posix
+            opt_text = src_opt.read_bytes().decode("utf-8")
+            if _write_text_atomic(dst_opt, opt_text, dry_run=dry_run, eol="\n"):
+                changed.append(_logical_rel(dst_opt, repo_root))
 
     # 3. Copy tools/aico.sh & tools/aico.bat (with custom management_root rewrite)
     for wrapper_name, is_bat, is_exec, eol in (
