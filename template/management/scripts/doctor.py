@@ -218,6 +218,11 @@ def _add_item(
 def main() -> int:
     parser = argparse.ArgumentParser(description="AIco 導入環境の総合診断（7カテゴリ）を実行する")
     parser.add_argument("--strict", action="store_true", help="WARN が1件以上ある場合も終了コード 1 とする")
+    parser.add_argument(
+        "--all-checks",
+        action="store_true",
+        help="--json 出力へ OK 項目を含む全検査項目配列 data.checks を含める",
+    )
     add_common_args(parser, dry_run=False, root=True, allow_non_integration=False)
     args = parser.parse_args()
 
@@ -924,17 +929,31 @@ def main() -> int:
         overall_status = "ok"
         exit_code = EXIT_OK
 
+    remediations: dict[str, str] = {}
+    for c in checks:
+        if c["level"] in ("WARN", "ERROR"):
+            rem = str(c.get("remediation", "")).strip()
+            if rem:
+                key = f"[{c['category']}] {c['message']}"
+                remediations.setdefault(key, rem)
+
+    data: dict[str, Any] = {
+        "strict": args.strict,
+        "summary": {"ok": ok_count, "warn": len(warn_msgs), "error": len(error_msgs)},
+    }
+    if remediations:
+        data["remediations"] = remediations
+    if args.all_checks:
+        data["checks"] = checks
+
     return emit_result(
         as_json=args.as_json,
+        pretty=args.pretty,
         status=overall_status,
         text="\n".join(lines),
         warnings=warn_msgs,
         errors=error_msgs,
-        data={
-            "strict": args.strict,
-            "summary": {"ok": ok_count, "warn": len(warn_msgs), "error": len(error_msgs)},
-            "checks": checks,
-        },
+        data=data,
         exit_code=exit_code,
     )
 

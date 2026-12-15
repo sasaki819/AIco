@@ -66,7 +66,12 @@ def add_common_args(
         "--json",
         action="store_true",
         dest="as_json",
-        help="結果を統一 JSON スキーマで標準出力へ出力する",
+        help="結果を統一 JSON スキーマ（1行コンパクト JSON）で標準出力へ出力する",
+    )
+    parser.add_argument(
+        "--pretty",
+        action="store_true",
+        help="結果を人間向けに整形した統一 JSON（indent=2）で標準出力へ出力する（単独指定でも JSON 有効化）",
     )
     if allow_non_integration:
         parser.add_argument(
@@ -101,6 +106,7 @@ def build_json_payload(
 def emit_result(
     *,
     as_json: bool,
+    pretty: bool = False,
     status: str = "ok",
     text: str = "",
     record_id: str | None = None,
@@ -116,7 +122,7 @@ def emit_result(
     if exit_code is None:
         exit_code = EXIT_ERROR if status == "error" else EXIT_OK
 
-    if as_json:
+    if as_json or pretty:
         payload = build_json_payload(
             status=status,
             record_id=record_id,
@@ -126,7 +132,12 @@ def emit_result(
             errors=errors,
             data=data,
         )
-        sys.stdout.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+        rendered = (
+            json.dumps(payload, ensure_ascii=False, indent=2)
+            if pretty
+            else json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        )
+        sys.stdout.write(rendered + "\n")
     else:
         if text:
             stream = sys.stdout if status != "error" else sys.stderr
@@ -143,19 +154,33 @@ def emit_result(
 def run_cli(main_fn) -> None:
     """Standard entrypoint wrapper with unified exception-to-exit-code mapping."""
     configure_stdio()
-    as_json = "--json" in sys.argv[1:]
+    argv = sys.argv[1:]
+    pretty = "--pretty" in argv
+    as_json = "--json" in argv or pretty
     try:
         rc = main_fn()
         sys.exit(rc)
     except AicoUsageError as exc:
         if as_json:
-            emit_result(as_json=True, status="error", errors=[str(exc)], exit_code=EXIT_USAGE)
+            emit_result(
+                as_json=True,
+                pretty=pretty,
+                status="error",
+                errors=[str(exc)],
+                exit_code=EXIT_USAGE,
+            )
         else:
             sys.stderr.write(f"ERROR: {exc}\n")
         sys.exit(EXIT_USAGE)
     except AicoError as exc:
         if as_json:
-            emit_result(as_json=True, status="error", errors=[str(exc)], exit_code=EXIT_ERROR)
+            emit_result(
+                as_json=True,
+                pretty=pretty,
+                status="error",
+                errors=[str(exc)],
+                exit_code=EXIT_ERROR,
+            )
         else:
             sys.stderr.write(f"ERROR: {exc}\n")
         sys.exit(EXIT_ERROR)
@@ -165,6 +190,7 @@ def run_cli(main_fn) -> None:
         if as_json:
             emit_result(
                 as_json=True,
+                pretty=pretty,
                 status="error",
                 errors=[f"Unexpected error: {exc}"],
                 exit_code=EXIT_ERROR,

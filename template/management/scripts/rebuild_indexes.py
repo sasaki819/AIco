@@ -61,6 +61,7 @@ def main() -> int:
 
     return emit_result(
         as_json=args.as_json,
+        pretty=args.pretty,
         status="ok",
         text=msg,
         changed_files=changed,

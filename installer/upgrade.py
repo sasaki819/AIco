@@ -378,6 +378,7 @@ def _validate_and_collect_optional_skills(
 def _emit(
     *,
     as_json: bool,
+    pretty: bool = False,
     status: str,
     text: str,
     changed_files: list[str] | None = None,
@@ -386,7 +387,7 @@ def _emit(
     data: dict[str, Any] | None = None,
     exit_code: int = EXIT_OK,
 ) -> int:
-    if as_json:
+    if as_json or pretty:
         payload = {
             "status": status,
             "id": None,
@@ -396,7 +397,10 @@ def _emit(
             "errors": errors or [],
             "data": data or {},
         }
-        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        if pretty:
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+        else:
+            print(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
     else:
         if text:
             stream = sys.stderr if status == "error" else sys.stdout
@@ -1334,8 +1338,14 @@ def _run_upgrade(
             raise UpgradeError(f"ステップ5 (doctor.py) でエラーを検出しました:\n- {detail}")
 
         if doc_payload is not None:
-            doctor_summary = doc_payload.get("data", {}).get("summary")
-            for chk in doc_payload.get("data", {}).get("checks", []):
+            doc_data = doc_payload.get("data", {})
+            doctor_summary = doc_data.get("summary")
+            doc_remediations = doc_data.get("remediations")
+            if isinstance(doc_remediations, dict):
+                for key, rem in doc_remediations.items():
+                    if isinstance(key, str) and rem:
+                        warn_remediations.setdefault(key, str(rem))
+            for chk in doc_data.get("checks", []):
                 if (
                     isinstance(chk, dict)
                     and chk.get("level") == "WARN"
@@ -1367,6 +1377,11 @@ def main() -> int:
     parser.add_argument("--management-root", default=None, help="導入先の管理ルート名（省略時は自動検出）")
     parser.add_argument("--dry-run", action="store_true", help="実ファイルを変更せず予定のみ表示")
     parser.add_argument("--json", dest="as_json", action="store_true", help="JSON 形式で出力")
+    parser.add_argument(
+        "--pretty",
+        action="store_true",
+        help="人間向けに整形した JSON（indent=2）形式で出力（単独指定でも JSON 有効化）",
+    )
     args = parser.parse_args()
 
     try:
@@ -1453,6 +1468,7 @@ def main() -> int:
 
         return _emit(
             as_json=args.as_json,
+            pretty=args.pretty,
             status="warn" if warnings else "ok",
             text=text,
             changed_files=changed,
@@ -1464,6 +1480,7 @@ def main() -> int:
     except UpgradeError as exc:
         return _emit(
             as_json=args.as_json,
+            pretty=args.pretty,
             status="error",
             text=f"ERROR: {exc}",
             errors=[str(exc)],
@@ -1472,6 +1489,7 @@ def main() -> int:
     except Exception as exc:
         return _emit(
             as_json=args.as_json,
+            pretty=args.pretty,
             status="error",
             text=f"ERROR: 想定外のエラーが発生しました: {exc}",
             errors=[str(exc)],

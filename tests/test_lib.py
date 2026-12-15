@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import io
+import json
 import os
 import sys
 import tempfile
@@ -17,9 +19,11 @@ if str(SCRIPTS_LIB_ROOT) not in sys.path:
 
 from _lib import (  # noqa: E402
     agents_sync,
+    cli,
     frontmatter,
     fs,
     indexes,
+    manifest,
     markdown_links,
     markers,
     naming,
@@ -800,6 +804,188 @@ class TestAgentsSyncRenderers(unittest.TestCase):
             self.assertIn("aico-feedback/broken.md", joined)
             self.assertIn("リポジトリ外", joined)
             self.assertIn("破損シンボリックリンク", joined)
+
+
+class TestCliEmitResult(unittest.TestCase):
+    def _capture_emit(self, **kwargs) -> tuple[int, str, str]:
+        out = io.StringIO()
+        err = io.StringIO()
+        with mock.patch.object(sys, "stdout", out), mock.patch.object(sys, "stderr", err):
+            rc = cli.emit_result(**kwargs)
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_compact_json_default(self) -> None:
+        kwargs = {
+            "as_json": True,
+            "status": "ok",
+            "record_id": "20261211-080653-ticket-test",
+            "path": "management/04.tickets/t1/index.md",
+            "changed_files": ["a.md", "b.md"],
+            "warnings": ["警告メッセージ"],
+            "errors": [],
+            "data": {"count": 2, "nested": {"ok": True}},
+        }
+        expected = json.dumps(
+            cli.build_json_payload(
+                status=kwargs["status"],
+                record_id=kwargs["record_id"],
+                path=kwargs["path"],
+                changed_files=kwargs["changed_files"],
+                warnings=kwargs["warnings"],
+                errors=kwargs["errors"],
+                data=kwargs["data"],
+            ),
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        for extra in ({}, {"pretty": False}):
+            rc, out, err = self._capture_emit(**kwargs, **extra)
+            self.assertEqual(rc, cli.EXIT_OK)
+            self.assertEqual(err, "")
+            self.assertTrue(out.endswith("\n"))
+            self.assertEqual(out.count("\n"), 1)
+            self.assertEqual(out[:-1], expected)
+            self.assertNotIn(": ", out)
+            self.assertNotIn(", ", out)
+
+    def test_pretty_json_with_and_without_as_json(self) -> None:
+        base_kwargs = {
+            "pretty": True,
+            "status": "ok",
+            "record_id": "rec-1",
+            "path": "management/index.md",
+            "changed_files": ["management/index.md"],
+            "warnings": [],
+            "errors": [],
+            "data": {"items": [1, 2]},
+        }
+        expected = json.dumps(
+            cli.build_json_payload(
+                status=base_kwargs["status"],
+                record_id=base_kwargs["record_id"],
+                path=base_kwargs["path"],
+                changed_files=base_kwargs["changed_files"],
+                warnings=base_kwargs["warnings"],
+                errors=base_kwargs["errors"],
+                data=base_kwargs["data"],
+            ),
+            ensure_ascii=False,
+            indent=2,
+        ) + "\n"
+        for as_json in (True, False):
+            rc, out, err = self._capture_emit(as_json=as_json, **base_kwargs)
+            self.assertEqual(rc, cli.EXIT_OK)
+            self.assertEqual(err, "")
+            self.assertEqual(out, expected)
+            self.assertGreater(len(out.splitlines()), 1)
+
+    def test_text_output_with_warnings_and_errors(self) -> None:
+        rc_ok, out_ok, err_ok = self._capture_emit(
+            as_json=False,
+            pretty=False,
+            status="ok",
+            text="完了しました\n",
+            warnings=["注意1"],
+        )
+        self.assertEqual(rc_ok, cli.EXIT_OK)
+        self.assertEqual(out_ok, "完了しました\n")
+        self.assertEqual(err_ok, "WARN: 注意1\n")
+
+        rc_err, out_err, err_err = self._capture_emit(
+            as_json=False,
+            pretty=False,
+            status="error",
+            text="処理に失敗しました",
+            warnings=["注意2"],
+            errors=["致命的エラー"],
+        )
+        self.assertEqual(rc_err, cli.EXIT_ERROR)
+        self.assertEqual(out_err, "")
+        self.assertEqual(err_err, "処理に失敗しました\nWARN: 注意2\nERROR: 致命的エラー\n")
+
+
+class TestManifestValidation(unittest.TestCase):
+    def _make_manifest(
+        self,
+        *,
+        tools: list[str] | None = None,
+        worker_models: dict | None = None,
+    ) -> dict:
+        default_wm = {
+            t: {lvl: {"model": "", "effort": ""} for lvl in manifest.WORKER_LEVELS}
+            for t in manifest.ALLOWED_TOOLS
+        }
+        return {
+            "schema_version": 1,
+            "aico_version": "0.1.0",
+            "source_repository": "",
+            "management_root": "management",
+            "integration_branch": "main",
+            "tools": list(manifest.ALLOWED_TOOLS) if tools is None else tools,
+            "worker_models": default_wm if worker_models is None else worker_models,
+        }
+
+    def test_worker_models_all_unset_aggregates_single_warning(self) -> None:
+        data = self._make_manifest()
+        errs, warns = manifest.validate_manifest(data)
+        self.assertEqual(errs, [])
+        self.assertEqual(len(warns), 1)
+        self.assertIn("21 件", warns[0])
+        self.assertIn("claude: 6, codex: 6, antigravity: 3, copilot: 6", warns[0])
+
+    def test_worker_models_partial_tools_and_fields_aggregates_only_enabled(self) -> None:
+        data = self._make_manifest(tools=["claude", "antigravity"])
+        data["worker_models"]["claude"]["high"] = {"model": "claude-opus-4-6", "effort": "high"}
+        errs, warns = manifest.validate_manifest(data)
+        self.assertEqual(errs, [])
+        self.assertEqual(len(warns), 1)
+        self.assertIn("7 件", warns[0])
+        self.assertIn("claude: 4, antigravity: 3", warns[0])
+        self.assertNotIn("codex", warns[0])
+        self.assertNotIn("copilot", warns[0])
+
+    def test_worker_models_all_configured_emits_no_warnings(self) -> None:
+        wm = {
+            t: {
+                lvl: {
+                    "model": f"{t}-{lvl}",
+                    "effort": "high" if t in manifest.EFFORT_SUPPORTED_TOOLS else "",
+                }
+                for lvl in manifest.WORKER_LEVELS
+            }
+            for t in manifest.ALLOWED_TOOLS
+        }
+        data = self._make_manifest(worker_models=wm)
+        errs, warns = manifest.validate_manifest(data)
+        self.assertEqual(errs, [])
+        self.assertEqual(warns, [])
+
+    def test_worker_models_invalid_types_and_missing_keys_report_errors(self) -> None:
+        # 1. トップレベル必須キー欠損 (worker_models)
+        missing_top = self._make_manifest()
+        del missing_top["worker_models"]
+        errs1, _ = manifest.validate_manifest(missing_top)
+        self.assertTrue(any("worker_models" in e for e in errs1), errs1)
+
+        # 2. worker_models 自体が型不正（オブジェクトでない）
+        bad_wm_type = self._make_manifest()
+        bad_wm_type["worker_models"] = []
+        errs2, _ = manifest.validate_manifest(bad_wm_type)
+        self.assertTrue(any("worker_models はオブジェクト" in e for e in errs2), errs2)
+
+        # 3. ツールキー欠損 (worker_models.copilot)
+        missing_tool = self._make_manifest()
+        del missing_tool["worker_models"]["copilot"]
+        errs3, _ = manifest.validate_manifest(missing_tool)
+        self.assertTrue(any("worker_models.copilot" in e for e in errs3), errs3)
+
+        # 4. level 内必須キー欠損 (model) と型不正 (effort が int)
+        bad_level = self._make_manifest()
+        del bad_level["worker_models"]["claude"]["high"]["model"]
+        bad_level["worker_models"]["claude"]["high"]["effort"] = 123
+        errs4, _ = manifest.validate_manifest(bad_level)
+        self.assertTrue(any("worker_models.claude.high.model" in e for e in errs4), errs4)
+        self.assertTrue(any("worker_models.claude.high.effort" in e for e in errs4), errs4)
 
 
 if __name__ == "__main__":

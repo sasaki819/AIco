@@ -412,10 +412,12 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
             cf_def = parse_json_output(p_cf_def)
             self.assertEqual(cf_def["status"], "ok")
             self.assertTrue(cf_def["data"]["includes_uncommitted"])
-            self.assertEqual(
-                cf_def["data"]["entries"],
-                [{"status": "A", "path": "src/app.py"}, {"status": "A", "path": "temp_dirty.txt"}],
-            )
+            self.assertNotIn("entries", cf_def["data"])
+            self.assertEqual(cf_def["data"]["count"], 2)
+            self.assertEqual(cf_def["data"]["counts"], {"A": 2, "M": 0, "D": 0, "R": 0})
+            child_idx_text = (repo / child_t["path"]).read_text(encoding="utf-8")
+            self.assertIn("src/app.py", child_idx_text)
+            self.assertIn("temp_dirty.txt", child_idx_text)
 
             # --committed-only triggers WARN on dirty tree and excludes untracked files
             p_cf1 = run_script(repo, "update_changed_files.py", "--committed-only", "--json")
@@ -423,7 +425,13 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
             cf1 = parse_json_output(p_cf1)
             self.assertEqual(cf1["status"], "warn")
             self.assertFalse(cf1["data"]["includes_uncommitted"])
-            self.assertEqual(cf1["data"]["entries"], [{"status": "A", "path": "src/app.py"}])
+            self.assertNotIn("entries", cf1["data"])
+            self.assertEqual(cf1["data"]["count"], 1)
+            self.assertEqual(cf1["data"]["counts"], {"A": 1, "M": 0, "D": 0, "R": 0})
+            p_cf1_v = run_script(repo, "update_changed_files.py", "--committed-only", "--verbose", "--json")
+            self.assertEqual(p_cf1_v.returncode, 0, p_cf1_v.stdout + p_cf1_v.stderr)
+            cf1_v = parse_json_output(p_cf1_v)
+            self.assertEqual(cf1_v["data"]["entries"], [{"status": "A", "path": "src/app.py"}])
             (repo / "temp_dirty.txt").unlink()
 
             # 2nd run is idempotent (0 changed files)
@@ -1108,17 +1116,18 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
             self.assertEqual(p_doc_warn.returncode, 1)
             doc_warn = parse_json_output(p_doc_warn)
             self.assertEqual(doc_warn["errors"], [])
-            cache_checks = [
-                c
-                for c in doc_warn["data"]["checks"]
-                if c["category"] == "コンテキスト・配置構造" and c["level"] == "WARN" and "バイトコードキャッシュ" in c["message"]
+            self.assertNotIn("checks", doc_warn["data"])
+            cache_warns = [
+                w
+                for w in doc_warn["warnings"]
+                if w.startswith("[コンテキスト・配置構造] ") and "バイトコードキャッシュ" in w
             ]
-            self.assertEqual(len(cache_checks), 1, doc_warn["data"]["checks"])
-            self.assertIn("5 件", cache_checks[0]["message"])
-            self.assertIn("ほか 2 件", cache_checks[0]["message"])
+            self.assertEqual(len(cache_warns), 1, doc_warn["warnings"])
+            self.assertIn("5 件", cache_warns[0])
+            self.assertIn("ほか 2 件", cache_warns[0])
             self.assertIn(
                 "git rm -r --cached management/scripts/_lib/__pycache__ management/scripts/stray.pyc",
-                cache_checks[0]["remediation"],
+                doc_warn["data"]["remediations"][cache_warns[0]],
             )
 
             # Applying remediation clears the WARN
@@ -1408,10 +1417,19 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
             self.assertEqual(p_doc_ok.returncode, 0, p_doc_ok.stdout + p_doc_ok.stderr)
             doc_ok = parse_json_output(p_doc_ok)
             self.assertEqual(doc_ok["errors"], [])
+            self.assertNotIn("checks", doc_ok["data"])
             # No Category 4/5/6/7 warnings either (only optional worker_models warnings if unset)
-            for chk in doc_ok["data"]["checks"]:
-                if chk["category"] in ("スキル・ワーカー同期", "マーカー整合", "記録・frontmatter・状態・相互参照", "一覧鮮度・リンク・Markdown構造"):
-                    self.assertEqual(chk["level"], "OK", chk)
+            cat4567_prefixes = (
+                "[スキル・ワーカー同期] ",
+                "[マーカー整合] ",
+                "[記録・frontmatter・状態・相互参照] ",
+                "[一覧鮮度・リンク・Markdown構造] ",
+            )
+            self.assertEqual(
+                [w for w in doc_ok["warnings"] if w.startswith(cat4567_prefixes)],
+                [],
+                doc_ok["warnings"],
+            )
 
             # Empty/whitespace-only overlay -> WARN + clean removal to original bytes
             (ov_dir / "aico-ticket-pr.md").write_text("  \n\t\n", encoding="utf-8", newline="\n")
@@ -1495,9 +1513,16 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
             self.assertEqual(p_doc_w.returncode, 0, p_doc_w.stdout + p_doc_w.stderr)
             doc_w = parse_json_output(p_doc_w)
             self.assertEqual(doc_w["errors"], [])
-            for chk in doc_w["data"]["checks"]:
-                if chk["category"] in ("記録・frontmatter・状態・相互参照", "一覧鮮度・リンク・Markdown構造"):
-                    self.assertEqual(chk["level"], "OK", chk)
+            self.assertNotIn("checks", doc_w["data"])
+            cat67_prefixes = (
+                "[記録・frontmatter・状態・相互参照] ",
+                "[一覧鮮度・リンク・Markdown構造] ",
+            )
+            self.assertEqual(
+                [w for w in doc_w["warnings"] if w.startswith(cat67_prefixes)],
+                [],
+                doc_w["warnings"],
+            )
             self.assertEqual(run_script(repo, "doctor.py", "--strict", "--json").returncode, 1)
 
             # 2. Input guard priority & fail-closed ERRORs + doctor non-aborting collection
@@ -1544,10 +1569,11 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
             p_doc_err = run_script(repo, "doctor.py", "--json")
             self.assertEqual(p_doc_err.returncode, 1)
             doc_err = parse_json_output(p_doc_err)
-            cat4_errs = [c["message"] for c in doc_err["data"]["checks"] if c["category"] == "スキル・ワーカー同期" and c["level"] == "ERROR"]
-            cat5_errs = [c["message"] for c in doc_err["data"]["checks"] if c["category"] == "マーカー整合" and c["level"] == "ERROR"]
-            cat6_errs = [c["message"] for c in doc_err["data"]["checks"] if c["category"] == "記録・frontmatter・状態・相互参照" and c["level"] == "ERROR"]
-            cat7_errs = [c["message"] for c in doc_err["data"]["checks"] if c["category"] == "一覧鮮度・リンク・Markdown構造" and c["level"] == "ERROR"]
+            self.assertNotIn("checks", doc_err["data"])
+            cat4_errs = [e for e in doc_err["errors"] if e.startswith("[スキル・ワーカー同期] ")]
+            cat5_errs = [e for e in doc_err["errors"] if e.startswith("[マーカー整合] ")]
+            cat6_errs = [e for e in doc_err["errors"] if e.startswith("[記録・frontmatter・状態・相互参照] ")]
+            cat7_errs = [e for e in doc_err["errors"] if e.startswith("[一覧鮮度・リンク・Markdown構造] ")]
 
             joined_cat4 = "\n".join(cat4_errs)
             self.assertIn("aico-nonexistent-crlf.md", joined_cat4)
@@ -1602,13 +1628,15 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
             p_doc_claude = run_script(repo, "doctor.py", "--json")
             self.assertEqual(p_doc_claude.returncode, 0, p_doc_claude.stdout + p_doc_claude.stderr)
             doc_claude = parse_json_output(p_doc_claude)
+            self.assertNotIn("checks", doc_claude["data"])
             claude_warns = [
-                c for c in doc_claude["data"]["checks"]
-                if c["category"] == "スキル・ワーカー同期" and c["level"] == "WARN" and "custom/skills/CLAUDE.md" in c["message"]
+                w for w in doc_claude["warnings"]
+                if w.startswith("[スキル・ワーカー同期] ") and "custom/skills/CLAUDE.md" in w
             ]
             self.assertEqual(len(claude_warns), 1, doc_claude)
-            self.assertIn("custom/skills/", claude_warns[0]["remediation"])
-            self.assertNotIn("CLAUDE.md の内容を確認してください", claude_warns[0]["remediation"])
+            claude_rem = doc_claude["data"]["remediations"][claude_warns[0]]
+            self.assertIn("custom/skills/", claude_rem)
+            self.assertNotIn("CLAUDE.md の内容を確認してください", claude_rem)
             claude_ov.unlink()
 
             # [Finding 002] custom/skills replaced with regular file -> ONLY dir error, NO spurious drift on existing overlays
@@ -1617,9 +1645,11 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
             p_doc_file = run_script(repo, "doctor.py", "--json")
             self.assertEqual(p_doc_file.returncode, 1)
             doc_file = parse_json_output(p_doc_file)
+            self.assertNotIn("checks", doc_file["data"])
             cat4_file_errs = [
-                c["message"] for c in doc_file["data"]["checks"]
-                if c["category"] == "スキル・ワーカー同期" and c["level"] == "ERROR"
+                e.removeprefix("[スキル・ワーカー同期] ")
+                for e in doc_file["errors"]
+                if e.startswith("[スキル・ワーカー同期] ")
             ]
             self.assertTrue(any("ディレクトリではなくファイルが存在します" in m for m in cat4_file_errs), cat4_file_errs)
             self.assertFalse(any(m.startswith("同期ドリフト:") for m in cat4_file_errs), cat4_file_errs)
@@ -1646,21 +1676,22 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
                 p_doc_ext = run_script(repo, "doctor.py", "--json")
                 self.assertEqual(p_doc_ext.returncode, 1)
                 doc_ext = parse_json_output(p_doc_ext)
-                cat4_ext_checks = [
-                    c for c in doc_ext["data"]["checks"]
-                    if c["category"] == "スキル・ワーカー同期" and c["level"] == "ERROR"
+                self.assertNotIn("checks", doc_ext["data"])
+                cat4_ext_errs = [
+                    e for e in doc_ext["errors"]
+                    if e.startswith("[スキル・ワーカー同期] ")
                 ]
                 self.assertTrue(
-                    any("リポジトリ外を参照するシンボリックリンク" in c["message"] for c in cat4_ext_checks),
-                    cat4_ext_checks,
+                    any("リポジトリ外を参照するシンボリックリンク" in e for e in cat4_ext_errs),
+                    cat4_ext_errs,
                 )
                 self.assertTrue(
-                    any("custom/skills/" in c["remediation"] for c in cat4_ext_checks),
-                    cat4_ext_checks,
+                    any("custom/skills/" in doc_ext["data"]["remediations"].get(e, "") for e in cat4_ext_errs),
+                    doc_ext,
                 )
                 self.assertFalse(
-                    any(c["message"].startswith("同期ドリフト:") for c in cat4_ext_checks),
-                    cat4_ext_checks,
+                    any(e.removeprefix("[スキル・ワーカー同期] ").startswith("同期ドリフト:") for e in cat4_ext_errs),
+                    cat4_ext_errs,
                 )
 
                 # Broken parent custom symlink
@@ -1671,9 +1702,11 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
                 p_doc_broken = run_script(repo, "doctor.py", "--json")
                 self.assertEqual(p_doc_broken.returncode, 1)
                 doc_broken = parse_json_output(p_doc_broken)
+                self.assertNotIn("checks", doc_broken["data"])
                 cat4_broken_errs = [
-                    c["message"] for c in doc_broken["data"]["checks"]
-                    if c["category"] == "スキル・ワーカー同期" and c["level"] == "ERROR"
+                    e.removeprefix("[スキル・ワーカー同期] ")
+                    for e in doc_broken["errors"]
+                    if e.startswith("[スキル・ワーカー同期] ")
                 ]
                 self.assertTrue(any("破損シンボリックリンク" in m for m in cat4_broken_errs), cat4_broken_errs)
                 self.assertFalse(any(m.startswith("同期ドリフト:") for m in cat4_broken_errs), cat4_broken_errs)
@@ -1822,6 +1855,505 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
                     orig_guide_bytes,
                 )
             self.assertEqual(run_script(repo, "sync_agents.py", "--check").returncode, 0)
+
+    def test_compact_json_and_pretty_output_including_errors(self) -> None:
+        def _assert_compact(proc) -> dict:
+            raw = proc.stdout
+            self.assertTrue(raw.endswith("\n"), repr(raw))
+            stripped = raw[:-1]
+            self.assertNotIn("\n", stripped, repr(raw))
+            parsed = parse_json_output(proc)
+            self.assertEqual(
+                stripped,
+                json.dumps(parsed, ensure_ascii=False, separators=(",", ":")),
+                repr(raw),
+            )
+            return parsed
+
+        def _assert_pretty(proc) -> dict:
+            raw = proc.stdout
+            self.assertTrue(raw.endswith("\n"), repr(raw))
+            stripped = raw[:-1]
+            self.assertIn("\n", stripped, repr(raw))
+            parsed = parse_json_output(proc)
+            self.assertEqual(
+                stripped,
+                json.dumps(parsed, ensure_ascii=False, indent=2),
+                repr(raw),
+            )
+            return parsed
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = setup_installed_repo(Path(td) / "jsonfmt", integration_branch="main")
+
+            # init.py: --json, standalone --pretty (non-interactive), and --json --pretty
+            p_init_j = run_script(repo, "init.py", "--json")
+            self.assertEqual(p_init_j.returncode, 0, p_init_j.stdout + p_init_j.stderr)
+            d_init_j = _assert_compact(p_init_j)
+            self.assertEqual(d_init_j["data"]["integration_branch"], "main")
+
+            p_init_p = run_script(repo, "init.py", "--pretty")
+            self.assertEqual(p_init_p.returncode, 0, p_init_p.stdout + p_init_p.stderr)
+            d_init_p = _assert_pretty(p_init_p)
+            self.assertEqual(d_init_p["data"]["integration_branch"], "main")
+
+            p_init_jp = run_script(repo, "init.py", "--json", "--pretty")
+            self.assertEqual(p_init_jp.returncode, 0, p_init_jp.stdout + p_init_jp.stderr)
+            _assert_pretty(p_init_jp)
+
+            # doctor.py
+            p_doc_j = run_script(repo, "doctor.py", "--json")
+            self.assertEqual(p_doc_j.returncode, 0, p_doc_j.stdout + p_doc_j.stderr)
+            _assert_compact(p_doc_j)
+
+            p_doc_p = run_script(repo, "doctor.py", "--pretty")
+            self.assertEqual(p_doc_p.returncode, 0, p_doc_p.stdout + p_doc_p.stderr)
+            _assert_pretty(p_doc_p)
+
+            p_doc_jp = run_script(repo, "doctor.py", "--json", "--pretty")
+            self.assertEqual(p_doc_jp.returncode, 0, p_doc_jp.stdout + p_doc_jp.stderr)
+            _assert_pretty(p_doc_jp)
+
+            # create_discussion.py
+            p_disc_j = run_script(repo, "create_discussion.py", "--slug", "j1", "--title", "議論1", "--json")
+            self.assertEqual(p_disc_j.returncode, 0, p_disc_j.stdout + p_disc_j.stderr)
+            _assert_compact(p_disc_j)
+
+            p_disc_p = run_script(repo, "create_discussion.py", "--slug", "p1", "--title", "議論2", "--pretty")
+            self.assertEqual(p_disc_p.returncode, 0, p_disc_p.stdout + p_disc_p.stderr)
+            _assert_pretty(p_disc_p)
+
+            p_disc_jp = run_script(
+                repo, "create_discussion.py", "--slug", "jp1", "--title", "議論3", "--json", "--pretty"
+            )
+            self.assertEqual(p_disc_jp.returncode, 0, p_disc_jp.stdout + p_disc_jp.stderr)
+            _assert_pretty(p_disc_jp)
+
+            # ticket_status.py
+            p_st_j = run_script(repo, "ticket_status.py", "--json")
+            self.assertEqual(p_st_j.returncode, 0, p_st_j.stdout + p_st_j.stderr)
+            _assert_compact(p_st_j)
+
+            p_st_p = run_script(repo, "ticket_status.py", "--pretty")
+            self.assertEqual(p_st_p.returncode, 0, p_st_p.stdout + p_st_p.stderr)
+            _assert_pretty(p_st_p)
+
+            p_st_jp = run_script(repo, "ticket_status.py", "--json", "--pretty")
+            self.assertEqual(p_st_jp.returncode, 0, p_st_jp.stdout + p_st_jp.stderr)
+            _assert_pretty(p_st_jp)
+
+            # run_cli error handling: AicoUsageError (exit 2)
+            p_u_j = run_script(repo, "update_frontmatter.py", "--file", "dummy.md", "--json")
+            self.assertEqual(p_u_j.returncode, 2)
+            du_j = _assert_compact(p_u_j)
+            self.assertEqual(du_j["status"], "error")
+            self.assertGreaterEqual(len(du_j["errors"]), 1)
+
+            p_u_p = run_script(repo, "update_frontmatter.py", "--file", "dummy.md", "--pretty")
+            self.assertEqual(p_u_p.returncode, 2)
+            du_p = _assert_pretty(p_u_p)
+            self.assertEqual(du_p["status"], "error")
+            self.assertGreaterEqual(len(du_p["errors"]), 1)
+
+            p_u_jp = run_script(repo, "update_frontmatter.py", "--file", "dummy.md", "--json", "--pretty")
+            self.assertEqual(p_u_jp.returncode, 2)
+            _assert_pretty(p_u_jp)
+
+            # run_cli error handling: AicoError (exit 1)
+            p_e_j = run_script(
+                repo, "update_frontmatter.py", "--file", "does-not-exist.md", "--set", "status=done", "--json"
+            )
+            self.assertEqual(p_e_j.returncode, 1)
+            de_j = _assert_compact(p_e_j)
+            self.assertEqual(de_j["status"], "error")
+            self.assertGreaterEqual(len(de_j["errors"]), 1)
+
+            p_e_p = run_script(
+                repo, "update_frontmatter.py", "--file", "does-not-exist.md", "--set", "status=done", "--pretty"
+            )
+            self.assertEqual(p_e_p.returncode, 1)
+            de_p = _assert_pretty(p_e_p)
+            self.assertEqual(de_p["status"], "error")
+            self.assertGreaterEqual(len(de_p["errors"]), 1)
+
+            p_e_jp = run_script(
+                repo,
+                "update_frontmatter.py",
+                "--file",
+                "does-not-exist.md",
+                "--set",
+                "status=done",
+                "--json",
+                "--pretty",
+            )
+            self.assertEqual(p_e_jp.returncode, 1)
+            _assert_pretty(p_e_jp)
+
+    def test_doctor_slim_json_worker_models_agg_remediations_and_all_checks(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = setup_installed_repo(
+                Path(td) / "docslim",
+                integration_branch="main",
+                tools="claude,codex,antigravity,copilot",
+            )
+
+            # 1. Initial unset worker_models -> 1 aggregated WARN, no data.checks, remediation present
+            p_init = run_script(repo, "doctor.py", "--strict", "--json")
+            self.assertEqual(p_init.returncode, 1)
+            d_init = parse_json_output(p_init)
+            self.assertEqual(d_init["status"], "warn")
+            self.assertEqual(d_init["errors"], [])
+            self.assertNotIn("checks", d_init["data"])
+            wm_warns = [
+                w
+                for w in d_init["warnings"]
+                if w.startswith("[マニフェスト・ワーカー設定] ") and "worker_models" in w
+            ]
+            self.assertEqual(len(wm_warns), 1, d_init["warnings"])
+            self.assertIn("21 件", wm_warns[0])
+            self.assertIn("claude: 6, codex: 6, antigravity: 3, copilot: 6", wm_warns[0])
+            self.assertIn(wm_warns[0], d_init["data"]["remediations"])
+            self.assertEqual(d_init["data"]["summary"]["warn"], len(d_init["warnings"]))
+            self.assertEqual(d_init["data"]["summary"]["error"], len(d_init["errors"]))
+
+            # 2. Human-readable text output without flags
+            p_txt = run_script(repo, "doctor.py")
+            self.assertEqual(p_txt.returncode, 0, p_txt.stdout + p_txt.stderr)
+            self.assertIn("[OK]", p_txt.stdout)
+            self.assertIn("[WARN]", p_txt.stdout)
+            for cat in (
+                "実行環境",
+                "マニフェスト・ワーカー設定",
+                "コンテキスト・配置構造",
+                "スキル・ワーカー同期",
+                "マーカー整合",
+                "記録・frontmatter・状態・相互参照",
+                "一覧鮮度・リンク・Markdown構造",
+            ):
+                self.assertIn(f"({cat})", p_txt.stdout)
+            self.assertEqual(p_txt.stdout.count("worker_models に未設定項目が 21 件あります"), 1, p_txt.stdout)
+
+            # 3. Populate all worker_models -> sync -> clean state
+            m_path = repo / "management" / "aico-manifest.json"
+            m = json.loads(m_path.read_text(encoding="utf-8"))
+            for t in m["tools"]:
+                for lvl in ("high", "middle", "low"):
+                    m["worker_models"][t][lvl]["model"] = f"{t}-{lvl}"
+                    m["worker_models"][t][lvl]["effort"] = lvl
+            m_path.write_text(json.dumps(m, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+            self.assertEqual(run_script(repo, "sync_agents.py").returncode, 0)
+
+            p_clean = run_script(repo, "doctor.py", "--strict", "--json")
+            d_clean = parse_json_output(p_clean)
+            self.assertNotIn("checks", d_clean["data"])
+            if shutil.which("uv") is not None:
+                self.assertEqual(p_clean.returncode, 0, json.dumps(d_clean, ensure_ascii=False, indent=2))
+                self.assertEqual(d_clean["errors"], [])
+                self.assertEqual(d_clean["warnings"], [])
+                self.assertNotIn("remediations", d_clean["data"])
+
+            # 4. --all-checks --json includes data.checks with OK items matching summary
+            p_all = run_script(repo, "doctor.py", "--all-checks", "--json")
+            d_all = parse_json_output(p_all)
+            self.assertIn("checks", d_all["data"])
+            checks = d_all["data"]["checks"]
+            ok_items = [c for c in checks if c["level"] == "OK"]
+            self.assertGreater(len(ok_items), 0)
+            self.assertEqual(len(ok_items), d_all["data"]["summary"]["ok"])
+            self.assertEqual(sum(1 for c in checks if c["level"] == "WARN"), d_all["data"]["summary"]["warn"])
+            self.assertEqual(sum(1 for c in checks if c["level"] == "ERROR"), d_all["data"]["summary"]["error"])
+
+            # 5. Only ERROR with empty remediation -> remediations key omitted
+            p_disc = run_script(
+                repo, "create_discussion.py", "--slug", "bad-ts", "--title", "不正日時テスト", "--json"
+            )
+            self.assertEqual(p_disc.returncode, 0, p_disc.stdout + p_disc.stderr)
+            self.assertEqual(run_script(repo, "rebuild_indexes.py").returncode, 0)
+            disc_path = repo / parse_json_output(p_disc)["path"]
+            disc_lines = disc_path.read_text(encoding="utf-8").splitlines()
+            for idx, ln in enumerate(disc_lines):
+                if ln.startswith("created:"):
+                    disc_lines[idx] = "created: bad"
+                    break
+            disc_path.write_text("\n".join(disc_lines) + "\n", encoding="utf-8", newline="\n")
+
+            p_err = run_script(repo, "doctor.py", "--json")
+            self.assertEqual(p_err.returncode, 1)
+            d_err = parse_json_output(p_err)
+            self.assertNotIn("checks", d_err["data"])
+            self.assertEqual(d_err["status"], "error")
+            self.assertEqual(len(d_err["errors"]), 1, d_err["errors"])
+            self.assertTrue(
+                d_err["errors"][0].startswith("[記録・frontmatter・状態・相互参照] "),
+                d_err["errors"],
+            )
+            self.assertEqual(d_err["data"]["summary"]["error"], 1)
+            self.assertEqual(d_err["data"]["summary"]["warn"], len(d_err["warnings"]))
+            if shutil.which("uv") is not None:
+                self.assertEqual(d_err["warnings"], [])
+                self.assertNotIn("remediations", d_err["data"])
+
+    def test_sync_agents_slim_json_schema(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = setup_installed_repo(Path(td) / "syncslim", integration_branch="main")
+
+            # Introduce both deletion (disable aico-archive in manifest) and addition (custom skill)
+            m_path = repo / "management" / "aico-manifest.json"
+            m = json.loads(m_path.read_text(encoding="utf-8"))
+            m["optional_skills"]["aico-archive"] = False
+            m_path.write_text(json.dumps(m, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+            custom_skill = repo / ".agents" / "skills" / "my-custom" / "SKILL.md"
+            custom_skill.parent.mkdir(parents=True)
+            custom_skill.write_text(
+                "---\nname: my-custom\ndescription: Custom skill\n---\n\n# my-custom\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+
+            # --check with drift -> drift_count present, drifts absent, errors populated
+            p_chk1 = run_script(repo, "sync_agents.py", "--check", "--json")
+            self.assertEqual(p_chk1.returncode, 1)
+            d_chk1 = parse_json_output(p_chk1)
+            self.assertEqual(d_chk1["status"], "error")
+            self.assertNotIn("drifts", d_chk1["data"])
+            self.assertEqual(d_chk1["data"]["only"], "all")
+            self.assertTrue(d_chk1["data"]["check"])
+            self.assertGreater(d_chk1["data"]["drift_count"], 0)
+            self.assertEqual(d_chk1["data"]["drift_count"], len(d_chk1["errors"]))
+
+            # --dry-run -> changed_count / deleted_count present, changed / deleted absent, no disk mutation
+            p_dry = run_script(repo, "sync_agents.py", "--dry-run", "--json")
+            self.assertEqual(p_dry.returncode, 0, p_dry.stdout + p_dry.stderr)
+            d_dry = parse_json_output(p_dry)
+            self.assertNotIn("changed", d_dry["data"])
+            self.assertNotIn("deleted", d_dry["data"])
+            self.assertTrue(d_dry["data"]["dry_run"])
+            self.assertEqual(d_dry["data"]["only"], "all")
+            self.assertGreater(d_dry["data"]["changed_count"], 0)
+            self.assertGreater(d_dry["data"]["deleted_count"], 0)
+            self.assertEqual(
+                d_dry["data"]["changed_count"] + d_dry["data"]["deleted_count"],
+                len(d_dry["changed_files"]),
+            )
+            self.assertFalse((repo / ".claude" / "skills" / "my-custom" / "SKILL.md").exists())
+            self.assertTrue((repo / ".agents" / "skills" / "aico-archive" / "SKILL.md").is_file())
+
+            # Normal run -> changed_count / deleted_count present, changed / deleted absent
+            p_sync = run_script(repo, "sync_agents.py", "--json")
+            self.assertEqual(p_sync.returncode, 0, p_sync.stdout + p_sync.stderr)
+            d_sync = parse_json_output(p_sync)
+            self.assertNotIn("changed", d_sync["data"])
+            self.assertNotIn("deleted", d_sync["data"])
+            self.assertFalse(d_sync["data"]["dry_run"])
+            self.assertEqual(d_sync["data"]["only"], "all")
+            self.assertGreater(d_sync["data"]["changed_count"], 0)
+            self.assertGreater(d_sync["data"]["deleted_count"], 0)
+            self.assertEqual(
+                d_sync["data"]["changed_count"] + d_sync["data"]["deleted_count"],
+                len(d_sync["changed_files"]),
+            )
+
+            # --check after sync -> drift_count == 0, drifts absent
+            p_chk0 = run_script(repo, "sync_agents.py", "--check", "--json")
+            self.assertEqual(p_chk0.returncode, 0, p_chk0.stdout + p_chk0.stderr)
+            d_chk0 = parse_json_output(p_chk0)
+            self.assertEqual(d_chk0["status"], "ok")
+            self.assertEqual(d_chk0["errors"], [])
+            self.assertNotIn("drifts", d_chk0["data"])
+            self.assertEqual(d_chk0["data"], {"only": "all", "check": True, "drift_count": 0})
+
+    def test_update_changed_files_slim_json_schema(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = setup_installed_repo(Path(td) / "cfslim", integration_branch="main", commit=False)
+            src_dir = repo / "src"
+            src_dir.mkdir()
+            rename_body = "".join(f"def line_{i}():\n    return {i}\n" for i in range(1, 16))
+            (src_dir / "to_rename.py").write_text(rename_body, encoding="utf-8", newline="\n")
+            (src_dir / "to_modify.py").write_text("VALUE = 1\n", encoding="utf-8", newline="\n")
+            (src_dir / "to_delete.py").write_text("OLD = True\n", encoding="utf-8", newline="\n")
+            git(repo, "add", ".")
+            git(repo, "commit", "-m", "chore: install and seed src")
+
+            p_t = run_script(repo, "create_ticket.py", "--slug", "cf-slim", "--title", "変更一覧テスト", "--json")
+            self.assertEqual(p_t.returncode, 0, p_t.stdout + p_t.stderr)
+            t_data = parse_json_output(p_t)
+            git(repo, "checkout", "-b", t_data["data"]["branch"])
+
+            # 1. Zero changes: default omits entries; --dry-run and --verbose include entries: []
+            p_zero = run_script(repo, "update_changed_files.py", "--json")
+            self.assertEqual(p_zero.returncode, 0, p_zero.stdout + p_zero.stderr)
+            d_zero = parse_json_output(p_zero)
+            self.assertNotIn("entries", d_zero["data"])
+            self.assertEqual(d_zero["data"]["count"], 0)
+            self.assertEqual(d_zero["data"]["counts"], {"A": 0, "M": 0, "D": 0, "R": 0})
+            self.assertFalse(d_zero["data"]["dry_run"])
+
+            for extra_flag in ("--dry-run", "--verbose"):
+                p_zv = run_script(repo, "update_changed_files.py", extra_flag, "--json")
+                self.assertEqual(p_zv.returncode, 0, p_zv.stdout + p_zv.stderr)
+                d_zv = parse_json_output(p_zv)
+                self.assertEqual(d_zv["data"]["entries"], [])
+                self.assertEqual(d_zv["data"]["count"], 0)
+                self.assertEqual(d_zv["data"]["counts"], {"A": 0, "M": 0, "D": 0, "R": 0})
+
+            # 2. Mixed A / M / D / R
+            git(repo, "mv", "src/to_rename.py", "src/renamed.py")
+            (src_dir / "to_modify.py").write_text("VALUE = 2\n", encoding="utf-8", newline="\n")
+            git(repo, "rm", "src/to_delete.py")
+            (src_dir / "added.py").write_text("NEW = 1\n", encoding="utf-8", newline="\n")
+            git(repo, "add", "src/added.py", "src/to_modify.py")
+            git(repo, "commit", "-m", "feat: add modify delete rename")
+
+            p_mix = run_script(repo, "update_changed_files.py", "--json")
+            self.assertEqual(p_mix.returncode, 0, p_mix.stdout + p_mix.stderr)
+            d_mix = parse_json_output(p_mix)
+            self.assertNotIn("entries", d_mix["data"])
+            self.assertEqual(d_mix["data"]["counts"], {"A": 1, "M": 1, "D": 1, "R": 1})
+            self.assertEqual(d_mix["data"]["count"], sum(d_mix["data"]["counts"].values()))
+            self.assertEqual(d_mix["data"]["count"], 4)
+
+            expected_entries = [
+                {"status": "A", "path": "src/added.py"},
+                {"status": "D", "path": "src/to_delete.py"},
+                {"status": "M", "path": "src/to_modify.py"},
+                {"status": "R", "path": "src/to_rename.py -> src/renamed.py"},
+            ]
+            for extra_flag in ("--dry-run", "--verbose"):
+                p_mv = run_script(repo, "update_changed_files.py", extra_flag, "--json")
+                self.assertEqual(p_mv.returncode, 0, p_mv.stdout + p_mv.stderr)
+                d_mv = parse_json_output(p_mv)
+                self.assertEqual(d_mv["data"]["counts"], {"A": 1, "M": 1, "D": 1, "R": 1})
+                self.assertEqual(d_mv["data"]["count"], 4)
+                self.assertEqual(len(d_mv["data"]["entries"]), 4, d_mv["data"]["entries"])
+                for entry in expected_entries:
+                    self.assertIn(entry, d_mv["data"]["entries"])
+
+    def test_update_frontmatter_slim_json_schema(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = setup_installed_repo(Path(td) / "fmslim", integration_branch="main")
+
+            p_disc = run_script(repo, "create_discussion.py", "--slug", "d1", "--title", "議論1", "--json")
+            self.assertEqual(p_disc.returncode, 0, p_disc.stdout + p_disc.stderr)
+            disc = parse_json_output(p_disc)
+
+            p_t = run_script(repo, "create_ticket.py", "--slug", "t1", "--title", "チケット1", "--json")
+            self.assertEqual(p_t.returncode, 0, p_t.stdout + p_t.stderr)
+            t = parse_json_output(p_t)
+
+            p_a1 = run_script(
+                repo, "create_adr.py", "--slug", "a1", "--title", "ADR1", "--status", "accepted", "--json"
+            )
+            self.assertEqual(p_a1.returncode, 0, p_a1.stdout + p_a1.stderr)
+            a1 = parse_json_output(p_a1)
+
+            p_a2 = run_script(repo, "create_adr.py", "--slug", "a2", "--title", "ADR2", "--status", "open", "--json")
+            self.assertEqual(p_a2.returncode, 0, p_a2.stdout + p_a2.stderr)
+            a2 = parse_json_output(p_a2)
+
+            def _backdate_updated(rel_path: str) -> None:
+                full = repo / rel_path
+                lines = full.read_text(encoding="utf-8").splitlines()
+                for idx, ln in enumerate(lines):
+                    if ln.startswith("updated:"):
+                        lines[idx] = "updated: 2026-01-01 00:00:00"
+                        break
+                full.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+
+            # 1. Normal update: no frontmatter key, updated_fields in schema order with changed keys + updated
+            _backdate_updated(t["path"])
+            p_upd = run_script(
+                repo,
+                "update_frontmatter.py",
+                "--file",
+                t["path"],
+                "--set",
+                "status=in-progress",
+                "--set",
+                "phase=planning",
+                "--set",
+                "phase_status=working",
+                "--json",
+            )
+            self.assertEqual(p_upd.returncode, 0, p_upd.stdout + p_upd.stderr)
+            d_upd = parse_json_output(p_upd)
+            self.assertNotIn("frontmatter", d_upd["data"])
+            self.assertEqual(d_upd["data"]["kind"], "ticket")
+            self.assertFalse(d_upd["data"]["dry_run"])
+            self.assertEqual(
+                list(d_upd["data"]["updated_fields"].keys()),
+                ["status", "updated", "phase"],
+            )
+            self.assertEqual(d_upd["data"]["updated_fields"]["status"], "in-progress")
+            self.assertEqual(d_upd["data"]["updated_fields"]["phase"], "planning")
+            self.assertNotEqual(d_upd["data"]["updated_fields"]["updated"], "2026-01-01 00:00:00")
+
+            # 2. No-op update: updated_fields == {}, changed_files == []
+            p_noop = run_script(
+                repo, "update_frontmatter.py", "--file", t["path"], "--set", "status=in-progress", "--json"
+            )
+            self.assertEqual(p_noop.returncode, 0, p_noop.stdout + p_noop.stderr)
+            d_noop = parse_json_output(p_noop)
+            self.assertNotIn("frontmatter", d_noop["data"])
+            self.assertEqual(d_noop["data"]["updated_fields"], {})
+            self.assertEqual(d_noop["changed_files"], [])
+
+            # 3. --set-null on missing key (superseded_by removed from ADR2 frontmatter)
+            _backdate_updated(a2["path"])
+            a2_full = repo / a2["path"]
+            a2_text = a2_full.read_text(encoding="utf-8")
+            self.assertIn("superseded_by: null\n", a2_text)
+            a2_full.write_text(a2_text.replace("superseded_by: null\n", "", 1), encoding="utf-8", newline="\n")
+
+            p_null = run_script(
+                repo, "update_frontmatter.py", "--file", a2["path"], "--set-null", "superseded_by", "--json"
+            )
+            self.assertEqual(p_null.returncode, 0, p_null.stdout + p_null.stderr)
+            d_null = parse_json_output(p_null)
+            self.assertNotIn("frontmatter", d_null["data"])
+            self.assertIn("superseded_by", d_null["data"]["updated_fields"])
+            self.assertIsNone(d_null["data"]["updated_fields"]["superseded_by"])
+            self.assertIn("updated", d_null["data"]["updated_fields"])
+
+            # 4. Bidirectional sync (--add discussions=...) -> updated_fields only for --file target; counterpart in changed_files
+            _backdate_updated(t["path"])
+            p_bidir = run_script(
+                repo,
+                "update_frontmatter.py",
+                "--file",
+                t["path"],
+                "--add",
+                f"discussions={disc['id']}",
+                "--json",
+            )
+            self.assertEqual(p_bidir.returncode, 0, p_bidir.stdout + p_bidir.stderr)
+            d_bidir = parse_json_output(p_bidir)
+            self.assertNotIn("frontmatter", d_bidir["data"])
+            self.assertEqual(set(d_bidir["data"]["updated_fields"].keys()), {"discussions", "updated"})
+            self.assertEqual(d_bidir["data"]["updated_fields"]["discussions"], [disc["id"]])
+            self.assertIn(t["path"], d_bidir["changed_files"])
+            self.assertIn(disc["path"], d_bidir["changed_files"])
+
+            # 5. --supersedes -> updated_fields only for --file target; superseded ADR in changed_files
+            _backdate_updated(a2["path"])
+            p_sup = run_script(
+                repo,
+                "update_frontmatter.py",
+                "--file",
+                a2["path"],
+                "--set",
+                "status=accepted",
+                "--supersedes",
+                a1["id"],
+                "--json",
+            )
+            self.assertEqual(p_sup.returncode, 0, p_sup.stdout + p_sup.stderr)
+            d_sup = parse_json_output(p_sup)
+            self.assertNotIn("frontmatter", d_sup["data"])
+            self.assertEqual(set(d_sup["data"]["updated_fields"].keys()), {"status", "updated"})
+            self.assertEqual(d_sup["data"]["updated_fields"]["status"], "accepted")
+            self.assertIn(a2["path"], d_sup["changed_files"])
+            self.assertIn(a1["path"], d_sup["changed_files"])
 
 
 if __name__ == "__main__":

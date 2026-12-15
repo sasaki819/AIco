@@ -45,19 +45,21 @@ def main() -> int:
             text = f"同期ドリフトを {len(drifts)} 件検出しました:\n- " + "\n- ".join(drifts)
             return emit_result(
                 as_json=args.as_json,
+                pretty=args.pretty,
                 status="error",
                 text=text,
                 warnings=warnings,
                 errors=drifts,
-                data={"only": args.only, "check": True, "drifts": drifts},
+                data={"only": args.only, "check": True, "drift_count": len(drifts)},
                 exit_code=EXIT_ERROR,
             )
         return emit_result(
             as_json=args.as_json,
+            pretty=args.pretty,
             status="warn" if warnings else "ok",
             text="同期状態は最新です（ドリフトなし）",
             warnings=warnings,
-            data={"only": args.only, "check": True, "drifts": []},
+            data={"only": args.only, "check": True, "drift_count": 0},
             exit_code=EXIT_OK,
         )
 
@@ -72,6 +74,7 @@ def main() -> int:
 
     return emit_result(
         as_json=args.as_json,
+        pretty=args.pretty,
         status="warn" if warnings else "ok",
         text=msg,
         changed_files=all_changed,
@@ -79,8 +82,8 @@ def main() -> int:
         data={
             "only": args.only,
             "dry_run": args.dry_run,
-            "changed": changed,
-            "deleted": deleted,
+            "changed_count": len(changed),
+            "deleted_count": len(deleted),
         },
         exit_code=EXIT_OK,
     )

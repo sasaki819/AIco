@@ -131,6 +131,7 @@ def main() -> int:
             lines.append("進行中（active）チケット候補: なし")
         return emit_result(
             as_json=args.as_json,
+            pretty=args.pretty,
             status="warn" if warnings else "ok",
             text="\n".join(lines),
             warnings=warnings,
@@ -208,6 +209,7 @@ def main() -> int:
 
     return emit_result(
         as_json=args.as_json,
+        pretty=args.pretty,
         status="warn" if warnings else "ok",
         text="\n".join(lines),
         record_id=ticket.record_id,
