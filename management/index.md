@@ -10,7 +10,7 @@
 | :--- | :--- | :--- |
 | 議事録 | active: 1 / closed: 7 | [02.discussions/index.md](02.discussions/index.md) |
 | ADR | accepted: 3 / open: 0 / その他: 0 | [03.adr/index.md](03.adr/index.md) |
-| チケット | active: 1 / closed: 11 | [04.tickets/index.md](04.tickets/index.md) |
+| チケット | active: 0 / closed: 12 | [04.tickets/index.md](04.tickets/index.md) |
 | Runbook | 2件 | [05.runbooks/index.md](05.runbooks/index.md) |
 
 <!-- AICO:AUTO:END:summary -->
@@ -19,8 +19,6 @@
 
 <!-- AICO:AUTO:BEGIN:active-tickets -->
 
-| ID | タイトル | 状態 | フェーズ | 作業ブランチ | 更新日時 |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| [20261211-080653-ticket-compact-script-json-and-dedup-output](04.tickets/20261211-080653-ticket-compact-script-json-and-dedup-output/index.md) | スクリプト --json 出力のコンパクト化と二重・全件出力のスリム化 | open | drafting / working | feature/20261211-080653-ticket-compact-script-json-and-dedup-output | 2026-12-11 08:06:53 |
+該当する記録はない。
 
 <!-- AICO:AUTO:END:active-tickets -->
