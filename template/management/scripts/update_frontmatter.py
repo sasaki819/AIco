@@ -277,14 +277,22 @@ def main() -> int:
     else:
         msg = f"変更なし: {rel_file}"
 
+    ordered_keys = list(schema["order"]) + [k for k in new_data if k not in schema["order"]]
+    updated_fields: dict[str, Any] = {
+        k: new_data[k]
+        for k in ordered_keys
+        if k in new_data and (k not in old_data or old_data[k] != new_data[k])
+    }
+
     return emit_result(
         as_json=args.as_json,
+        pretty=args.pretty,
         status="ok",
         text=msg,
         record_id=rec_id,
         path=rel_file,
         changed_files=changed,
-        data={"kind": kind, "dry_run": args.dry_run, "frontmatter": new_data},
+        data={"kind": kind, "dry_run": args.dry_run, "updated_fields": updated_fields},
     )
 
 

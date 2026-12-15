@@ -337,6 +337,7 @@ def _resolve_optional_skill_sources(
 def _emit(
     *,
     as_json: bool,
+    pretty: bool = False,
     status: str,
     text: str,
     changed_files: list[str] | None = None,
@@ -345,7 +346,7 @@ def _emit(
     data: dict[str, Any] | None = None,
     exit_code: int = EXIT_OK,
 ) -> int:
-    if as_json:
+    if as_json or pretty:
         payload = {
             "status": status,
             "id": None,
@@ -355,7 +356,10 @@ def _emit(
             "errors": errors or [],
             "data": data or {},
         }
-        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        if pretty:
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+        else:
+            print(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
     else:
         if text:
             stream = sys.stderr if status == "error" else sys.stdout
@@ -691,6 +695,11 @@ def main() -> int:
         help="配置完了後に続けて初期設定（init.py）を起動する（慣れた利用者向けの任意ショートカット）",
     )
     parser.add_argument("--json", dest="as_json", action="store_true", help="JSON 形式で出力")
+    parser.add_argument(
+        "--pretty",
+        action="store_true",
+        help="人間向けに整形した JSON（indent=2）形式で出力（単独指定でも JSON 有効化）",
+    )
     args = parser.parse_args()
 
     try:
@@ -775,6 +784,7 @@ def main() -> int:
             )
             return _emit(
                 as_json=args.as_json,
+                pretty=args.pretty,
                 status="ok",
                 text=msg,
                 changed_files=changed,
@@ -786,7 +796,7 @@ def main() -> int:
             init_script = cwd / mgmt_root / "scripts" / "init.py"
             if not init_script.is_file():
                 raise InstallError(f"初期設定スクリプトが見つかりません: {init_script}")
-            if args.as_json:
+            if args.as_json or args.pretty:
                 init_proc = subprocess.run(
                     [sys.executable, str(init_script), "--root", mgmt_root, "--json"],
                     cwd=str(cwd),
@@ -817,6 +827,7 @@ def main() -> int:
                 )
                 return _emit(
                     as_json=True,
+                    pretty=args.pretty,
                     status=status_out,
                     text="",
                     changed_files=changed,
@@ -847,6 +858,7 @@ def main() -> int:
         )
         return _emit(
             as_json=args.as_json,
+            pretty=args.pretty,
             status="ok",
             text=msg,
             changed_files=changed,
@@ -857,6 +869,7 @@ def main() -> int:
     except InstallError as exc:
         return _emit(
             as_json=args.as_json,
+            pretty=args.pretty,
             status="error",
             text=f"ERROR: {exc}",
             errors=[str(exc)],
@@ -865,6 +878,7 @@ def main() -> int:
     except Exception as exc:
         return _emit(
             as_json=args.as_json,
+            pretty=args.pretty,
             status="error",
             text=f"ERROR: 想定外のエラーが発生しました: {exc}",
             errors=[str(exc)],

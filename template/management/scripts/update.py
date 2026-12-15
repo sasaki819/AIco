@@ -175,6 +175,7 @@ def main() -> int:
             msg = f"現在版 (v{current_ver}) が目標版 (v{target_ver}) より新しいためダウングレードはできません"
         return emit_result(
             as_json=args.as_json,
+            pretty=args.pretty,
             status="ok",
             text=msg,
             data={
@@ -219,8 +220,10 @@ def main() -> int:
         ]
         if args.dry_run:
             cmd.append("--dry-run")
-        if args.as_json:
+        if args.as_json or args.pretty:
             cmd.append("--json")
+        if args.pretty:
+            cmd.append("--pretty")
         proc = subprocess.run(cmd, cwd=str(ctx.repo_root), check=False)
         return proc.returncode
 

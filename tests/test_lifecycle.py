@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -26,6 +27,35 @@ from tests.helpers import (
     setup_installed_repo,
     snapshot_tree,
 )
+
+
+def _assert_compact_json_output(
+    test_case: unittest.TestCase,
+    proc: subprocess.CompletedProcess[str],
+) -> dict[str, Any]:
+    """Verify 1-line compact JSON output (separators=(',', ':')) and empty stderr."""
+    payload = parse_json_output(proc)
+    lines = proc.stdout.splitlines()
+    test_case.assertEqual(len(lines), 1, proc.stdout)
+    test_case.assertTrue(proc.stdout.endswith("\n"), proc.stdout)
+    expected = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    test_case.assertEqual(lines[0], expected)
+    test_case.assertEqual(proc.stderr, "")
+    return payload
+
+
+def _assert_pretty_json_output(
+    test_case: unittest.TestCase,
+    proc: subprocess.CompletedProcess[str],
+) -> dict[str, Any]:
+    """Verify multi-line indent=2 pretty JSON output and empty stderr."""
+    payload = parse_json_output(proc)
+    lines = proc.stdout.splitlines()
+    test_case.assertGreater(len(lines), 1, proc.stdout)
+    expected = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    test_case.assertEqual(proc.stdout, expected)
+    test_case.assertEqual(proc.stderr, "")
+    return payload
 
 
 def _create_mock_remote_bare_repo(base_dir: Path, versions: list[tuple[str, int, dict[str, str]]]) -> Path:
@@ -479,6 +509,69 @@ class TestInstallAndInit(unittest.TestCase):
             self.assertEqual(p_init.returncode, 0, p_init.stdout + p_init.stderr)
             p_doc = run_script(repo, "doctor.py", "--json")
             self.assertEqual(p_doc.returncode, 0, p_doc.stdout + p_doc.stderr)
+
+    def test_install_json_compact_and_pretty_outputs_including_init_and_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            src = make_source_copy(base / "src_json", version="0.3.0", strip_git=True)
+
+            # 1. --json outputs single-line compact JSON
+            repo_compact = init_git_repo(base / "proj_compact", default_branch="main")
+            p_compact = run_cmd(
+                [sys.executable, str(INSTALLER_DIR / "install.py"), "--source", str(src), "--json"],
+                repo_compact,
+            )
+            self.assertEqual(p_compact.returncode, 0, p_compact.stdout + p_compact.stderr)
+            d_compact = _assert_compact_json_output(self, p_compact)
+            self.assertEqual(d_compact["status"], "ok")
+            self.assertEqual(d_compact["data"]["aico_version"], "0.3.0")
+
+            # 2. --pretty alone (without --json) outputs multi-line indent=2 JSON
+            repo_pretty = init_git_repo(base / "proj_pretty", default_branch="main")
+            p_pretty = run_cmd(
+                [sys.executable, str(INSTALLER_DIR / "install.py"), "--source", str(src), "--pretty"],
+                repo_pretty,
+            )
+            self.assertEqual(p_pretty.returncode, 0, p_pretty.stdout + p_pretty.stderr)
+            d_pretty = _assert_pretty_json_output(self, p_pretty)
+            self.assertEqual(d_pretty["status"], "ok")
+            self.assertEqual(d_pretty["data"]["aico_version"], "0.3.0")
+
+            # 3. --init --pretty alone runs init.py --json non-interactively and merges data["init"]
+            repo_init = init_git_repo(base / "proj_init_pretty", default_branch="main")
+            p_init_pretty = run_cmd(
+                [sys.executable, str(INSTALLER_DIR / "install.py"), "--source", str(src), "--init", "--pretty"],
+                repo_init,
+                stdin_text="",
+            )
+            self.assertEqual(p_init_pretty.returncode, 0, p_init_pretty.stdout + p_init_pretty.stderr)
+            d_init = _assert_pretty_json_output(self, p_init_pretty)
+            self.assertIn("init", d_init["data"])
+            self.assertIn(d_init["data"]["init"]["status"], ("ok", "warn"))
+            self.assertTrue((repo_init / "management" / "index.md").is_file())
+            self.assertTrue((repo_init / "management" / "aico-manifest.json").is_file())
+            self.assertTrue((repo_init / ".agents" / "skills" / "aico-discuss" / "SKILL.md").is_file())
+            self.assertTrue((repo_init / "CLAUDE.md").is_file())
+
+            # 4. Error outputs under --json (1-line compact) and --pretty alone (multi-line indent=2)
+            non_git_dir = base / "not_a_git_repo"
+            non_git_dir.mkdir()
+            git_repo_err = init_git_repo(base / "proj_err", default_branch="main")
+            error_cases: list[tuple[str, Path, list[str]]] = [
+                ("non_git_dir", non_git_dir, []),
+                ("escape_management_root", git_repo_err, ["--management-root", "../escape"]),
+            ]
+            for case_name, cwd, extra_args in error_cases:
+                for flag, asserter in (("--json", _assert_compact_json_output), ("--pretty", _assert_pretty_json_output)):
+                    with self.subTest(case=case_name, flag=flag):
+                        proc_err = run_cmd(
+                            [sys.executable, str(INSTALLER_DIR / "install.py"), "--source", str(src), *extra_args, flag],
+                            cwd,
+                        )
+                        self.assertEqual(proc_err.returncode, 1, proc_err.stdout + proc_err.stderr)
+                        err_payload = asserter(self, proc_err)
+                        self.assertEqual(err_payload["status"], "error", err_payload)
+                        self.assertTrue(err_payload["errors"], err_payload)
 
 
 class TestUpdateUpgradeAndMigrations(unittest.TestCase):
@@ -1069,15 +1162,16 @@ def verify(ctx):
             self.assertFalse((repo_upg / ".gitignore").exists())
 
             p_doc = run_script(repo_upg, "doctor.py", "--json", env=allow_bc_env)
+            self.assertEqual(p_doc.returncode, 0, p_doc.stdout + p_doc.stderr)
             doc_d = parse_json_output(p_doc)
-            self.assertTrue(
-                any(
-                    c["level"] == "WARN"
-                    and "バイトコードキャッシュ" in c["message"]
-                    and "git rm -r --cached management/scripts/_lib/__pycache__" in c["remediation"]
-                    for c in doc_d["data"]["checks"]
-                ),
-                doc_d["data"]["checks"],
+            self.assertNotIn("checks", doc_d["data"])
+            bc_warnings = [w for w in doc_d["warnings"] if "バイトコードキャッシュ" in w]
+            self.assertEqual(len(bc_warnings), 1, doc_d["warnings"])
+            self.assertIn("remediations", doc_d["data"])
+            self.assertIn(bc_warnings[0], doc_d["data"]["remediations"])
+            self.assertIn(
+                "git rm -r --cached management/scripts/_lib/__pycache__",
+                doc_d["data"]["remediations"][bc_warnings[0]],
             )
 
             # Text mode update surfaces doctor summary, warnings, and remediation command
@@ -1849,6 +1943,130 @@ def verify(ctx):
                 dep_guide = repo_ok / base_dir / "skills" / "aico-write-markdown" / "references" / "writing-guide.md"
                 self.assertIn("<!-- symlink-v0.2.0 -->", dep_guide.read_text(encoding="utf-8"))
             self.assertEqual(run_script(repo_ok, "doctor.py", "--json").returncode, 0)
+
+    def test_update_and_upgrade_json_compact_pretty_forwarding_and_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            src_v1 = make_source_copy(base / "src_v1", version="0.1.0", strip_git=True)
+            src_v2 = make_source_copy(base / "src_v2", version="0.2.0", strip_git=True)
+            repo = setup_installed_repo(base / "proj_json", integration_branch="main", tools="claude", source_dir=src_v1)
+
+            # 1. update.py --check --json (compact) and --check --pretty alone (indent=2)
+            p_chk_json = run_script(repo, "update.py", "--check", "--source", str(src_v2), "--json")
+            self.assertEqual(p_chk_json.returncode, 0, p_chk_json.stdout + p_chk_json.stderr)
+            d_chk_json = _assert_compact_json_output(self, p_chk_json)
+            self.assertTrue(d_chk_json["data"]["check"])
+            self.assertTrue(d_chk_json["data"]["update_available"])
+
+            p_chk_pretty = run_script(repo, "update.py", "--check", "--source", str(src_v2), "--pretty")
+            self.assertEqual(p_chk_pretty.returncode, 0, p_chk_pretty.stdout + p_chk_pretty.stderr)
+            d_chk_pretty = _assert_pretty_json_output(self, p_chk_pretty)
+            self.assertTrue(d_chk_pretty["data"]["check"])
+            self.assertTrue(d_chk_pretty["data"]["update_available"])
+
+            # 2. update.py --dry-run --json (compact) and --dry-run --pretty (forwarded to upgrade.py)
+            snap_before = snapshot_tree(repo)
+            p_upd_dry_json = run_script(repo, "update.py", "--source", str(src_v2), "--dry-run", "--json")
+            self.assertEqual(p_upd_dry_json.returncode, 0, p_upd_dry_json.stdout + p_upd_dry_json.stderr)
+            d_upd_dry_json = _assert_compact_json_output(self, p_upd_dry_json)
+            self.assertTrue(d_upd_dry_json["data"]["dry_run"])
+            self.assertEqual(d_upd_dry_json["data"]["from_version"], "0.1.0")
+            self.assertEqual(d_upd_dry_json["data"]["to_version"], "0.2.0")
+            self.assertEqual(snapshot_tree(repo), snap_before)
+
+            p_upd_dry_pretty = run_script(repo, "update.py", "--source", str(src_v2), "--dry-run", "--pretty")
+            self.assertEqual(p_upd_dry_pretty.returncode, 0, p_upd_dry_pretty.stdout + p_upd_dry_pretty.stderr)
+            d_upd_dry_pretty = _assert_pretty_json_output(self, p_upd_dry_pretty)
+            self.assertTrue(d_upd_dry_pretty["data"]["dry_run"])
+            self.assertEqual(d_upd_dry_pretty["data"]["from_version"], "0.1.0")
+            self.assertEqual(d_upd_dry_pretty["data"]["to_version"], "0.2.0")
+            self.assertEqual(snapshot_tree(repo), snap_before)
+
+            # 3. Direct upgrade.py --dry-run (--json / --pretty) and dirty-tree errors (--json / --pretty)
+            upgrade_py = src_v2 / "installer" / "upgrade.py"
+            for flag, asserter in (("--json", _assert_compact_json_output), ("--pretty", _assert_pretty_json_output)):
+                with self.subTest(direct="dry_run", flag=flag):
+                    p_dir_dry = run_cmd([sys.executable, str(upgrade_py), "--source", str(src_v2), "--dry-run", flag], repo)
+                    self.assertEqual(p_dir_dry.returncode, 0, p_dir_dry.stdout + p_dir_dry.stderr)
+                    d_dir_dry = asserter(self, p_dir_dry)
+                    self.assertTrue(d_dir_dry["data"]["dry_run"])
+                    self.assertEqual(snapshot_tree(repo), snap_before)
+
+            dirty_file = repo / "dirty.txt"
+            dirty_file.write_text("uncommitted\n", encoding="utf-8", newline="\n")
+            try:
+                for flag, asserter in (("--json", _assert_compact_json_output), ("--pretty", _assert_pretty_json_output)):
+                    with self.subTest(direct="dirty_error", flag=flag):
+                        p_dir_err = run_cmd([sys.executable, str(upgrade_py), "--source", str(src_v2), flag], repo)
+                        self.assertEqual(p_dir_err.returncode, 1, p_dir_err.stdout + p_dir_err.stderr)
+                        d_dir_err = asserter(self, p_dir_err)
+                        self.assertEqual(d_dir_err["status"], "error", d_dir_err)
+                        self.assertTrue(d_dir_err["errors"], d_dir_err)
+            finally:
+                dirty_file.unlink()
+
+            # 4. Real execution of update.py --source <src> --pretty alone
+            p_upd_pretty = run_script(repo, "update.py", "--source", str(src_v2), "--pretty")
+            self.assertEqual(p_upd_pretty.returncode, 0, p_upd_pretty.stdout + p_upd_pretty.stderr)
+            d_upd_pretty = _assert_pretty_json_output(self, p_upd_pretty)
+            self.assertFalse(d_upd_pretty["data"]["dry_run"])
+            self.assertEqual(d_upd_pretty["data"]["from_version"], "0.1.0")
+            self.assertEqual(d_upd_pretty["data"]["to_version"], "0.2.0")
+            manifest_after = json.loads((repo / "management" / "aico-manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest_after["aico_version"], "0.2.0")
+
+    def test_upgrade_step5_doctor_checks_fallback_remediation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            src_v1 = make_source_copy(base / "src_v1", version="0.1.0", strip_git=True)
+            src_v2 = make_source_copy(base / "src_v2_legacy_doc", version="0.2.0", strip_git=True)
+            repo = setup_installed_repo(base / "proj_checks_fb", integration_branch="main", tools="claude", source_dir=src_v1)
+
+            # Replace doctor.py in the upgrade source so Step 5 executes a legacy-format doctor stub
+            # (only data.checks contains WARN + remediation, without data.remediations)
+            stub_doctor = (
+                "#!/usr/bin/env python3\n"
+                "import json\n"
+                "payload = {\n"
+                "    'status': 'warn',\n"
+                "    'id': None,\n"
+                "    'path': None,\n"
+                "    'changed_files': [],\n"
+                "    'warnings': ['[テスト] 旧形式警告メッセージ'],\n"
+                "    'errors': [],\n"
+                "    'data': {\n"
+                "        'strict': False,\n"
+                "        'summary': {'ok': 5, 'warn': 1, 'error': 0},\n"
+                "        'checks': [\n"
+                "            {\n"
+                "                'category': 'テスト',\n"
+                "                'level': 'OK',\n"
+                "                'message': '正常項目',\n"
+                "                'remediation': '',\n"
+                "            },\n"
+                "            {\n"
+                "                'category': 'テスト',\n"
+                "                'level': 'WARN',\n"
+                "                'message': '旧形式警告メッセージ',\n"
+                "                'remediation': 'legacy-remediation-command --fix',\n"
+                "            },\n"
+                "        ],\n"
+                "    },\n"
+                "}\n"
+                "print(json.dumps(payload, ensure_ascii=False))\n"
+            )
+            (src_v2 / "template" / "management" / "scripts" / "doctor.py").write_text(
+                stub_doctor, encoding="utf-8", newline="\n"
+            )
+
+            p_upg = run_cmd(
+                [sys.executable, str(src_v2 / "installer" / "upgrade.py"), "--source", str(src_v2)],
+                repo,
+            )
+            self.assertEqual(p_upg.returncode, 0, p_upg.stdout + p_upg.stderr)
+            self.assertIn("doctor 診断結果: OK=5, WARN=1, ERROR=0", p_upg.stdout)
+            self.assertIn("警告（1件）:", p_upg.stdout)
+            self.assertIn("  - [テスト] 旧形式警告メッセージ -> legacy-remediation-command --fix", p_upg.stdout)
 
 
 if __name__ == "__main__":

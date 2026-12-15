@@ -240,6 +240,7 @@ def main() -> int:
         not has_setting_args
         and sys.stdin.isatty()
         and not args.as_json
+        and not args.pretty
         and not args.dry_run
     )
 
@@ -373,6 +374,7 @@ def main() -> int:
         text = "初期設定後の診断でエラーを検出しました:\n- " + "\n- ".join(errors)
         return emit_result(
             as_json=args.as_json,
+            pretty=args.pretty,
             status="error",
             text=text,
             path=to_posix_rel(ctx.manifest_path, ctx.repo_root),
@@ -431,6 +433,7 @@ def main() -> int:
 
     return emit_result(
         as_json=args.as_json,
+        pretty=args.pretty,
         status="warn" if warnings else "ok",
         text="\n".join(lines),
         path=to_posix_rel(ctx.manifest_path, ctx.repo_root),
