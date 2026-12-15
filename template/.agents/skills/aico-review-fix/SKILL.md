@@ -11,12 +11,12 @@ description: 人間が採用した（in-progress）レビュー指摘をすべ�
 
 ## 入力
 
-* 対象チケット ID または Runbook 実施記録 ID（省略可）
+- 対象チケット ID または Runbook 実施記録 ID（省略可）
 
 ## 前提条件
 
-* **チケット対象時**：作業ブランチ上であること、`status: in-progress`・`phase_status: fixing` であること。
-* **Runbook 実施記録対象時**：統合ブランチ上であること、`review/findings/` に `status: in-progress` の指摘が存在すること。
+- **チケット対象時**：作業ブランチ上であること、`status: in-progress`・`phase_status: fixing` であること。
+- **Runbook 実施記録対象時**：統合ブランチ上であること、`review/findings/` に `status: in-progress` の指摘が存在すること。
 
 ## 手順
 
@@ -30,12 +30,12 @@ description: 人間が採用した（in-progress）レビュー指摘をすべ�
 
 ## 完了条件と状態更新
 
-* すべての採用指摘が修正され、`## 修正内容` が記録されていること（各指摘の `status` は `in-progress` 維持）。
-* チケット対象時：`<phase> / re-reviewing` へ更新されていること。
+- すべての採用指摘が修正され、`## 修正内容` が記録されていること（各指摘の `status` は `in-progress` 維持）。
+- チケット対象時：`<phase> / re-reviewing` へ更新されていること。
 
 ## 報告形式
 
-* 修正した指摘 ID 一覧
-* 関連コミットとテスト検証結果（実行環境・未確認事項を含む）
-* 次のアクションを `AGENTS.md` の選択肢提示ルールに沿って案内する（推奨：`aico-review-recheck`）
-* 工程完了時は `AGENTS.md` のセッションリセット案内を適用する
+- 修正した指摘 ID 一覧
+- 関連コミットとテスト検証結果（実行環境・未確認事項を含む）
+- 次のアクションを `AGENTS.md` の選択肢提示ルールに沿って案内する（推奨：`aico-review-recheck`）
+- 工程完了時は `AGENTS.md` のセッションリセット案内を適用する

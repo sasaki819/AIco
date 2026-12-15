@@ -11,11 +11,11 @@ description: 現在の作業ブランチ・チケット記録・差分を実物�
 
 ## 入力
 
-* 対象チケット ID（任意・省略可）
+- 対象チケット ID（任意・省略可）
 
 ## 前提条件
 
-* リポジトリ内に `aico-manifest.json` および `scripts/ticket_status.py` が存在すること。
+- リポジトリ内に `aico-manifest.json` および `scripts/ticket_status.py` が存在すること。
 
 ## 手順
 
@@ -25,28 +25,28 @@ description: 現在の作業ブランチ・チケット記録・差分を実物�
    ```
 2. 作業ブランチ上または対象チケット指定時は、必要に応じて `plan.md` の判断ログや統合ブランチとの `git diff` の詳細を確認する（大規模差分や複数記録の要約が必要な場合は必要時 `worker-low` へ委譲可）。
 3. 以下の対応表（`ticket_status.py` の判定結果と一致）に従い、推奨次スキルを提案する。
-   * `open / drafting / working` → `aico-ticket-start`
-   * `in-progress / planning / working` → `aico-ticket-plan`
-   * `in-progress / design / working` → `aico-ticket-design`
-   * `in-progress / implementation / working` → `aico-ticket-implement`
-   * `in-progress / closing / working` → `aico-ticket-close`
-   * `in-progress / <phase> / reviewing` → `aico-review`
-   * `in-progress / <phase> / triaging` → `aico-review-triage`
-   * `in-progress / <phase> / fixing` → `aico-review-fix`
-   * `in-progress / <phase> / re-reviewing` → `aico-review-recheck`
-   * `done` / `cancelled`（未統合・一覧未反映時）→ 統合ブランチへのマージおよび一覧再生成（`aico-ticket-close` / `aico-ticket-cancel` の統合後手順）
-   * `done` / `cancelled`（統合・一覧反映済み）→ 追加作業不要（必要に応じ `aico-archive` や新規作業起点）
-   * 対象チケットなし → 進行中チケット候補から選択、または新規作業起点（`aico-discuss`・`aico-create-ticket`・`aico-runbook-run` 等）を案内
-   * 不正な組み合わせ・状態不整合 → 自動進行せず異常状態を人間へ警告し、`aico-doctor` または人間承認後の状態補整を案内
+   - `open / drafting / working` → `aico-ticket-start`
+   - `in-progress / planning / working` → `aico-ticket-plan`
+   - `in-progress / design / working` → `aico-ticket-design`
+   - `in-progress / implementation / working` → `aico-ticket-implement`
+   - `in-progress / closing / working` → `aico-ticket-close`
+   - `in-progress / <phase> / reviewing` → `aico-review`
+   - `in-progress / <phase> / triaging` → `aico-review-triage`
+   - `in-progress / <phase> / fixing` → `aico-review-fix`
+   - `in-progress / <phase> / re-reviewing` → `aico-review-recheck`
+   - `done` / `cancelled`（未統合・一覧未反映時）→ 統合ブランチへのマージおよび一覧再生成（`aico-ticket-close` / `aico-ticket-cancel` の統合後手順）
+   - `done` / `cancelled`（統合・一覧反映済み）→ 追加作業不要（必要に応じ `aico-archive` や新規作業起点）
+   - 対象チケットなし → 進行中チケット候補から選択、または新規作業起点（`aico-discuss`・`aico-create-ticket`・`aico-runbook-run` 等）を案内
+   - 不正な組み合わせ・状態不整合 → 自動進行せず異常状態を人間へ警告し、`aico-doctor` または人間承認後の状態補整を案内
 
 ## 完了条件と状態更新
 
-* 実物照合に基づく現在地と推奨次アクションが報告されていること。
-* 状態変更は行わない（読み取り専用）。
+- 実物照合に基づく現在地と推奨次アクションが報告されていること。
+- 状態変更は行わない（読み取り専用）。
 
 ## 報告形式
 
-* 現在の Git ブランチと `git status` 要約
-* 対象チケットの3軸状態（`status` / `phase` / `phase_status`）または進行中チケット候補一覧
-* 完了済み／未完了ステップの要点および未対応指摘件数
-* 次のアクションを `AGENTS.md` の選択肢提示ルールに沿って案内する
+- 現在の Git ブランチと `git status` 要約
+- 対象チケットの3軸状態（`status` / `phase` / `phase_status`）または進行中チケット候補一覧
+- 完了済み／未完了ステップの要点および未対応指摘件数
+- 次のアクションを `AGENTS.md` の選択肢提示ルールに沿って案内する

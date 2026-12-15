@@ -11,12 +11,12 @@ description: plan.md および設計内容に沿って実装・テスト検証�
 
 ## 入力
 
-* 対象チケット ID（省略可）
+- 対象チケット ID（省略可）
 
 ## 前提条件
 
-* 対象チケットの作業ブランチ上であること。
-* 対象チケットの状態が `status: in-progress`・`phase: implementation`・`phase_status: working` であること（異なる場合は現在状態と差分を提示し人間承認を得る）。
+- 対象チケットの作業ブランチ上であること。
+- 対象チケットの状態が `status: in-progress`・`phase: implementation`・`phase_status: working` であること（異なる場合は現在状態と差分を提示し人間承認を得る）。
 
 ## 手順
 
@@ -31,12 +31,12 @@ description: plan.md および設計内容に沿って実装・テスト検証�
 
 ## 完了条件と状態更新
 
-* 計画ステップの実装・検証が完了し、検証結果（実行環境・未確認事項）が人間へ報告されていること。
-* 合意に応じて `implementation / reviewing` または `closing / working` へ更新されていること。
+- 計画ステップの実装・検証が完了し、検証結果（実行環境・未確認事項）が人間へ報告されていること。
+- 合意に応じて `implementation / reviewing` または `closing / working` へ更新されていること。
 
 ## 報告形式
 
-* 完了ステップ一覧
-* テスト・検証結果（実行環境・未確認事項を区別して明記）
-* 更新後の状態と、次のアクションを `AGENTS.md` の選択肢提示ルールに沿って案内する（`aico-review` / `aico-ticket-close` 等）
-* 工程完了時は `AGENTS.md` のセッションリセット案内を適用する
+- 完了ステップ一覧
+- テスト・検証結果（実行環境・未確認事項を区別して明記）
+- 更新後の状態と、次のアクションを `AGENTS.md` の選択肢提示ルールに沿って案内する（`aico-review` / `aico-ticket-close` 等）
+- 工程完了時は `AGENTS.md` のセッションリセット案内を適用する

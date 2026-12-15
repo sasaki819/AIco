@@ -11,13 +11,13 @@ description: 統合ブランチ上でチケットを起票し、概要・AC・Do
 
 ## 入力
 
-* 件名、`slug`、目的・背景
-* 関連する議事録 ID・ADR ID・親チケット ID・Runbook 実施記録（任意）
-* 作業ブランチ名（任意。導入先規約に従い、規約がない場合は `feature/<チケットID>` を参考例とする）
+- 件名、`slug`、目的・背景
+- 関連する議事録 ID・ADR ID・親チケット ID・Runbook 実施記録（任意）
+- 作業ブランチ名（任意。導入先規約に従い、規約がない場合は `feature/<チケットID>` を参考例とする）
 
 ## 前提条件
 
-* 現在の Git ブランチが `integration_branch` であること。
+- 現在の Git ブランチが `integration_branch` であること。
 
 ## 手順
 
@@ -35,11 +35,11 @@ description: 統合ブランチ上でチケットを起票し、概要・AC・Do
 
 ## 完了条件と状態更新
 
-* チケットフォルダ一式（`index.md`・`plan.md`・`review/index.md`）が作成され、`status: open` / `phase: drafting` / `phase_status: working` および一覧が整合していること。
+- チケットフォルダ一式（`index.md`・`plan.md`・`review/index.md`）が作成され、`status: open` / `phase: drafting` / `phase_status: working` および一覧が整合していること。
 
 ## 報告形式
 
-* チケット ID とパス
-* 決定した作業ブランチ名
-* AC および未決事項の要約
-* 次のアクションを `AGENTS.md` の選択肢提示ルールに沿って案内する（推奨：`aico-ticket-start` または起票コミット）
+- チケット ID とパス
+- 決定した作業ブランチ名
+- AC および未決事項の要約
+- 次のアクションを `AGENTS.md` の選択肢提示ルールに沿って案内する（推奨：`aico-ticket-start` または起票コミット）

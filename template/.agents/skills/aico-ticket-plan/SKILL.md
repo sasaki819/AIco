@@ -11,12 +11,12 @@ description: 現状調査と仕様合意を行い、チケットの plan.md に�
 
 ## 入力
 
-* 対象チケット ID（省略可）
+- 対象チケット ID（省略可）
 
 ## 前提条件
 
-* 対象チケットの作業ブランチ上であること。
-* 対象チケットの状態が `status: in-progress`・`phase: planning`・`phase_status: working` であること（異なる場合は現在状態と差分を提示し人間承認を得る）。
+- 対象チケットの作業ブランチ上であること。
+- 対象チケットの状態が `status: in-progress`・`phase: planning`・`phase_status: working` であること（異なる場合は現在状態と差分を提示し人間承認を得る）。
 
 ## 手順
 
@@ -34,12 +34,12 @@ description: 現状調査と仕様合意を行い、チケットの plan.md に�
 
 ## 完了条件と状態更新
 
-* `plan.md` が人間承認済みであること。
-* 合意に応じて `planning / reviewing`、`design / working`、`implementation / working`、または `closing / working` へ更新されていること。
+- `plan.md` が人間承認済みであること。
+- 合意に応じて `planning / reviewing`、`design / working`、`implementation / working`、または `closing / working` へ更新されていること。
 
 ## 報告形式
 
-* 合意した仕様・ステップ数・検証方針の要約
-* 作成したノート一覧（ある場合）
-* 更新後の状態と、次のアクションを `AGENTS.md` の選択肢提示ルールに沿って案内する
-* 工程完了時は `AGENTS.md` のセッションリセット案内を適用する
+- 合意した仕様・ステップ数・検証方針の要約
+- 作成したノート一覧（ある場合）
+- 更新後の状態と、次のアクションを `AGENTS.md` の選択肢提示ルールに沿って案内する
+- 工程完了時は `AGENTS.md` のセッションリセット案内を適用する

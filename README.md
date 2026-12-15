@@ -10,8 +10,8 @@ AIcoは、開発プロジェクトで人とAIが継続的に協業するため�
 
 AIcoは既存プロジェクトのソースコードや既存の `AGENTS.md` 本文を上書きせず、専用ディレクトリと管理マーカー内へ安全に配置される。
 
-* **対応AIツール**：Claude Code、Codex、Antigravity、GitHub Copilot（VS Code）
-* **前提環境**：Git、Python 3.11 以上（`uv` 推奨）
+- **対応AIツール**：Claude Code、Codex、Antigravity、GitHub Copilot（VS Code）
+- **前提環境**：Git、Python 3.11 以上（`uv` 推奨）
 
 導入先プロジェクトの **Gitリポジトリルート**（作業ツリーがクリーンな状態）で、以下の2ステップを実行する。
 
@@ -33,18 +33,18 @@ tools/aico.sh init
 
 AIcoは以下の3点の実現を目的とする。
 
-* **判断への集中**：人が発想・判断・承認に集中し、AIが実務と進行の先導を担えるようにする。
-* **汎用的な展開**：導入手順に従うことで、異なる技術スタックや開発プロジェクトへ展開できる資材を整備する。
-* **継続的な改善**：導入先で得た知見をAIco本体へ還元し、適用中のプロジェクトへ安全に更新を取り込めるようにする。
+- **判断への集中**：人が発想・判断・承認に集中し、AIが実務と進行の先導を担えるようにする。
+- **汎用的な展開**：導入手順に従うことで、異なる技術スタックや開発プロジェクトへ展開できる資材を整備する。
+- **継続的な改善**：導入先で得た知見をAIco本体へ還元し、適用中のプロジェクトへ安全に更新を取り込めるようにする。
 
 ## 基本方針
 
 AIcoの設計は以下の4つの基本方針に基づく。
 
-* **役割分担**：人が判断し、AIが実務と進行案内を行い、スクリプトが機械的な処理を担う。
-* **情報共有**：合意事項と作業状況をファイルに残し、Gitで人とAIが同じ情報を参照する。
-* **作業手順**：合意した範囲と人へ判断を戻す条件を定め、定義されたすべての工程をスキルで実行する。
-* **移植性**：共通の手順とツール固有の設定を分離し、AIツールを切り替えても運用を維持できるようにする。
+- **役割分担**：人が判断し、AIが実務と進行案内を行い、スクリプトが機械的な処理を担う。
+- **情報共有**：合意事項と作業状況をファイルに残し、Gitで人とAIが同じ情報を参照する。
+- **作業手順**：合意した範囲と人へ判断を戻す条件を定め、定義されたすべての工程をスキルで実行する。
+- **移植性**：共通の手順とツール固有の設定を分離し、AIツールを切り替えても運用を維持できるようにする。
 
 ## 文書と資材の3層構造
 
@@ -63,15 +63,15 @@ AIcoの設計と配布資材は、役割と抽象度に応じて以下の3層に
 
 ### 初めて使う・導入する方へ
 
-* [ユーザーガイド目次](docs/04.user-guide/index.md)：導入から最初の1チケット・日常運用・FAQ・おすすめ `worker_models` 設定例まで（導入先 `management/01.manual/` の原本）
-* [Getting Started（導入と初期設定）](docs/04.user-guide/01.getting-started.md)
-* [チュートリアル](docs/04.user-guide/02.tutorial.md)
-* [チートシート](docs/04.user-guide/03.cheatsheet.md)
-* [使いこなしガイド・FAQ](docs/04.user-guide/04.user-guide.md)
-* [おすすめ `worker_models` 設定例](docs/04.user-guide/05.worker-models.md)
+- [ユーザーガイド目次](docs/04.user-guide/index.md)：導入から最初の1チケット・日常運用・FAQ・おすすめ `worker_models` 設定例まで（導入先 `management/01.manual/` の原本）
+- [Getting Started（導入と初期設定）](docs/04.user-guide/01.getting-started.md)
+- [チュートリアル](docs/04.user-guide/02.tutorial.md)
+- [チートシート](docs/04.user-guide/03.cheatsheet.md)
+- [使いこなしガイド・FAQ](docs/04.user-guide/04.user-guide.md)
+- [おすすめ `worker_models` 設定例](docs/04.user-guide/05.worker-models.md)
 
 ### 思想・仕様・参考資料を読む方へ
 
-* [ポリシー一覧](docs/02.policy/index.md)：AIcoの思想・全体像・判断軸
-* [仕様書一覧](docs/03.spec/index.md)：配置・記録・工程・スキル・スクリプトの具体仕様
-* [AIエージェントTips](docs/01.tips/ai-agent-tips.md)：実践上の小技や設定例をまとめた補足ガイド（任意の参考資料）
+- [ポリシー一覧](docs/02.policy/index.md)：AIcoの思想・全体像・判断軸
+- [仕様書一覧](docs/03.spec/index.md)：配置・記録・工程・スキル・スクリプトの具体仕様
+- [AIエージェントTips](docs/01.tips/ai-agent-tips.md)：実践上の小技や設定例をまとめた補足ガイド（任意の参考資料）

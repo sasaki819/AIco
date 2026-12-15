@@ -11,11 +11,11 @@ description: 繰り返し実施する定常作業を手順書（Runbook）とし
 
 ## 入力
 
-* Runbook の `slug`・件名・対象手順（改訂時は既存 `slug`）
+- Runbook の `slug`・件名・対象手順（改訂時は既存 `slug`）
 
 ## 前提条件
 
-* 現在の Git ブランチが `integration_branch` であること。
+- 現在の Git ブランチが `integration_branch` であること。
 
 ## 手順
 
@@ -32,10 +32,10 @@ description: 繰り返し実施する定常作業を手順書（Runbook）とし
 
 ## 完了条件と状態更新
 
-* `management/05.runbooks/<slug>/runbook.md` が人間承認済みで保存され、`05.runbooks/index.md` およびダッシュボードが更新されていること（手順書に `status` は設けない）。
+- `management/05.runbooks/<slug>/runbook.md` が人間承認済みで保存され、`05.runbooks/index.md` およびダッシュボードが更新されていること（手順書に `status` は設けない）。
 
 ## 報告形式
 
-* Runbook パス
-* 作成・改訂の要点
-* 一覧再生成の結果
+- Runbook パス
+- 作成・改訂の要点
+- 一覧再生成の結果
