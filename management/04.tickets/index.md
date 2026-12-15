@@ -4,7 +4,9 @@
 
 ## 進行中（active）
 
-該当する記録はない。
+| ID | タイトル | 状態 | フェーズ | 作業ブランチ | 親チケット | 更新日時 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| [20261215-214813-ticket-unify-markdown-bullets-to-hyphen](20261215-214813-ticket-unify-markdown-bullets-to-hyphen/index.md) | Markdown 箇条書き記号をハイフン（- ）へ全面統一する | open | drafting / working | feature/20261215-214813-ticket-unify-markdown-bullets-to-hyphen | - | 2026-12-15 21:48:13 |
 
 ## 完了・中止（closed）
 
