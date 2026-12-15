@@ -11,12 +11,12 @@ Runbook 手順書に従って定常作業を確実に実施し、実施記録と
 
 ## 入力
 
-* 対象 Runbook の `slug`（再開時は既存実施記録 ID `<runbook>/<record-id>` または `<record-id>`）
+- 対象 Runbook の `slug`（再開時は既存実施記録 ID `<runbook>/<record-id>` または `<record-id>`）
 
 ## 前提条件
 
-* 現在の Git ブランチが `integration_branch` であること。
-* 対象 `management/05.runbooks/<slug>/runbook.md` が存在すること。
+- 現在の Git ブランチが `integration_branch` であること。
+- 対象 `management/05.runbooks/<slug>/runbook.md` が存在すること。
 
 ## 手順
 
@@ -31,10 +31,10 @@ Runbook 手順書に従って定常作業を確実に実施し、実施記録と
 
 ## 完了条件と状態更新
 
-* 実施記録本文および添付物が整い、`status`（`in-progress` / `done` / `cancelled`）と一覧が更新されていること。
+- 実施記録本文および添付物が整い、`status`（`in-progress` / `done` / `cancelled`）と一覧が更新されていること。
 
 ## 報告形式
 
-* 実施記録パスと `status`
-* 完了条件の検証結果（実行環境・未確認事項を含む）
-* 添付物一覧および引き継ぎ先（ある場合）
+- 実施記録パスと `status`
+- 完了条件の検証結果（実行環境・未確認事項を含む）
+- 添付物一覧および引き継ぎ先（ある場合）

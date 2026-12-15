@@ -364,6 +364,69 @@ class TestUserGuideSyncAndQuality(unittest.TestCase):
             gtext = (REPO_ROOT / "template" / "management" / "01.manual" / guide_name).read_text(encoding="utf-8")
             self.assertIn("/clear", gtext, f"Missing /clear guidance in {guide_name}")
 
+    def test_markdown_bullets_unified_to_hyphen_in_scope(self) -> None:
+        targets = (
+            sorted((REPO_ROOT / "template").rglob("*.md"))
+            + sorted((REPO_ROOT / "docs").rglob("*.md"))
+            + [
+                REPO_ROOT / "installer" / "migrations" / "README.md",
+                REPO_ROOT / "README.md",
+                REPO_ROOT / "AGENTS.md",
+            ]
+        )
+        fence_re = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
+        bullet_re = re.compile(r"^[ \t]*\* ")
+        bq_bullet_re = re.compile(r"^[ \t]*(?:>[ \t]*)+\* ")
+
+        offenders: list[str] = []
+        root_agents = REPO_ROOT / "AGENTS.md"
+        for p in targets:
+            self.assertTrue(p.is_file(), f"Missing scope markdown file: {p}")
+            in_fence = False
+            fence_char = ""
+            fence_len = 0
+            fence_lang = ""
+            in_aico = False
+            for idx, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+                if p == root_agents:
+                    if line.strip() == "<!-- AICO:BEGIN -->":
+                        in_aico = True
+                        continue
+                    if line.strip() == "<!-- AICO:END -->":
+                        in_aico = False
+                        continue
+                    if in_aico:
+                        continue
+                fm = fence_re.match(line)
+                if fm:
+                    marker, rest = fm.group(1), fm.group(2).strip()
+                    if not in_fence:
+                        in_fence = True
+                        fence_char = marker[0]
+                        fence_len = len(marker)
+                        fence_lang = rest.split()[0].lower() if rest else ""
+                    elif marker[0] == fence_char and len(marker) >= fence_len and not rest:
+                        in_fence = False
+                        fence_lang = ""
+                    continue
+                if not in_fence or fence_lang == "markdown":
+                    if bullet_re.match(line) or bq_bullet_re.match(line):
+                        offenders.append(f"{p.relative_to(REPO_ROOT).as_posix()}:{idx}: {line}")
+
+        self.assertEqual(offenders, [], "Unexpected `* ` bullet lines:\n" + "\n".join(offenders))
+
+        for tpl_name in ("ticket-index.md", "ticket-plan.md", "pr-template.md"):
+            tpl_text = (REPO_ROOT / "template" / "management" / "templates" / tpl_name).read_text(encoding="utf-8")
+            self.assertIn("- [ ] ", tpl_text, f"Missing `- [ ] ` in {tpl_name}")
+            self.assertNotIn("* [ ] ", tpl_text, f"Legacy `* [ ] ` remains in {tpl_name}")
+
+        wm_skill = (
+            REPO_ROOT / "template" / "management" / "templates" / "optional-skills" / "aico-write-markdown" / "SKILL.md"
+        ).read_text(encoding="utf-8")
+        self.assertIn("`- ` を標準", wm_skill)
+        wm_tip = (REPO_ROOT / "docs" / "01.tips" / "write-markdown.md").read_text(encoding="utf-8")
+        self.assertIn("`- ` を標準", wm_tip)
+
 
 if __name__ == "__main__":
     unittest.main()

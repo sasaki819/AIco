@@ -12,13 +12,13 @@ description: 作業ブランチの差分とチケット記録から Pull Request
 
 ## 入力
 
-* 対象チケット ID（省略可）
-* 比較先ブランチ（省略時は `aico-manifest.json` の `integration_branch`）
-* 使用するテンプレートファイルパス（任意）
+- 対象チケット ID（省略可）
+- 比較先ブランチ（省略時は `aico-manifest.json` の `integration_branch`）
+- 使用するテンプレートファイルパス（任意）
 
 ## 前提条件
 
-* 比較先ブランチとの差分（または未マージコミット）が存在すること。
+- 比較先ブランチとの差分（または未マージコミット）が存在すること。
 
 ## 手順
 
@@ -32,9 +32,9 @@ description: 作業ブランチの差分とチケット記録から Pull Request
 
 ## 完了条件と状態更新
 
-* 実物差分と整合した PR/MR 用 Title と Description が出力されていること。
-* 状態変更・push・PR/MR 作成操作は行わない。
+- 実物差分と整合した PR/MR 用 Title と Description が出力されていること。
+- 状態変更・push・PR/MR 作成操作は行わない。
 
 ## 報告形式
 
-* PR/MR 作成画面へそのまま転記できる Title および Description（Markdown ブロック）
+- PR/MR 作成画面へそのまま転記できる Title および Description（Markdown ブロック）

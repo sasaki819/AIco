@@ -11,15 +11,15 @@ description: 独立コンテキストのワーカーへ委譲して成果物を�
 
 ## 入力
 
-* 対象チケット ID・Runbook 実施記録 ID（`<runbook>/<record-id>` 等）、または単一文書のファイルパス
-* 対象範囲（省略時は現在フェーズの成果物および統合ブランチとの差分、または対象記録と添付物一式）
-* レビュー種別（既定：独立 AI レビュー。人間が直接指摘を挙げて記録する場合は「人間レビュー記録モード」）
+- 対象チケット ID・Runbook 実施記録 ID（`<runbook>/<record-id>` 等）、または単一文書のファイルパス
+- 対象範囲（省略時は現在フェーズの成果物および統合ブランチとの差分、または対象記録と添付物一式）
+- レビュー種別（既定：独立 AI レビュー。人間が直接指摘を挙げて記録する場合は「人間レビュー記録モード」）
 
 ## 前提条件
 
-* **チケット対象時**：作業ブランチ上であること、`status: in-progress` であること。独立 AI レビュー時は `phase_status: reviewing`（人間レビュー記録モード時は `working` / `reviewing` / `re-reviewing` からの開始も可）。
-* **Runbook 実施記録対象時**：統合ブランチ上であること、対象記録が `status: in-progress` であること。
-* **単一文書対象時**：対象ファイルが存在すること。
+- **チケット対象時**：作業ブランチ上であること、`status: in-progress` であること。独立 AI レビュー時は `phase_status: reviewing`（人間レビュー記録モード時は `working` / `reviewing` / `re-reviewing` からの開始も可）。
+- **Runbook 実施記録対象時**：統合ブランチ上であること、対象記録が `status: in-progress` であること。
+- **単一文書対象時**：対象ファイルが存在すること。
 
 ## 手順
 
@@ -47,8 +47,8 @@ description: 独立コンテキストのワーカーへ委譲して成果物を�
 2. プロジェクト固有の Markdown 規約・スキル（未定義かつ有効時のみ `aico-write-markdown` を適用、二重適用しない）に従って対象・指摘内容と根拠・採否判断（人間直接指摘のため採用）を記入する。
 3. `record_review_run.py --kind initial --reviewer "human"`（または人間の氏名）で実施記録を追記し、`rebuild_indexes.py --scope reviews --target <対象>` で指摘一覧を再生成する。
 4. チケット対象時は、登録した指摘の状態に応じて `update_frontmatter.py` で遷移する（`working` / `reviewing` / `re-reviewing` から `fixing` への直接遷移は `--force` 不要）。
-   * `--status in-progress` で即採用した場合 → `phase_status: fixing` へ更新し、`aico-review-fix` を案内する。
-   * `--status open` で選別待ちとした場合 → `phase_status: triaging` へ更新し、`aico-review-triage` を案内する（`working` から開始した場合は先に `reviewing` を経由する）。
+   - `--status in-progress` で即採用した場合 → `phase_status: fixing` へ更新し、`aico-review-fix` を案内する。
+   - `--status open` で選別待ちとした場合 → `phase_status: triaging` へ更新し、`aico-review-triage` を案内する（`working` から開始した場合は先に `reviewing` を経由する）。
 
 ### 3. 単一文書（Runbook 手順書・ADR・議事録等、`review/` なし）
 
@@ -57,17 +57,17 @@ description: 独立コンテキストのワーカーへ委譲して成果物を�
 
 ## 完了条件と状態更新
 
-* 独立ワーカーによるレビューまたは人間レビュー指摘の記録が完了していること。
-* チケット対象時：
-  * AI レビュー指摘あり → `<phase> / triaging`
-  * 人間レビュー即採用（`in-progress`）→ `<phase> / fixing`
-  * 指摘なし → 合意した次フェーズ `working`（`closing` 時は `status: done` / `closing / done`）
-* Runbook 実施記録対象時：実施記録追記および指摘ファイル作成（`phase_status` なし）。
-* 単一文書対象時：状態変更なし。
+- 独立ワーカーによるレビューまたは人間レビュー指摘の記録が完了していること。
+- チケット対象時：
+  - AI レビュー指摘あり → `<phase> / triaging`
+  - 人間レビュー即採用（`in-progress`）→ `<phase> / fixing`
+  - 指摘なし → 合意した次フェーズ `working`（`closing` 時は `status: done` / `closing / done`）
+- Runbook 実施記録対象時：実施記録追記および指摘ファイル作成（`phase_status` なし）。
+- 単一文書対象時：状態変更なし。
 
 ## 報告形式
 
-* レビュー対象（チケット時はフェーズ・ラウンド、Runbook 実施記録時はラウンド）と実施モード（独立 AI / 人間記録）
-* 検出・記録した指摘件数（重要度別内訳）と要点
-* 確認した実行環境および未確認事項
-* 次のアクションを `AGENTS.md` の選択肢提示ルールに沿って案内する（例：`aico-review-triage` / `aico-review-fix` / 次フェーズ進行）
+- レビュー対象（チケット時はフェーズ・ラウンド、Runbook 実施記録時はラウンド）と実施モード（独立 AI / 人間記録）
+- 検出・記録した指摘件数（重要度別内訳）と要点
+- 確認した実行環境および未確認事項
+- 次のアクションを `AGENTS.md` の選択肢提示ルールに沿って案内する（例：`aico-review-triage` / `aico-review-fix` / 次フェーズ進行）

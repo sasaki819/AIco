@@ -330,9 +330,9 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
             )
             self.assertEqual(p_rev_idx.returncode, 0, p_rev_idx.stdout + p_rev_idx.stderr)
 
-            # Update plan.md with checklist for ticket_status check
+            # Update plan.md with checklist for ticket_status check (and legacy * [ ] compatibility)
             (child_dir / "plan.md").write_text(
-                "# 計画\n\n* [x] タスク1\n* [ ] タスク2\n", encoding="utf-8", newline="\n"
+                "# 計画\n\n- [x] タスク1\n- [ ] タスク2\n", encoding="utf-8", newline="\n"
             )
 
             # 13. ticket_status.py auto-detects ticket from current branch
@@ -343,6 +343,13 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
             self.assertEqual(st_data["plan_progress"], {"done": 1, "total": 2})
             self.assertEqual(st_data["findings"]["counts"]["open"], 2)
             self.assertEqual(st_data["recommended_next_skill"], "aico-review")
+
+            (child_dir / "plan.md").write_text(
+                "# 計画\n\n- [x] タスク1\n* [ ] タスク2\n", encoding="utf-8", newline="\n"
+            )
+            p_st_compat = run_script(repo, "ticket_status.py", "--json")
+            self.assertEqual(p_st_compat.returncode, 0, p_st_compat.stdout + p_st_compat.stderr)
+            self.assertEqual(parse_json_output(p_st_compat)["data"]["plan_progress"], {"done": 1, "total": 2})
 
             # Cannot close ticket while unresolved findings exist (EVEN with --force!)
             self.assertEqual(
@@ -442,7 +449,7 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
             # Check all ACs before closing so doctor.py quality gate passes
             child_idx_full = repo / child_t["path"]
             child_idx_full.write_text(
-                child_idx_full.read_text(encoding="utf-8").replace("* [ ] ", "* [x] "),
+                child_idx_full.read_text(encoding="utf-8").replace("- [ ] ", "- [x] "),
                 encoding="utf-8",
                 newline="\n",
             )
@@ -970,7 +977,14 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
 
             # Fix all 3 issues and add unchecked-like text inside the same 3-backtick fence after ```bash
             # so _find_unchecked_acs info-string check is also exercised.
-            t_fixed = t_full.read_text(encoding="utf-8").replace("* [ ] ", "* [x] ")
+            # Also verify backward-compatible detection of legacy `* [ ] ` unchecked AC items.
+            t_legacy_ac = t_full.read_text(encoding="utf-8").replace("- [ ] ", "* [ ] ")
+            t_full.write_text(t_legacy_ac, encoding="utf-8", newline="\n")
+            p_doc_legacy = run_script(repo, "doctor.py", "--json")
+            self.assertEqual(p_doc_legacy.returncode, 1)
+            self.assertIn("未チェック項目", "\n".join(parse_json_output(p_doc_legacy)["errors"]))
+
+            t_fixed = t_full.read_text(encoding="utf-8").replace("* [ ] ", "- [x] ")
             t_fixed = t_fixed.replace(
                 "```bash\n## Fake H2 inside fence\n",
                 "```bash\n- [ ] code example inside fence with info-string should be ignored\n## Fake H2 inside fence\n",
@@ -1363,7 +1377,7 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
                 newline="\n",
             )
             (ov_dir / "aico-ticket-pr.md").write_text(
-                "## PR 固有ルール\n\n* 関連 Issue 番号を記載する。\n",
+                "## PR 固有ルール\n\n- 関連 Issue 番号を記載する。\n",
                 encoding="utf-8",
                 newline="\n",
             )
@@ -1396,7 +1410,7 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
             # Verify injection & mirror consistency across .agents, .claude, .github
             for skill_name, expected_snippet in (
                 ("aico-review", "  - `worker-high` を優先し `<!-- AICO:OVERRIDE:BEGIN -->` を本文中で言及可  "),
-                ("aico-ticket-pr", "* 関連 Issue 番号を記載する。"),
+                ("aico-ticket-pr", "- 関連 Issue 番号を記載する。"),
             ):
                 ag_bytes = (repo / ".agents" / "skills" / skill_name / "SKILL.md").read_bytes()
                 cl_bytes = (repo / ".claude" / "skills" / skill_name / "SKILL.md").read_bytes()
@@ -1601,8 +1615,8 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
             custom_skills.mkdir(parents=True, exist_ok=True)
 
             # Inject overlays into both core and optional skills first
-            (custom_skills / "aico-review.md").write_text("## 追加観点\n\n* 境界条件を確認する\n", encoding="utf-8", newline="\n")
-            (custom_skills / "aico-feedback.md").write_text("## 補足\n\n* 社内管理番号を付記する\n", encoding="utf-8", newline="\n")
+            (custom_skills / "aico-review.md").write_text("## 追加観点\n\n- 境界条件を確認する\n", encoding="utf-8", newline="\n")
+            (custom_skills / "aico-feedback.md").write_text("## 補足\n\n- 社内管理番号を付記する\n", encoding="utf-8", newline="\n")
             p_sync = run_script(repo, "sync_agents.py", "--json")
             self.assertEqual(p_sync.returncode, 0, p_sync.stdout + p_sync.stderr)
 
@@ -1624,7 +1638,7 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
 
             # [Finding 004] custom/skills/CLAUDE.md warning remediation must NOT misclassify as root CLAUDE.md
             claude_ov = custom_skills / "CLAUDE.md"
-            claude_ov.write_text("## 誤配置\n\n* テスト\n", encoding="utf-8", newline="\n")
+            claude_ov.write_text("## 誤配置\n\n- テスト\n", encoding="utf-8", newline="\n")
             p_doc_claude = run_script(repo, "doctor.py", "--json")
             self.assertEqual(p_doc_claude.returncode, 0, p_doc_claude.stdout + p_doc_claude.stderr)
             doc_claude = parse_json_output(p_doc_claude)
@@ -1658,7 +1672,7 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
             # [Finding 001] Parent custom dir as external symlink or broken symlink -> rejected & no spurious drift
             outside_custom = base / "outside_custom"
             (outside_custom / "skills").mkdir(parents=True)
-            (outside_custom / "skills" / "aico-review.md").write_text("## 外部\n\n* 脱出テスト\n", encoding="utf-8", newline="\n")
+            (outside_custom / "skills" / "aico-review.md").write_text("## 外部\n\n- 脱出テスト\n", encoding="utf-8", newline="\n")
             shutil.rmtree(custom_dir)
             symlink_ok = True
             try:
@@ -1825,7 +1839,7 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
 
             ov_file = repo / "management" / "custom" / "skills" / "aico-write-markdown.md"
             ov_file.parent.mkdir(parents=True, exist_ok=True)
-            ov_file.write_text("## プロジェクト固有 Markdown 規約\n\n* 見出しは 3 階層までとする。\n", encoding="utf-8", newline="\n")
+            ov_file.write_text("## プロジェクト固有 Markdown 規約\n\n- 見出しは 3 階層までとする。\n", encoding="utf-8", newline="\n")
 
             self.assertEqual(run_script(repo, "sync_agents.py", "--check").returncode, 1)
             p_sync = run_script(repo, "sync_agents.py", "--json")
@@ -1837,7 +1851,7 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
                 deployed_guide = repo / base_dir / "skills" / "aico-write-markdown" / "references" / "writing-guide.md"
                 skill_text = deployed_skill.read_text(encoding="utf-8")
                 self.assertIn("<!-- AICO:OVERRIDE:BEGIN -->", skill_text)
-                self.assertIn("* 見出しは 3 階層までとする。", skill_text)
+                self.assertIn("- 見出しは 3 階層までとする。", skill_text)
                 self.assertEqual(deployed_guide.read_bytes(), orig_guide_bytes)
                 self.assertNotIn("AICO:OVERRIDE", deployed_guide.read_text(encoding="utf-8"))
 

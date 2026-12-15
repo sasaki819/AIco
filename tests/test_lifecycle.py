@@ -931,7 +931,7 @@ def verify(ctx):
             )
 
             # 2. Customize project PR template -> re-running init must NOT overwrite it
-            custom_body = "## Custom Project PR Template\n\n* [ ] Project check\n"
+            custom_body = "## Custom Project PR Template\n\n- [ ] Project check\n"
             pr_dst.write_text(custom_body, encoding="utf-8", newline="\n")
             p_init2 = run_script(
                 repo,
@@ -1324,9 +1324,9 @@ def verify(ctx):
             )
             ov_dir = repo / "management" / "custom" / "skills"
             ov_dir.mkdir(parents=True, exist_ok=True)
-            rev_ov_text = "## レビュー固有ルール\n\n* セキュリティ観点の追加確認を行う。\n"
-            tkt_ov_text = "## 起票固有ルール\n\n* GitHub Issue 番号を併記する。\n"
-            fb_ov_text = "## フィードバック固有ルール\n\n* 社内連絡先を記載しない。\n"
+            rev_ov_text = "## レビュー固有ルール\n\n- セキュリティ観点の追加確認を行う。\n"
+            tkt_ov_text = "## 起票固有ルール\n\n- GitHub Issue 番号を併記する。\n"
+            fb_ov_text = "## フィードバック固有ルール\n\n- 社内連絡先を記載しない。\n"
             (ov_dir / "aico-review.md").write_text(rev_ov_text, encoding="utf-8", newline="\n")
             (ov_dir / "aico-create-ticket.md").write_text(tkt_ov_text, encoding="utf-8", newline="\n")
             (ov_dir / "aico-feedback.md").write_text(fb_ov_text, encoding="utf-8", newline="\n")
@@ -1524,7 +1524,7 @@ def verify(ctx):
             self.assertEqual(run_script(repo_en, "doctor.py", "--json").returncode, 0)
 
             # Case 2: Overlay configured -> old .md removed, new SKILL.md updated + overlay re-injected, references/ deployed, doctor OK
-            ov_text = "## プロジェクト固有 Markdown ルール\n\n* 箇条書きの句点は統一する。\n"
+            ov_text = "## プロジェクト固有 Markdown ルール\n\n- 箇条書きの句点は統一する。\n"
             repo_ov = _setup_v030_single_file_repo(base / "v030_overlay", overlay_text=ov_text)
             self.assertIn(
                 "LEGACY_V030_SINGLE_FILE_MARKER",
@@ -1543,7 +1543,7 @@ def verify(ctx):
                 self.assertNotIn("LEGACY_V030_SINGLE_FILE_MARKER", skill_text)
                 self.assertIn("references/writing-guide.md", skill_text)
                 self.assertIn("<!-- AICO:OVERRIDE:BEGIN -->", skill_text)
-                self.assertIn("* 箇条書きの句点は統一する。", skill_text)
+                self.assertIn("- 箇条書きの句点は統一する。", skill_text)
                 guide_path = repo_ov / base_dir / "skills" / "aico-write-markdown" / "references" / "writing-guide.md"
                 self.assertEqual(guide_path.read_bytes(), expected_guide_bytes)
                 self.assertNotIn("AICO:OVERRIDE", guide_path.read_text(encoding="utf-8"))

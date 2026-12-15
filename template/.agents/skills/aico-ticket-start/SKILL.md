@@ -11,11 +11,11 @@ DoR（着手合意）を人間と確定し、作業ブランチを準備して�
 
 ## 入力
 
-* 対象チケット ID（省略可）
+- 対象チケット ID（省略可）
 
 ## 前提条件
 
-* 対象チケットの状態が `status: open`・`phase: drafting`・`phase_status: working` であること（異なる場合は現在状態と差分を人間へ提示し、承認を得てから進める）。
+- 対象チケットの状態が `status: open`・`phase: drafting`・`phase_status: working` であること（異なる場合は現在状態と差分を人間へ提示し、承認を得てから進める）。
 
 ## 手順
 
@@ -30,11 +30,11 @@ DoR（着手合意）を人間と確定し、作業ブランチを準備して�
 
 ## 完了条件と状態更新
 
-* DoR が合意され作業ブランチへ切替済みであること。
-* 作業ブランチ側で `status: in-progress` / `phase: planning` / `phase_status: working` へ更新されていること。
+- DoR が合意され作業ブランチへ切替済みであること。
+- 作業ブランチ側で `status: in-progress` / `phase: planning` / `phase_status: working` へ更新されていること。
 
 ## 報告形式
 
-* 切替先ブランチ名（および worktree パスがある場合はそのパス）
-* 合意した DoR 要点
-* 次スキル（`aico-ticket-plan`）の案内
+- 切替先ブランチ名（および worktree パスがある場合はそのパス）
+- 合意した DoR 要点
+- 次スキル（`aico-ticket-plan`）の案内
