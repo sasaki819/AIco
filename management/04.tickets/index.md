@@ -4,14 +4,13 @@
 
 ## 進行中（active）
 
-| ID | タイトル | 状態 | フェーズ | 作業ブランチ | 親チケット | 更新日時 |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| [20261216-005313-ticket-decouple-lifecycle-tests-from-current-version](20261216-005313-ticket-decouple-lifecycle-tests-from-current-version/index.md) | test_lifecycle.py のアップグレードテストを現在版 aico_version から独立させる | open | drafting / working | feature/20261216-005313-ticket-decouple-lifecycle-tests-from-current-version | - | 2026-12-16 00:53:13 |
+該当する記録はない。
 
 ## 完了・中止（closed）
 
 | ID | タイトル | 状態 | フェーズ | 作業ブランチ | 親チケット | 更新日時 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| [20261216-005313-ticket-decouple-lifecycle-tests-from-current-version](20261216-005313-ticket-decouple-lifecycle-tests-from-current-version/index.md) | test_lifecycle.py のアップグレードテストを現在版 aico_version から独立させる | done | closing / done | feature/20261216-005313-ticket-decouple-lifecycle-tests-from-current-version | - | 2026-12-16 17:54:05 |
 | [20261215-214813-ticket-unify-markdown-bullets-to-hyphen](20261215-214813-ticket-unify-markdown-bullets-to-hyphen/index.md) | Markdown 箇条書き記号をハイフン（- ）へ全面統一する | done | closing / done | feature/20261215-214813-ticket-unify-markdown-bullets-to-hyphen | - | 2026-12-15 23:57:35 |
 | [20261211-080653-ticket-write-markdown-references-and-dir-optional-skills](20261211-080653-ticket-write-markdown-references-and-dir-optional-skills/index.md) | aico-write-markdown の references 分離とディレクトリ型オプショナルスキル対応 | done | closing / done | feature/20261211-080653-ticket-write-markdown-references-and-dir-optional-skills | - | 2026-12-14 01:04:27 |
 | [20261211-080653-ticket-context-policy-subagent-and-session-reset](20261211-080653-ticket-context-policy-subagent-and-session-reset/index.md) | スキル共通ポリシー（3層分担・委譲基準・案3-1）・セッションリセット導線・開始時確認の整備 | done | closing / done | feature/20261211-080653-ticket-context-policy-subagent-and-session-reset | - | 2026-12-12 18:03:18 |
