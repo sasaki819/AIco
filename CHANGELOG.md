@@ -2,6 +2,48 @@
 
 AIco のバージョン履歴を記録する。バージョニングはセマンティックバージョニング（`MAJOR.MINOR.PATCH`、Git タグ `vMAJOR.MINOR.PATCH`）に従う。
 
+## [v0.4.0] - 2026-12-16
+
+### 変更内容
+
+* **スキル共通ポリシー（3 層分担・委譲基準）・セッションリセット導線・開始時確認の整備**
+  * `template/AGENTS.md`（AIco 管理ブロック 30 行）・各 `SKILL.md`・ワーカー定義（`worker-{high,middle,low}.md`）の 3 層で責務を分担し、親セッションの委譲基準（目安：3 ファイル以上の横断調査・編集、試行錯誤を伴う実装・修正、出力の大きい検証、独立レビュー・再確認の必須委譲）、必須 3 語（ゴール・対象範囲・変更可否［読取専用／編集許可範囲］）によるスリム委譲規約、およびレビュー指摘登録・修正・再確認時の編集委譲方針を整備した。
+  * 成果物がファイルへ永続化された節目ややり取りが長引いた工程完了時に「このまま続行」と「`/clear`（または新規セッション）後に次スキル実行」を並べて案内するセッションリセット導線を追加し、開始・再開時確認における `aico-manifest.json`・`index.md` の重複読み込みを解消した。
+* **`aico-write-markdown` の `references/` 分離とディレクトリ型オプショナルスキル対応**
+  * `aico-write-markdown` を常時参照の `SKILL.md`（73 行）と新規長文執筆・推敲時のみ参照する `references/writing-guide.md`（97 行）へ 2 層分離した。
+  * `agents_sync.py`・`doctor.py`・`installer/install.py`・`installer/upgrade.py` をディレクトリ型オプショナルスキルに対応させ、`v0.3.0` 以前の単一 `.md` 配置から新ディレクトリ構成へのアップグレード時に既存オーバーレイ保護・再注入および無効化状態維持を保ったまま自動移行できるようにした。
+* **スクリプト `--json` 出力のコンパクト化と二重・全件出力のスリム化**
+  * `_lib/cli.py`・全 17 機能スクリプト・`installer/install.py`・`installer/upgrade.py` の `--json` 既定出力を 1 行コンパクト JSON へ変更し、整形出力用の `--pretty` オプション（単独指定でも JSON 出力を有効化、`init.py` の非対話判定・`update.py` 経由の転送を含む）を追加した。
+  * `worker_models` の未設定警告（全 4 ツール有効・全未設定時最大 21 件）をツール別内訳付きの 1 件 WARN へ集約した。
+  * `doctor.py --json` は修復案内を `data.remediations`（非空時のみ出力）へ集約して既定で `data.checks` を省略（`--all-checks` で全件出力可、`installer/upgrade.py` Step 5 も `data.remediations` 優先・`data.checks` フォールバック対応）し、`sync_agents.py` は `changed_count` / `deleted_count`（`--check` 時は `drift_count`）へスリム化した。また、`update_changed_files.py` は固定 4 キー（`A` / `M` / `D` / `R`）の `counts` を導入して既定で `entries` を省略（`--dry-run` / `--verbose` で出力可）、`update_frontmatter.py` は変更差分のみの `updated_fields` 出力へスリム化した。
+* **Markdown 箇条書き記号のハイフン（`- `）への全面統一とドキュメント・テスト拡充**
+  * 配布原本（`template/`）・`docs/`・`installer/migrations/README.md`・`README.md`・ルート `AGENTS.md`（管理マーカー外）の Markdown 箇条書き記号を `- ` へ全面統一し、`aico-write-markdown`・`docs/01.tips/write-markdown.md`・`docs/03.spec/06.skills.md` へ「`- ` 標準・同一ファイル内統一」を明文化した（`doctor.py`・`ticket_status.py` は既存記録の `* [ ]` チェックリストとの後方互換を維持）。
+  * `docs/01.tips/ai-agent-tips.md`（第 4 節「自分が理解できる事をやらせる」追記・書式整備を含む）をはじめ関連仕様書・ユーザーガイドを更新し、自動テストを全 81 テストへ拡充した（あわせて `tests/test_lifecycle.py` のアップグレードテストを現在版 `aico_version` 非依存へ整理し負系エラー理由検証を強化）。
+
+### 変更意図（なぜ変更したか）
+
+* スキル常時読み込み・定型実行時のコンテキスト消費を削減しつつ、委譲基準・手順・出力情報の過不足をなくして AI エージェント協業の再現性を高めるためである。
+* AI が生成する新規記録・文書と配布文書間で箇条書き記号を `- ` へ統一して表記揺れを防ぎつつ、既存の管理記録（`* ` / `* [ ]`）との後方互換性を維持するためである。
+
+### 移行要否と具体的な移行手順
+
+* **移行要否**：マイグレーションスクリプト不要（`schema_version: 1` 維持・後方互換の MINOR アップデート）。旧単一ファイル型 `aico-write-markdown.md` の新ディレクトリ構成への切替は `installer/upgrade.py` 組み込み同期で自動移行され、`doctor.py`・`ticket_status.py` は既存記録の `* [ ]` 互換を維持する。なお、`--json` 出力を整形済み（インデント付き）前提で解析している場合や、`doctor.py` の `data.checks`・`update_changed_files.py` の `data.entries` を参照している外部連携では、それぞれ `--pretty`・`--all-checks`・`--verbose` を併用すること。また、旧配列キーを廃止した `sync_agents.py`（`changed_count` / `deleted_count` / `drift_count` へ移行）および `data.frontmatter` から `data.updated_fields` へ変更した `update_frontmatter.py` の出力を参照する外部連携がある場合は新キーへ読み替えること。
+* **`v0.3.0` からのアップデート手順**：導入先プロジェクトの統合ブランチ（作業ツリーがクリーンな状態）で以下を実行する。
+  1. `tools/aico.sh update`（Windows は `tools\aico.bat update`）を実行し、AIco 由来領域（ディレクトリ型 `aico-write-markdown` への自動移行を含む）および `aico_version` を `0.4.0` へ更新する。
+  2. `tools/aico.sh doctor --strict` で `ERROR=0` を確認し、更新差分をコミットする。
+* **新規導入手順**：導入先プロジェクトの Git リポジトリルートで以下を実行する。
+  1. `uv run --refresh https://raw.githubusercontent.com/sasaki819/AIco/latest/installer/install.py`（特定版固定時は `latest` を `v0.4.0` へ置換）を実行する。
+  2. `tools/aico.sh init`（Windows は `tools\aico.bat init`）で初期設定・ツール同期・診断を実施し、初回コミットを行う。
+
+### 検証済み環境および未確認環境
+
+* **検証済み環境**
+  * **Linux（段階 2 事前検証）**：Python 3.13.18（`uv run` 実行環境、システム `python3` 3.14.4） / `uv` 0.13.8 / Git 2.53.0（自動テスト **81/81 OK**（51.477s）。段階 3 自己適用・`doctor --strict`・自己適用後テストは手順 4 実施後に実測値へ差し替える）
+* **未確認環境**
+  * **Windows 11（PowerShell / `core.autocrlf=true`）**：手順 4 にて管理者権限・通常ユーザー権限（`gsudo -i Medium`）および `tools\aico.bat doctor --strict` を検証予定（手順 4 実施後に実測値とともに検証済み環境へ反映する）
+  * macOS 実機での動作確認
+  * 各 AI ツール実機（Claude Code / Codex / Antigravity / GitHub Copilot）すべてを横断したワーカー委譲・同期資産の網羅的実機確認
+
 ## [v0.3.0] - 2026-12-06
 
 ### 変更内容
