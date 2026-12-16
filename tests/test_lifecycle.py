@@ -1196,11 +1196,12 @@ def verify(ctx):
     def test_optional_skills_install_upgrade_legacy_migration_and_dry_run(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)
+            src_base = make_source_copy(base / "src_base", version="0.3.0", strip_git=True)
 
             # 1. Fresh install deploys core 15 + default-enabled optional 6 skills (no legacy aico-markdown-write)
             repo_fresh = init_git_repo(base / "fresh_opt", default_branch="main")
             p_inst = run_cmd(
-                [sys.executable, str(INSTALLER_DIR / "install.py"), "--source", str(REPO_ROOT), "--json"],
+                [sys.executable, str(INSTALLER_DIR / "install.py"), "--source", str(src_base), "--json"],
                 repo_fresh,
             )
             self.assertEqual(p_inst.returncode, 0, p_inst.stdout + p_inst.stderr)
@@ -1227,11 +1228,11 @@ def verify(ctx):
             git(repo_fresh, "add", "-A")
             git(repo_fresh, "commit", "-m", "chore: install with 2 optional skills disabled")
 
-            src_vnext = make_source_copy(base / "src_vnext", version="0.3.0", strip_git=True)
+            src_vnext = make_source_copy(base / "src_vnext", version="0.3.1", strip_git=True)
             # Modify an enabled optional skill template to verify update propagates to enabled ones
             fb_tpl_vnext = src_vnext / "template" / "management" / "templates" / "optional-skills" / "aico-feedback.md"
             fb_tpl_vnext.write_text(
-                fb_tpl_vnext.read_text(encoding="utf-8") + "\n<!-- v0.3.0 marker -->\n",
+                fb_tpl_vnext.read_text(encoding="utf-8") + "\n<!-- v0.3.1 marker -->\n",
                 encoding="utf-8",
                 newline="\n",
             )
@@ -1246,7 +1247,7 @@ def verify(ctx):
                 self.assertFalse((repo_fresh / ".claude" / "skills" / disabled).exists())
                 self.assertFalse((repo_fresh / ".github" / "skills" / disabled).exists())
             self.assertIn(
-                "<!-- v0.3.0 marker -->",
+                "<!-- v0.3.1 marker -->",
                 (repo_fresh / ".claude" / "skills" / "aico-feedback" / "SKILL.md").read_text(encoding="utf-8"),
             )
 
@@ -1255,6 +1256,7 @@ def verify(ctx):
                 base / "legacy_opt",
                 integration_branch="main",
                 tools="claude,codex,copilot",
+                source_dir=src_base,
                 commit=False,
             )
             m_leg_path = repo_legacy / "management" / "aico-manifest.json"
@@ -1293,10 +1295,12 @@ def verify(ctx):
     def test_upgrade_rejects_explicit_null_optional_skills(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)
+            src_v1 = make_source_copy(base / "src_v1", version="0.1.0", strip_git=True)
             repo = setup_installed_repo(
                 base / "null_opt",
                 integration_branch="main",
                 tools="claude,codex",
+                source_dir=src_v1,
                 commit=False,
             )
             m_path = repo / "management" / "aico-manifest.json"
@@ -1307,19 +1311,24 @@ def verify(ctx):
             git(repo, "add", "-A")
             git(repo, "commit", "-m", "chore: broken explicit null optional_skills")
 
-            src_vnext = make_source_copy(base / "src_vnext", version="0.3.0", strip_git=True)
+            src_vnext = make_source_copy(base / "src_v2", version="0.2.0", strip_git=True)
             for extra_args in (["--dry-run"], []):
                 p_upg = run_script(repo, "update.py", "--source", str(src_vnext), *extra_args, "--json")
                 self.assertEqual(p_upg.returncode, 1, p_upg.stdout + p_upg.stderr)
+                d_upg = parse_json_output(p_upg)
+                self.assertTrue(any("optional_skills" in e for e in d_upg["errors"]), d_upg)
+                self.assertFalse(any("ダウングレード" in e for e in d_upg["errors"]), d_upg)
                 self.assertEqual(m_path.read_text(encoding="utf-8"), m_raw)
 
     def test_upgrade_protects_custom_skills_base_compares_core_and_reinjects_overlay(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)
+            src_v0 = make_source_copy(base / "src_v0", version="0.2.0", strip_git=True)
             repo = setup_installed_repo(
                 base / "ov_upgrade",
                 integration_branch="main",
                 tools="claude,codex,copilot",
+                source_dir=src_v0,
                 commit=False,
             )
             ov_dir = repo / "management" / "custom" / "skills"
@@ -1426,6 +1435,9 @@ def verify(ctx):
             snap_corrupt = snapshot_tree(repo)
             p_fail = run_script(repo, "update.py", "--source", str(src_vnext3), "--json")
             self.assertEqual(p_fail.returncode, 1, p_fail.stdout + p_fail.stderr)
+            d_fail = parse_json_output(p_fail)
+            self.assertTrue(any("AICO:OVERRIDE" in e for e in d_fail["errors"]), d_fail)
+            self.assertFalse(any("ダウングレード" in e for e in d_fail["errors"]), d_fail)
             self.assertEqual(snapshot_tree(repo), snap_corrupt)
 
             # 5. [Finding 005] Non-UTF-8 corrupted enabled optional skill SKILL.md -> fail-closed with ZERO file modifications
@@ -1439,6 +1451,9 @@ def verify(ctx):
             snap_non_utf8 = snapshot_tree(repo)
             p_fail_opt = run_script(repo, "update.py", "--source", str(src_vnext3), "--json")
             self.assertEqual(p_fail_opt.returncode, 1, p_fail_opt.stdout + p_fail_opt.stderr)
+            d_fail_opt = parse_json_output(p_fail_opt)
+            self.assertTrue(any("UTF-8" in e for e in d_fail_opt["errors"]), d_fail_opt)
+            self.assertFalse(any("ダウングレード" in e for e in d_fail_opt["errors"]), d_fail_opt)
             self.assertEqual(snapshot_tree(repo), snap_non_utf8)
 
     def test_upgrade_migrates_legacy_single_file_write_markdown_to_dir_layout(self) -> None:
@@ -1451,40 +1466,42 @@ def verify(ctx):
             "LEGACY_V030_SINGLE_FILE_MARKER\n"
         )
 
-        def _setup_v030_single_file_repo(repo_dir: Path, *, disable_wm: bool = False, overlay_text: str | None = None) -> Path:
-            repo = setup_installed_repo(
-                repo_dir,
-                integration_branch="main",
-                tools="claude,codex,copilot",
-                commit=False,
-            )
-            opt_dir = repo / "management" / "templates" / "optional-skills"
-            shutil.rmtree(opt_dir / "aico-write-markdown")
-            (opt_dir / "aico-write-markdown.md").write_text(legacy_wm_text, encoding="utf-8", newline="\n")
-
-            if overlay_text is not None:
-                ov_dir = repo / "management" / "custom" / "skills"
-                ov_dir.mkdir(parents=True, exist_ok=True)
-                (ov_dir / "aico-write-markdown.md").write_text(overlay_text, encoding="utf-8", newline="\n")
-
-            if disable_wm:
-                p_dis = run_script(repo, "init.py", "--disable-skills", "aico-write-markdown", "--json")
-                self.assertEqual(p_dis.returncode, 0, p_dis.stdout + p_dis.stderr)
-            else:
-                p_sync = run_script(repo, "sync_agents.py", "--json")
-                self.assertEqual(p_sync.returncode, 0, p_sync.stdout + p_sync.stderr)
-
-            m_path = repo / "management" / "aico-manifest.json"
-            m_data = json.loads(m_path.read_text(encoding="utf-8"))
-            m_data["aico_version"] = "0.3.0"
-            m_path.write_text(json.dumps(m_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
-            git(repo, "add", "-A")
-            git(repo, "commit", "-m", "chore: simulate v0.3.0 single-file aico-write-markdown")
-            return repo
-
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)
+            src_v030 = make_source_copy(base / "src_v030", version="0.3.0", strip_git=True)
             src_vnext = make_source_copy(base / "src_v031", version="0.3.1", strip_git=True)
+
+            def _setup_v030_single_file_repo(repo_dir: Path, *, disable_wm: bool = False, overlay_text: str | None = None) -> Path:
+                repo = setup_installed_repo(
+                    repo_dir,
+                    integration_branch="main",
+                    tools="claude,codex,copilot",
+                    source_dir=src_v030,
+                    commit=False,
+                )
+                opt_dir = repo / "management" / "templates" / "optional-skills"
+                shutil.rmtree(opt_dir / "aico-write-markdown")
+                (opt_dir / "aico-write-markdown.md").write_text(legacy_wm_text, encoding="utf-8", newline="\n")
+
+                if overlay_text is not None:
+                    ov_dir = repo / "management" / "custom" / "skills"
+                    ov_dir.mkdir(parents=True, exist_ok=True)
+                    (ov_dir / "aico-write-markdown.md").write_text(overlay_text, encoding="utf-8", newline="\n")
+
+                if disable_wm:
+                    p_dis = run_script(repo, "init.py", "--disable-skills", "aico-write-markdown", "--json")
+                    self.assertEqual(p_dis.returncode, 0, p_dis.stdout + p_dis.stderr)
+                else:
+                    p_sync = run_script(repo, "sync_agents.py", "--json")
+                    self.assertEqual(p_sync.returncode, 0, p_sync.stdout + p_sync.stderr)
+
+                m_path = repo / "management" / "aico-manifest.json"
+                m_data = json.loads(m_path.read_text(encoding="utf-8"))
+                self.assertEqual(m_data["aico_version"], "0.3.0")
+                git(repo, "add", "-A")
+                git(repo, "commit", "-m", "chore: simulate v0.3.0 single-file aico-write-markdown")
+                return repo
+
             expected_skill_bytes = (
                 src_vnext / "template" / "management" / "templates" / "optional-skills" / "aico-write-markdown" / "SKILL.md"
             ).read_bytes()
