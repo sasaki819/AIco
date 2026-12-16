@@ -4,7 +4,9 @@
 
 ## 進行中（active）
 
-該当する記録はない。
+| ID | タイトル | 状態 | フェーズ | 作業ブランチ | 親チケット | 更新日時 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| [20261216-005313-ticket-decouple-lifecycle-tests-from-current-version](20261216-005313-ticket-decouple-lifecycle-tests-from-current-version/index.md) | test_lifecycle.py のアップグレードテストを現在版 aico_version から独立させる | open | drafting / working | feature/20261216-005313-ticket-decouple-lifecycle-tests-from-current-version | - | 2026-12-16 00:53:13 |
 
 ## 完了・中止（closed）
 
