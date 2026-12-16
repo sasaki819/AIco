@@ -19,7 +19,13 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from _lib.agents_sync import CLAUDE_MD_EXPECTED, diagnose_sync
+from _lib.agents_sync import (
+    BYTECODE_CACHE_EXTS,
+    CLAUDE_MD_EXPECTED,
+    FORBIDDEN_SCRIPT_EXTS,
+    diagnose_sync,
+    resolve_all_optional_skills_originals,
+)
 from _lib.cli import EXIT_ERROR, EXIT_OK, AicoError, add_common_args, emit_result, run_cli, to_posix_rel
 from _lib.frontmatter import parse_frontmatter
 from _lib.fs import check_utf8_lf, read_text_utf8
@@ -37,8 +43,6 @@ from _lib.validation import (
     validate_record_frontmatter,
 )
 
-FORBIDDEN_SCRIPT_EXTS = {".py", ".sh", ".bat", ".ps1"}
-BYTECODE_CACHE_EXTS = {".pyc", ".pyo", ".pyd"}
 H2_RE = re.compile(r"^##\s+(.*?)\s*$")
 UNCHECKED_AC_RE = re.compile(r"^\s*[-*]\s+\[\s\]\s*(.*)$")
 FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
@@ -166,6 +170,13 @@ def _is_under_logical_dir(path: Path, directory: Path) -> bool:
 def _sync_error_remediation(error: str, mgmt_rel: str) -> str:
     if f"{mgmt_rel}/custom/skills" in error or "custom/skills/" in error or error.startswith(f"{mgmt_rel}/custom:"):
         return f"{mgmt_rel}/custom/skills/ の該当ファイル（シンボリックリンク・UTF-8/LF・禁止マーカー行）を修正してください"
+    if (
+        f"{mgmt_rel}/templates/optional-skills" in error
+        or "templates/optional-skills" in error
+        or "退避原本" in error
+        or "オプショナルスキル" in error
+    ):
+        return "tools/aico.sh update でテンプレートを復元するか、配布元の template/management/templates/optional-skills/ を確認してください"
     if error.startswith("CLAUDE.md "):
         return "独自内容を AGENTS.md マーカー外へ退避してから tools/aico.sh sync_agents を実行してください"
     return "aico-manifest.json やテンプレートを確認してください"
@@ -207,6 +218,11 @@ def _add_item(
 def main() -> int:
     parser = argparse.ArgumentParser(description="AIco 導入環境の総合診断（7カテゴリ）を実行する")
     parser.add_argument("--strict", action="store_true", help="WARN が1件以上ある場合も終了コード 1 とする")
+    parser.add_argument(
+        "--all-checks",
+        action="store_true",
+        help="--json 出力へ OK 項目を含む全検査項目配列 data.checks を含める",
+    )
     add_common_args(parser, dry_run=False, root=True, allow_non_integration=False)
     args = parser.parse_args()
 
@@ -316,17 +332,18 @@ def main() -> int:
                     )
 
     opt_tpl_dir = ctx.management_root / "templates" / "optional-skills"
-    for opt_skill in OPTIONAL_SKILLS:
-        opt_tpl = opt_tpl_dir / f"{opt_skill}.md"
-        if not opt_tpl.is_file():
-            cat2_issue = True
-            _add_item(
-                checks,
-                cat,
-                "ERROR",
-                f"オプショナルスキルの退避原本が存在しません: {to_posix_rel(opt_tpl, ctx.repo_root)}",
-                "tools/aico.sh update でテンプレートを復元するか、配布元の template/management/templates/optional-skills/ を確認してください",
-            )
+    _, opt_tpl_errors = resolve_all_optional_skills_originals(
+        opt_tpl_dir, ctx.repo_root, OPTIONAL_SKILLS, check_encoding=True
+    )
+    for opt_err in opt_tpl_errors:
+        cat2_issue = True
+        _add_item(
+            checks,
+            cat,
+            "ERROR",
+            opt_err,
+            "tools/aico.sh update でテンプレートを復元するか、配布元の template/management/templates/optional-skills/ を確認してください",
+        )
 
     if not cat2_issue:
         _add_item(checks, cat, "OK", "aico-manifest.json・worker_models および optional_skills は妥当です")
@@ -456,7 +473,10 @@ def main() -> int:
     if skills_root.is_dir():
         for sd in sorted(p for p in skills_root.iterdir() if p.is_dir()):
             skill_md = sd / "SKILL.md"
-            rel_skill = to_posix_rel(skill_md, ctx.repo_root)
+            try:
+                rel_skill = skill_md.relative_to(ctx.repo_root).as_posix()
+            except ValueError:
+                rel_skill = to_posix_rel(skill_md, ctx.repo_root)
             if not skill_md.is_file():
                 cat4_issue = True
                 _add_item(checks, cat, "ERROR", f"SKILL.md が存在しません: {rel_skill}")
@@ -909,17 +929,31 @@ def main() -> int:
         overall_status = "ok"
         exit_code = EXIT_OK
 
+    remediations: dict[str, str] = {}
+    for c in checks:
+        if c["level"] in ("WARN", "ERROR"):
+            rem = str(c.get("remediation", "")).strip()
+            if rem:
+                key = f"[{c['category']}] {c['message']}"
+                remediations.setdefault(key, rem)
+
+    data: dict[str, Any] = {
+        "strict": args.strict,
+        "summary": {"ok": ok_count, "warn": len(warn_msgs), "error": len(error_msgs)},
+    }
+    if remediations:
+        data["remediations"] = remediations
+    if args.all_checks:
+        data["checks"] = checks
+
     return emit_result(
         as_json=args.as_json,
+        pretty=args.pretty,
         status=overall_status,
         text="\n".join(lines),
         warnings=warn_msgs,
         errors=error_msgs,
-        data={
-            "strict": args.strict,
-            "summary": {"ok": ok_count, "warn": len(warn_msgs), "error": len(error_msgs)},
-            "checks": checks,
-        },
+        data=data,
         exit_code=exit_code,
     )
 

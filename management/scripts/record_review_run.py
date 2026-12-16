@@ -167,6 +167,7 @@ def main() -> int:
     prefix = "[DRY-RUN] 追記予定" if args.dry_run else "追記完了"
     return emit_result(
         as_json=args.as_json,
+        pretty=args.pretty,
         status="ok",
         text=f"{prefix}: {rel_idx} ({phase_cell} / round{round_num} / {KIND_LABEL[args.kind]})",
         record_id=target.record_id,

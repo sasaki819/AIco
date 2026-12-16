@@ -38,9 +38,9 @@ AIco のバージョン履歴を記録する。バージョニングはセマン
 ### 検証済み環境および未確認環境
 
 * **検証済み環境**
-  * **Linux（段階 2 事前検証）**：Python 3.13.18（`uv run` 実行環境、システム `python3` 3.14.4） / `uv` 0.13.8 / Git 2.53.0（自動テスト **81/81 OK**（51.477s）。段階 3 自己適用・`doctor --strict`・自己適用後テストは手順 4 実施後に実測値へ差し替える）
+  * **Linux**：Python 3.13.18（`uv run` 実行環境、システム `python3` 3.14.4） / `uv` 0.13.8 / Git 2.53.0（自動テスト **81/81 OK**［事前 51.477s / 自己適用後 51.580s］、AIco 本体への `v0.3.0` → `v0.4.0` ドッグフーディング自己適用および `tools/aico.sh doctor --strict` **`OK=9 / WARN=0 / ERROR=0`**）
+  * **Windows 11（PowerShell / `core.autocrlf=true`）**：Python 3.15.2 / `uv` 0.13.10 / Git 2.56.1.windows.1（管理者権限：自動テスト **81/81 OK**［313.906s］、通常ユーザー権限 `gsudo -i Medium`・開発者モード OFF：全 81 テスト実行 **`OK (skipped=19)`**［321.558s、`subTest` 含む既知の `WinError 1314` シンボリックリンク作成権限スキップのみ］、`tools\aico.bat doctor --strict` **`OK=9 / WARN=0 / ERROR=0`**）
 * **未確認環境**
-  * **Windows 11（PowerShell / `core.autocrlf=true`）**：手順 4 にて管理者権限・通常ユーザー権限（`gsudo -i Medium`）および `tools\aico.bat doctor --strict` を検証予定（手順 4 実施後に実測値とともに検証済み環境へ反映する）
   * macOS 実機での動作確認
   * 各 AI ツール実機（Claude Code / Codex / Antigravity / GitHub Copilot）すべてを横断したワーカー委譲・同期資産の網羅的実機確認
 

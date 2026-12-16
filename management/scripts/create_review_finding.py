@@ -184,6 +184,7 @@ def main() -> int:
     prefix = "[DRY-RUN] 作成予定" if args.dry_run else "作成完了"
     return emit_result(
         as_json=args.as_json,
+        pretty=args.pretty,
         status="ok",
         text=f"{prefix}: {rel_out} (id={finding_id})",
         record_id=finding_id,

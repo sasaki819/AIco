@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
+from typing import Any
 
 sys.dont_write_bytecode = True
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -48,6 +49,11 @@ def main() -> int:
         "--committed-only",
         action="store_true",
         help="コミット済み差分（<base>...HEAD）のみを対象とする（未コミット変更を除外）",
+    )
+    parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="--json 出力へ変更ファイル詳細配列 data.entries を含める",
     )
     add_common_args(parser, dry_run=True, root=True, allow_non_integration=False)
     args = parser.parse_args()
@@ -111,22 +117,31 @@ def main() -> int:
     else:
         msg = f"変更なし: {rel_path} (変更資産: {len(entries)}件)"
 
+    counts: dict[str, int] = {"A": 0, "M": 0, "D": 0, "R": 0}
+    for e in entries:
+        counts[e.status] = counts.get(e.status, 0) + 1
+
+    data: dict[str, Any] = {
+        "base_branch": base_branch,
+        "current_branch": current_branch,
+        "includes_uncommitted": include_uncommitted,
+        "count": len(entries),
+        "counts": counts,
+        "dry_run": args.dry_run,
+    }
+    if args.dry_run or args.verbose:
+        data["entries"] = [{"status": e.status, "path": e.path} for e in entries]
+
     return emit_result(
         as_json=args.as_json,
+        pretty=args.pretty,
         status="warn" if warnings else "ok",
         text=msg,
         record_id=ticket.record_id,
         path=rel_path,
         changed_files=changed,
         warnings=warnings,
-        data={
-            "base_branch": base_branch,
-            "current_branch": current_branch,
-            "includes_uncommitted": include_uncommitted,
-            "count": len(entries),
-            "entries": [{"status": e.status, "path": e.path} for e in entries],
-            "dry_run": args.dry_run,
-        },
+        data=data,
     )
 
 

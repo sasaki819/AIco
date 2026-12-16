@@ -11,16 +11,12 @@ description: 未選別（open）のレビュー指摘を人間へ提示し、人
 
 ## 入力
 
-* 対象チケット ID または Runbook 実施記録 ID（省略可）
-* 対象 ID の指定が省略された場合は、以下の3段階フォールバックで解決する。
-1. ユーザーの明示指定（ID・`slug`・パス）。
-2. `uv run <管理ルート>/scripts/ticket_status.py --json` による現在の Git ブランチと `branch` 属性の照合。
-3. 自動特定できない場合は該当状態の候補一覧を提示して人間に選択してもらう。
+- 対象チケット ID または Runbook 実施記録 ID（省略可）
 
 ## 前提条件
 
-* **チケット対象時**：作業ブランチ上であること、`status: in-progress`・`phase_status: triaging` であること。
-* **Runbook 実施記録対象時**：統合ブランチ上であること、`review/findings/` に `status: open` の指摘が存在すること。
+- **チケット対象時**：作業ブランチ上であること、`status: in-progress`・`phase_status: triaging` であること。
+- **Runbook 実施記録対象時**：統合ブランチ上であること、`review/findings/` に `status: open` の指摘が存在すること。
 
 ## 手順
 
@@ -35,11 +31,11 @@ description: 未選別（open）のレビュー指摘を人間へ提示し、人
 
 ## 完了条件と状態更新
 
-* すべての `open` 指摘に人間の採否判断が記録され、`review/index.md` が更新されていること。
-* チケット対象時：採用あり → `<phase> / fixing`、全件見送り → 合意した次フェーズ `working`（`closing` 時は `status: done` / `closing / done`）。
-* Runbook 実施記録対象時：各指摘の `status` 更新のみ。
+- すべての `open` 指摘に人間の採否判断が記録され、`review/index.md` が更新されていること。
+- チケット対象時：採用あり → `<phase> / fixing`、全件見送り → 合意した次フェーズ `working`（`closing` 時は `status: done` / `closing / done`）。
+- Runbook 実施記録対象時：各指摘の `status` 更新のみ。
 
 ## 報告形式
 
-* 採用件数・見送り件数および各指摘の判断一覧
-* 更新後の状態と、次のアクションを `AGENTS.md` の選択肢提示ルールに沿って案内する（採用ありなら `aico-review-fix`、全件見送りなら次フェーズ進行）
+- 採用件数・見送り件数および各指摘の判断一覧
+- 更新後の状態と、次のアクションを `AGENTS.md` の選択肢提示ルールに沿って案内する（採用ありなら `aico-review-fix`、全件見送りなら次フェーズ進行）

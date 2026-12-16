@@ -295,6 +295,7 @@ def validate_manifest(data: dict[str, Any]) -> tuple[list[str], list[str]]:
         if not isinstance(wm, dict):
             errors.append("worker_models はオブジェクトである必要があります")
         else:
+            unset_counts: dict[str, int] = {}
             for tool in ALLOWED_TOOLS:
                 t_cfg = wm.get(tool)
                 if not isinstance(t_cfg, dict):
@@ -312,9 +313,7 @@ def validate_manifest(data: dict[str, Any]) -> tuple[list[str], list[str]]:
                             f"worker_models.{tool}.{level}.model は文字列キーとして必須です"
                         )
                     elif tool in enabled_tools and l_cfg["model"].strip() == "":
-                        warnings.append(
-                            f"worker_models.{tool}.{level}.model が未設定（空文字）です"
-                        )
+                        unset_counts[tool] = unset_counts.get(tool, 0) + 1
                     if "effort" not in l_cfg or not isinstance(l_cfg["effort"], str):
                         errors.append(
                             f"worker_models.{tool}.{level}.effort は文字列キーとして必須です"
@@ -324,9 +323,16 @@ def validate_manifest(data: dict[str, Any]) -> tuple[list[str], list[str]]:
                         and tool in EFFORT_SUPPORTED_TOOLS
                         and l_cfg["effort"].strip() == ""
                     ):
-                        warnings.append(
-                            f"worker_models.{tool}.{level}.effort が未設定（空文字）です"
-                        )
+                        unset_counts[tool] = unset_counts.get(tool, 0) + 1
+            if unset_counts:
+                total_unset = sum(unset_counts.values())
+                breakdown = ", ".join(
+                    f"{t}: {unset_counts[t]}" for t in ALLOWED_TOOLS if t in unset_counts
+                )
+                warnings.append(
+                    f"worker_models に未設定項目が {total_unset} 件あります"
+                    f"（{breakdown}。空欄のまま各ツールの既定モデルで動作します）"
+                )
 
     return errors, warnings
 
