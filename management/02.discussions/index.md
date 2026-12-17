@@ -4,6 +4,7 @@
 
 | ID | タイトル | 状態 | 更新日時 |
 | :--- | :--- | :--- | :--- |
+| [20261216-225552-discussion-unified-cli-entrypoint](20261216-225552-discussion-unified-cli-entrypoint.md) | OS共通の単一エントリポイント化と既存ラッパー移行方針の検討 | done | 2026-12-17 02:59:43 |
 | [20261208-135810-discussion-context-window-and-subagent-usage](20261208-135810-discussion-context-window-and-subagent-usage.md) | コンテキストウィンドウ圧迫要因とサブエージェント活用方針の検討 | done | 2026-12-11 08:08:17 |
 | [20261205-204527-discussion-git-rebase-and-index-conflict-handling](20261205-204527-discussion-git-rebase-and-index-conflict-handling.md) | Git リベース・マージ時の AIco 管理一覧競合解消と運用方針の検討 | in-progress | 2026-12-05 20:45:27 |
 | [20261204-225211-discussion-progress-choice-presentation](20261204-225211-discussion-progress-choice-presentation.md) | 進行案内における選択肢の提示方式 | done | 2026-12-04 22:52:56 |

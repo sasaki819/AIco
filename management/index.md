@@ -8,9 +8,9 @@
 
 | 区分 | 件数（状態内訳） | 一覧 |
 | :--- | :--- | :--- |
-| 議事録 | active: 1 / closed: 7 | [02.discussions/index.md](02.discussions/index.md) |
+| 議事録 | active: 1 / closed: 8 | [02.discussions/index.md](02.discussions/index.md) |
 | ADR | accepted: 3 / open: 0 / その他: 0 | [03.adr/index.md](03.adr/index.md) |
-| チケット | active: 0 / closed: 14 | [04.tickets/index.md](04.tickets/index.md) |
+| チケット | active: 1 / closed: 14 | [04.tickets/index.md](04.tickets/index.md) |
 | Runbook | 2件 | [05.runbooks/index.md](05.runbooks/index.md) |
 
 <!-- AICO:AUTO:END:summary -->
@@ -19,6 +19,8 @@
 
 <!-- AICO:AUTO:BEGIN:active-tickets -->
 
-該当する記録はない。
+| ID | タイトル | 状態 | フェーズ | 作業ブランチ | 更新日時 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| [20261217-025943-ticket-unify-aico-cli-wrapper-entrypoint](04.tickets/20261217-025943-ticket-unify-aico-cli-wrapper-entrypoint/index.md) | 人用ラッパーを tools/aico と tools/aico.bat へ統一し既存 aico.sh から移行する | open | drafting / working | feature/20261217-025943-ticket-unify-aico-cli-wrapper-entrypoint | 2026-12-17 02:59:43 |
 
 <!-- AICO:AUTO:END:active-tickets -->

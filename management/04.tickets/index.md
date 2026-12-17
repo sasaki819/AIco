@@ -4,7 +4,9 @@
 
 ## 進行中（active）
 
-該当する記録はない。
+| ID | タイトル | 状態 | フェーズ | 作業ブランチ | 親チケット | 更新日時 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| [20261217-025943-ticket-unify-aico-cli-wrapper-entrypoint](20261217-025943-ticket-unify-aico-cli-wrapper-entrypoint/index.md) | 人用ラッパーを tools/aico と tools/aico.bat へ統一し既存 aico.sh から移行する | open | drafting / working | feature/20261217-025943-ticket-unify-aico-cli-wrapper-entrypoint | - | 2026-12-17 02:59:43 |
 
 ## 完了・中止（closed）
 
