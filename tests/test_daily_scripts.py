@@ -2512,6 +2512,144 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
             self.assertIn(a2["path"], d_sup["changed_files"])
             self.assertIn(a1["path"], d_sup["changed_files"])
 
+    def test_doctor_root_gitattributes_and_wrapper_eol_checks(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = setup_installed_repo(base / "ga_doc_proj", integration_branch="main", tools="claude")
+            m_path = repo / "management" / "aico-manifest.json"
+            m = json.loads(m_path.read_text(encoding="utf-8"))
+            for lvl in ("high", "middle", "low"):
+                m["worker_models"]["claude"][lvl]["model"] = f"claude-{lvl}"
+                m["worker_models"]["claude"][lvl]["effort"] = "medium"
+            m_path.write_text(json.dumps(m, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+            self.assertEqual(run_script(repo, "sync_agents.py").returncode, 0)
+            git(repo, "add", "-A")
+            git(repo, "commit", "-m", "chore: configure worker_models and commit .gitattributes")
+
+            # 1. Baseline passes doctor --strict cleanly (when uv is present)
+            p_ok = run_script(repo, "doctor.py", "--strict", "--json")
+            d_ok = parse_json_output(p_ok)
+            if shutil.which("uv") is not None:
+                self.assertEqual(p_ok.returncode, 0, d_ok)
+                self.assertEqual(d_ok["warnings"], [])
+                self.assertEqual(d_ok["errors"], [])
+
+            # 2. Missing .gitattributes (removed from working tree and index) -> WARN for both tools/aico (lf) and tools/aico.bat (crlf)
+            ga_path = repo / ".gitattributes"
+            orig_ga_bytes = ga_path.read_bytes()
+            git(repo, "rm", ".gitattributes")
+            p_miss = run_script(repo, "doctor.py", "--strict", "--json")
+            d_miss = parse_json_output(p_miss)
+            self.assertEqual(p_miss.returncode, 1)
+            self.assertEqual(d_miss["errors"], [])
+            self.assertTrue(any("tools/aico の Git eol 属性" in w for w in d_miss["warnings"]), d_miss["warnings"])
+            self.assertTrue(any("tools/aico.bat の Git eol 属性" in w for w in d_miss["warnings"]), d_miss["warnings"])
+            git(repo, "checkout", "HEAD", "--", ".gitattributes")
+
+            # 3. Trailing override after # AICO:END (eol=crlf or binary/text=unset) -> WARN caught via git check-attr
+            ga_path.write_text(
+                orig_ga_bytes.decode("utf-8") + "\n/tools/aico text eol=crlf\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            p_ovr = run_script(repo, "doctor.py", "--strict", "--json")
+            d_ovr = parse_json_output(p_ovr)
+            self.assertEqual(p_ovr.returncode, 1)
+            self.assertTrue(any("tools/aico の Git eol 属性" in w and "crlf" in w for w in d_ovr["warnings"]), d_ovr)
+
+            ga_path.write_text(
+                orig_ga_bytes.decode("utf-8") + "\n/tools/aico binary\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            p_bin = run_script(repo, "doctor.py", "--strict", "--json")
+            d_bin = parse_json_output(p_bin)
+            self.assertEqual(p_bin.returncode, 1)
+            bin_warns = [w for w in d_bin["warnings"] if "tools/aico の Git eol 属性" in w and "text=unset" in w]
+            self.assertEqual(len(bin_warns), 1, d_bin["warnings"])
+            bin_rem = d_bin["data"]["remediations"][bin_warns[0]]
+            self.assertIn("tools/.gitattributes", bin_rem)
+            self.assertIn(".git/info/attributes", bin_rem)
+            self.assertIn("core.attributesfile", bin_rem)
+
+            # 4. Manual .gitattributes without # AICO:BEGIN markers is allowed and passes
+            ga_path.write_text("/tools/aico text eol=lf\n/tools/aico.bat text eol=crlf\n", encoding="utf-8", newline="\n")
+            p_man = run_script(repo, "doctor.py", "--strict", "--json")
+            if shutil.which("uv") is not None:
+                self.assertEqual(p_man.returncode, 0, parse_json_output(p_man))
+
+            # 5. Git index i/crlf on tools/aico -> WARN with git add --renormalize remediation
+            aico_path = repo / "tools" / "aico"
+            orig_aico_bytes = aico_path.read_bytes()
+            git(repo, "rm", "-f", ".gitattributes")
+            aico_path.write_bytes(orig_aico_bytes.replace(b"\n", b"\r\n"))
+            git(repo, "-c", "core.autocrlf=false", "add", "tools/aico")
+            git(repo, "commit", "-m", "chore: accidentally commit CRLF tools/aico")
+            ga_path.write_bytes(orig_ga_bytes)
+            aico_path.write_bytes(orig_aico_bytes)
+            p_idx = run_script(repo, "doctor.py", "--strict", "--json")
+            d_idx = parse_json_output(p_idx)
+            self.assertEqual(p_idx.returncode, 1)
+            idx_warns = [w for w in d_idx["warnings"] if "Git インデックス上の tools/aico" in w]
+            self.assertEqual(len(idx_warns), 1, d_idx["warnings"])
+            self.assertIn("git add --renormalize tools/aico", d_idx["data"]["remediations"][idx_warns[0]])
+
+            git(repo, "add", "--renormalize", "tools/aico")
+            git(repo, "add", ".gitattributes")
+            git(repo, "commit", "-m", "chore: renormalize tools/aico to LF")
+            p_renorm = run_script(repo, "doctor.py", "--strict", "--json")
+            d_renorm = parse_json_output(p_renorm)
+            self.assertFalse(any("Git インデックス上の tools/aico" in w for w in d_renorm["warnings"]), d_renorm["warnings"])
+            if shutil.which("uv") is not None:
+                self.assertEqual(p_renorm.returncode, 0, d_renorm)
+
+            # 6. Working tree CRLF/BOM on tools/aico -> ERROR; non-CRLF/BOM on tools/aico.bat -> WARN
+            aico_path.write_bytes(b"\xef\xbb\xbf" + orig_aico_bytes.replace(b"\n", b"\r\n"))
+            bat_path = repo / "tools" / "aico.bat"
+            orig_bat_bytes = bat_path.read_bytes()
+            bat_path.write_bytes(b"\xef\xbb\xbf" + orig_bat_bytes.replace(b"\r\n", b"\n"))
+            p_eol = run_script(repo, "doctor.py", "--json")
+            d_eol = parse_json_output(p_eol)
+            self.assertEqual(p_eol.returncode, 1)
+            aico_errs = [e for e in d_eol["errors"] if "tools/aico に" in e and "POSIX sh" in e]
+            self.assertEqual(len(aico_errs), 1, d_eol["errors"])
+            aico_rem = d_eol["data"]["remediations"][aico_errs[0]]
+            self.assertIn("git add --renormalize tools/aico", aico_rem)
+            self.assertIn("tools\\aico.bat update", aico_rem)
+            self.assertTrue(aico_rem.startswith("UTF-8（BOM なし）・LF へ変換"), aico_rem)
+            self.assertTrue(any("tools/aico.bat の文字コード・改行形式" in w for w in d_eol["warnings"]), d_eol["warnings"])
+            aico_path.write_bytes(orig_aico_bytes)
+            bat_path.write_bytes(orig_bat_bytes)
+
+            # 7. Broken # AICO: markers in .gitattributes -> Category 5 ERROR; BOM -> Category 3 ERROR (no double error)
+            ga_path.write_text("# AICO:BEGIN\n/tools/aico text eol=lf\n", encoding="utf-8", newline="\n")
+            p_brk = run_script(repo, "doctor.py", "--json")
+            d_brk = parse_json_output(p_brk)
+            self.assertEqual(p_brk.returncode, 1)
+            self.assertTrue(any(e.startswith("[マーカー整合] .gitattributes:") for e in d_brk["errors"]), d_brk["errors"])
+
+            ga_path.write_bytes(b"\xef\xbb\xbf" + orig_ga_bytes)
+            p_bom = run_script(repo, "doctor.py", "--json")
+            d_bom = parse_json_output(p_bom)
+            self.assertEqual(p_bom.returncode, 1)
+            self.assertTrue(any("UTF-8 BOM" in e and ".gitattributes" in e for e in d_bom["errors"]), d_bom["errors"])
+            self.assertFalse(any(e.startswith("[マーカー整合] .gitattributes:") for e in d_bom["errors"]), d_bom["errors"])
+
+    def test_doctor_rejects_symlink_gitattributes_with_skip(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = setup_installed_repo(base / "ga_sym_doc", integration_branch="main", tools="claude")
+            ga_path = repo / ".gitattributes"
+            ga_path.unlink()
+            outside = base / "outside_ga"
+            outside.write_text("# AICO:BEGIN\n/tools/aico text eol=lf\n# AICO:END\n", encoding="utf-8", newline="\n")
+            create_symlink_or_skip(self, ga_path, outside)
+
+            p_sym = run_script(repo, "doctor.py", "--json")
+            d_sym = parse_json_output(p_sym)
+            self.assertEqual(p_sym.returncode, 1)
+            self.assertTrue(any(".gitattributes が通常ファイルではありません" in e for e in d_sym["errors"]), d_sym)
+
 
 if __name__ == "__main__":
     unittest.main()

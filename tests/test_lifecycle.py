@@ -1108,7 +1108,7 @@ def verify(ctx):
             for p in tpl_root.rglob("*"):
                 if not p.is_file():
                     continue
-                if p.suffix.lower() in {".md", ".py", ".json", ".sh", ".toml"} or p.name in {".gitignore", "aico"}:
+                if p.suffix.lower() in {".md", ".py", ".json", ".sh", ".toml"} or p.name in {".gitignore", ".gitattributes", "aico"}:
                     txt = p.read_text(encoding="utf-8").replace("\r\n", "\n").replace("\r", "\n")
                     p.write_bytes(txt.replace("\n", "\r\n").encode("utf-8"))
                 elif p.suffix.lower() == ".bat":
@@ -1121,6 +1121,7 @@ def verify(ctx):
                     if p.is_file() and (p.suffix.lower() in {".md", ".py", ".json", ".sh", ".toml"} or p.name == ".gitignore"):
                         self.assertNotIn(b"\r", p.read_bytes(), f"CRLF leaked into {p}")
             self.assertNotIn(b"\r", (repo_dir / "AGENTS.md").read_bytes())
+            self.assertNotIn(b"\r", (repo_dir / ".gitattributes").read_bytes())
             self.assertNotIn(b"\r", (repo_dir / "tools" / "aico").read_bytes())
             bat_raw = (repo_dir / "tools" / "aico.bat").read_bytes()
             self.assertIn(b"\r\n", bat_raw)
@@ -2422,6 +2423,256 @@ def verify(ctx):
             p5 = run_script(repo_brk_aico, "update.py", "--source", str(src_v2), "--json")
             self.assertEqual(p5.returncode, 0, p5.stdout + p5.stderr)
             self.assertTrue((repo_brk_aico / "tools" / "aico").is_file() and not (repo_brk_aico / "tools" / "aico").is_symlink())
+
+    def test_install_root_gitattributes_lifecycle_and_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            src = make_source_copy(base / "src_ga_inst", version="0.5.0", strip_git=True)
+
+            # 1. --dry-run reports .gitattributes without writing; real install creates UTF-8/LF .gitattributes
+            repo_new = init_git_repo(base / "proj_ga_new", default_branch="main")
+            snap_new = snapshot_tree(repo_new)
+            p_dry = run_cmd([sys.executable, str(INSTALLER_DIR / "install.py"), "--source", str(src), "--dry-run", "--json"], repo_new)
+            self.assertEqual(p_dry.returncode, 0, p_dry.stdout + p_dry.stderr)
+            d_dry = parse_json_output(p_dry)
+            self.assertIn(".gitattributes", d_dry["changed_files"])
+            self.assertEqual(d_dry["data"]["gitattributes_mode"], "created")
+            self.assertEqual(snapshot_tree(repo_new), snap_new)
+            self.assertFalse((repo_new / ".gitattributes").exists())
+
+            p_inst = run_cmd([sys.executable, str(INSTALLER_DIR / "install.py"), "--source", str(src), "--json"], repo_new)
+            self.assertEqual(p_inst.returncode, 0, p_inst.stdout + p_inst.stderr)
+            d_inst = parse_json_output(p_inst)
+            self.assertIn(".gitattributes", d_inst["changed_files"])
+            self.assertEqual(d_inst["data"]["gitattributes_mode"], "created")
+            ga_bytes = (repo_new / ".gitattributes").read_bytes()
+            self.assertNotIn(b"\r", ga_bytes)
+            self.assertEqual(
+                ga_bytes.decode("utf-8"),
+                "# AICO:BEGIN\n/tools/aico text eol=lf\n/tools/aico.bat text eol=crlf\n# AICO:END\n",
+            )
+
+            # 2. Existing .gitattributes (CRLF, no markers) preserves outer rules, appends block, normalizes LF
+            repo_ext = init_git_repo(base / "proj_ga_ext", default_branch="main")
+            (repo_ext / ".gitattributes").write_bytes(b"* text=auto\r\n*.png binary\r\n")
+            git(repo_ext, "add", ".")
+            git(repo_ext, "commit", "-m", "chore: existing gitattributes")
+            p_app = run_cmd([sys.executable, str(INSTALLER_DIR / "install.py"), "--source", str(src), "--json"], repo_ext)
+            self.assertEqual(p_app.returncode, 0, p_app.stdout + p_app.stderr)
+            d_app = parse_json_output(p_app)
+            self.assertEqual(d_app["data"]["gitattributes_mode"], "appended")
+            app_bytes = (repo_ext / ".gitattributes").read_bytes()
+            self.assertNotIn(b"\r", app_bytes)
+            self.assertEqual(
+                app_bytes.decode("utf-8"),
+                "* text=auto\n*.png binary\n\n# AICO:BEGIN\n/tools/aico text eol=lf\n/tools/aico.bat text eol=crlf\n# AICO:END\n",
+            )
+
+            # 3. Existing # AICO:BEGIN, broken marker, UTF-8 BOM, directory, missing source -> fail-closed zero writes
+            bad_targets = [
+                ("already_managed", b"# AICO:BEGIN\n/tools/aico text eol=lf\n# AICO:END\n"),
+                ("broken_marker", b"# AICO:BEGIN\n/tools/aico text eol=lf\n"),
+                ("bom_file", b"\xef\xbb\xbf* text=auto\n"),
+            ]
+            for name, raw_bytes in bad_targets:
+                with self.subTest(case=name):
+                    r_bad = init_git_repo(base / f"proj_{name}", default_branch="main")
+                    (r_bad / ".gitattributes").write_bytes(raw_bytes)
+                    git(r_bad, "add", ".")
+                    git(r_bad, "commit", "-m", f"chore: {name}")
+                    snap_bad = snapshot_tree(r_bad)
+                    p_err = run_cmd([sys.executable, str(INSTALLER_DIR / "install.py"), "--source", str(src), "--json"], r_bad)
+                    self.assertEqual(p_err.returncode, 1)
+                    self.assertEqual(snapshot_tree(r_bad), snap_bad)
+                    self.assertFalse((r_bad / "management").exists())
+
+            r_dir = init_git_repo(base / "proj_ga_dir", default_branch="main")
+            (r_dir / ".gitattributes").mkdir()
+            (r_dir / ".gitattributes" / "keep.txt").write_text("x\n", encoding="utf-8", newline="\n")
+            snap_dir = snapshot_tree(r_dir)
+            p_dir = run_cmd(
+                [sys.executable, str(INSTALLER_DIR / "install.py"), "--source", str(src), "--allow-dirty", "--json"],
+                r_dir,
+            )
+            self.assertEqual(p_dir.returncode, 1)
+            self.assertEqual(snapshot_tree(r_dir), snap_dir)
+            self.assertFalse((r_dir / "management").exists())
+
+            src_miss = base / "src_ga_miss"
+            shutil.copytree(src, src_miss)
+            (src_miss / "template" / ".gitattributes").unlink()
+            r_miss = init_git_repo(base / "proj_src_ga_miss", default_branch="main")
+            snap_miss = snapshot_tree(r_miss)
+            p_miss = run_cmd([sys.executable, str(INSTALLER_DIR / "install.py"), "--source", str(src_miss), "--json"], r_miss)
+            self.assertEqual(p_miss.returncode, 1)
+            self.assertEqual(snapshot_tree(r_miss), snap_miss)
+
+    def test_install_root_gitattributes_symlink_guards_with_skip(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            src = make_source_copy(base / "src_ga_sym", version="0.5.0", strip_git=True)
+
+            repo_sym = init_git_repo(base / "proj_ga_target_sym", default_branch="main")
+            outside = base / "outside_ga"
+            outside.write_text("* text=auto\n", encoding="utf-8", newline="\n")
+            create_symlink_or_skip(self, repo_sym / ".gitattributes", outside)
+            snap_sym = snapshot_tree(repo_sym)
+            p_err = run_cmd(
+                [sys.executable, str(INSTALLER_DIR / "install.py"), "--source", str(src), "--allow-dirty", "--json"],
+                repo_sym,
+            )
+            self.assertEqual(p_err.returncode, 1)
+            self.assertEqual(snapshot_tree(repo_sym), snap_sym)
+            self.assertFalse((repo_sym / "management").exists())
+
+            src_sym = base / "src_ga_tpl_sym"
+            shutil.copytree(src, src_sym)
+            (src_sym / "template" / ".gitattributes").unlink()
+            create_symlink_or_skip(self, src_sym / "template" / ".gitattributes", outside)
+            repo_clean = init_git_repo(base / "proj_ga_src_sym", default_branch="main")
+            snap_clean = snapshot_tree(repo_clean)
+            p_src_err = run_cmd([sys.executable, str(INSTALLER_DIR / "install.py"), "--source", str(src_sym), "--json"], repo_clean)
+            self.assertEqual(p_src_err.returncode, 1)
+            self.assertEqual(snapshot_tree(repo_clean), snap_clean)
+
+    def test_upgrade_root_gitattributes_lifecycle_and_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            src_new = make_source_copy(base / "src_ga_new", version="0.5.1", strip_git=True)
+
+            # 1. Legacy install without .gitattributes -> --dry-run reports it, upgrade creates it, re-run skips
+            repo_none = setup_installed_repo(
+                base / "upg_ga_none", integration_branch="main", tools="claude", source_dir=src_new, commit=False
+            )
+            (repo_none / ".gitattributes").unlink()
+            m_p = repo_none / "management" / "aico-manifest.json"
+            m_d = json.loads(m_p.read_text(encoding="utf-8"))
+            m_d["aico_version"] = "0.5.0"
+            m_p.write_text(json.dumps(m_d, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+            git(repo_none, "add", "-A")
+            git(repo_none, "commit", "-m", "chore: simulate v0.5.0 without .gitattributes")
+
+            snap_none = snapshot_tree(repo_none)
+            p_dry = run_script(repo_none, "update.py", "--source", str(src_new), "--dry-run", "--json")
+            self.assertEqual(p_dry.returncode, 0, p_dry.stdout + p_dry.stderr)
+            self.assertIn(".gitattributes", parse_json_output(p_dry)["changed_files"])
+            self.assertEqual(snapshot_tree(repo_none), snap_none)
+
+            p_upg = run_script(repo_none, "update.py", "--source", str(src_new), "--json")
+            self.assertEqual(p_upg.returncode, 0, p_upg.stdout + p_upg.stderr)
+            self.assertIn(".gitattributes", parse_json_output(p_upg)["changed_files"])
+            self.assertTrue((repo_none / ".gitattributes").is_file())
+            git(repo_none, "add", "-A")
+            git(repo_none, "commit", "-m", "chore: upgraded to 0.5.1")
+
+            p_same = run_script(repo_none, "update.py", "--source", str(src_new), "--json")
+            self.assertEqual(p_same.returncode, 0, p_same.stdout + p_same.stderr)
+            self.assertEqual(parse_json_output(p_same)["changed_files"], [])
+
+            # 2. Existing .gitattributes without markers -> preserves outside rules and appends block
+            repo_ext = setup_installed_repo(
+                base / "upg_ga_ext", integration_branch="main", tools="claude", source_dir=src_new, commit=False
+            )
+            (repo_ext / ".gitattributes").write_text("* text=auto\n*.bin binary\n", encoding="utf-8", newline="\n")
+            m_p2 = repo_ext / "management" / "aico-manifest.json"
+            m_d2 = json.loads(m_p2.read_text(encoding="utf-8"))
+            m_d2["aico_version"] = "0.5.0"
+            m_p2.write_text(json.dumps(m_d2, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+            git(repo_ext, "add", "-A")
+            git(repo_ext, "commit", "-m", "chore: simulate custom .gitattributes")
+
+            p_upg2 = run_script(repo_ext, "update.py", "--source", str(src_new), "--json")
+            self.assertEqual(p_upg2.returncode, 0, p_upg2.stdout + p_upg2.stderr)
+            self.assertEqual(
+                (repo_ext / ".gitattributes").read_text(encoding="utf-8"),
+                "* text=auto\n*.bin binary\n\n# AICO:BEGIN\n/tools/aico text eol=lf\n/tools/aico.bat text eol=crlf\n# AICO:END\n",
+            )
+
+            # 3. Existing # AICO:BEGIN〜END with pre- and post-marker rules -> replaces only inside markers
+            repo_mid = setup_installed_repo(
+                base / "upg_ga_mid", integration_branch="main", tools="claude", source_dir=src_new, commit=False
+            )
+            (repo_mid / ".gitattributes").write_text(
+                "*.md text eol=lf\n\n# AICO:BEGIN\n/tools/aico.sh text eol=lf\n# AICO:END\n\n*.png binary\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            m_p3 = repo_mid / "management" / "aico-manifest.json"
+            m_d3 = json.loads(m_p3.read_text(encoding="utf-8"))
+            m_d3["aico_version"] = "0.5.0"
+            m_p3.write_text(json.dumps(m_d3, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+            git(repo_mid, "add", "-A")
+            git(repo_mid, "commit", "-m", "chore: simulate old managed block with surrounding custom rules")
+
+            p_upg3 = run_script(repo_mid, "update.py", "--source", str(src_new), "--json")
+            self.assertEqual(p_upg3.returncode, 0, p_upg3.stdout + p_upg3.stderr)
+            self.assertEqual(
+                (repo_mid / ".gitattributes").read_text(encoding="utf-8"),
+                "*.md text eol=lf\n\n# AICO:BEGIN\n/tools/aico text eol=lf\n/tools/aico.bat text eol=crlf\n# AICO:END\n\n*.png binary\n",
+            )
+
+            # 4. Fail-closed on broken markers or UTF-8 BOM without modifying AGENTS.md
+            for bad_name, bad_bytes in (
+                ("broken", b"# AICO:BEGIN\n/tools/aico text eol=lf\n"),
+                ("bom", b"\xef\xbb\xbf# AICO:BEGIN\n/tools/aico text eol=lf\n# AICO:END\n"),
+            ):
+                with self.subTest(case=bad_name):
+                    r_bad = setup_installed_repo(
+                        base / f"upg_ga_{bad_name}", integration_branch="main", tools="claude", source_dir=src_new, commit=False
+                    )
+                    (r_bad / ".gitattributes").write_bytes(bad_bytes)
+                    m_pb = r_bad / "management" / "aico-manifest.json"
+                    m_db = json.loads(m_pb.read_text(encoding="utf-8"))
+                    m_db["aico_version"] = "0.5.0"
+                    m_pb.write_text(json.dumps(m_db, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+                    git(r_bad, "add", "-A")
+                    git(r_bad, "commit", "-m", f"chore: {bad_name} .gitattributes")
+                    snap_bad = snapshot_tree(r_bad)
+                    p_bad = run_script(r_bad, "update.py", "--source", str(src_new), "--json")
+                    self.assertEqual(p_bad.returncode, 1)
+                    self.assertEqual(snapshot_tree(r_bad), snap_bad)
+
+            r_upg_dir = setup_installed_repo(
+                base / "upg_ga_dir", integration_branch="main", tools="claude", source_dir=src_new, commit=False
+            )
+            (r_upg_dir / ".gitattributes").unlink()
+            (r_upg_dir / ".gitattributes").mkdir()
+            (r_upg_dir / ".gitattributes" / "keep.txt").write_text("keep\n", encoding="utf-8", newline="\n")
+            m_pdir = r_upg_dir / "management" / "aico-manifest.json"
+            m_ddir = json.loads(m_pdir.read_text(encoding="utf-8"))
+            m_ddir["aico_version"] = "0.5.0"
+            m_pdir.write_text(json.dumps(m_ddir, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+            git(r_upg_dir, "add", "-A")
+            git(r_upg_dir, "commit", "-m", "chore: directory .gitattributes")
+            snap_upg_dir = snapshot_tree(r_upg_dir)
+            p_upg_dir = run_script(r_upg_dir, "update.py", "--source", str(src_new), "--json")
+            self.assertEqual(p_upg_dir.returncode, 1)
+            self.assertEqual(snapshot_tree(r_upg_dir), snap_upg_dir)
+
+    def test_upgrade_root_gitattributes_symlink_guard_with_skip(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            src_new = make_source_copy(base / "src_ga_upg_sym", version="0.5.1", strip_git=True)
+            repo = setup_installed_repo(
+                base / "upg_ga_sym_repo", integration_branch="main", tools="claude", source_dir=src_new, commit=False
+            )
+            git(repo, "config", "core.symlinks", "true")
+            (repo / ".gitattributes").unlink()
+            outside = base / "outside_upg_ga"
+            outside.write_text("* text=auto\n", encoding="utf-8", newline="\n")
+            create_symlink_or_skip(self, repo / ".gitattributes", outside)
+            m_p = repo / "management" / "aico-manifest.json"
+            m_d = json.loads(m_p.read_text(encoding="utf-8"))
+            m_d["aico_version"] = "0.5.0"
+            m_p.write_text(json.dumps(m_d, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+            git(repo, "add", "-A")
+            git(repo, "commit", "-m", "chore: .gitattributes symlink")
+            agents_before = (repo / "AGENTS.md").read_text(encoding="utf-8")
+
+            p_err = run_script(repo, "update.py", "--source", str(src_new), "--json")
+            self.assertEqual(p_err.returncode, 1)
+            self.assertEqual((repo / "AGENTS.md").read_text(encoding="utf-8"), agents_before)
+            self.assertTrue((repo / ".gitattributes").is_symlink())
 
 
 if __name__ == "__main__":

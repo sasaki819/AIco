@@ -174,6 +174,26 @@ class TestMarkers(unittest.TestCase):
             with self.assertRaises(AicoError):
                 markers.remove_override_block(broken)
 
+    def test_hash_managed_markers_validation(self) -> None:
+        blocks_none, errs_none = markers.validate_hash_managed_markers("* text=auto\n")
+        self.assertEqual(blocks_none, [])
+        self.assertEqual(errs_none, [])
+
+        ok_text = "* text=auto\n\n# AICO:BEGIN\n/tools/aico text eol=lf\n# AICO:END\n# trailing\n"
+        blocks_ok, errs_ok = markers.validate_hash_managed_markers(ok_text)
+        self.assertEqual(errs_ok, [])
+        self.assertEqual(len(blocks_ok), 1)
+        self.assertEqual((blocks_ok[0].begin_line, blocks_ok[0].end_line), (2, 4))
+
+        for bad in (
+            "# AICO:BEGIN\n/tools/aico text eol=lf\n",
+            "# AICO:END\n",
+            "# AICO:BEGIN\n# AICO:BEGIN\n# AICO:END\n# AICO:END\n",
+            "# AICO:BEGIN\na\n# AICO:END\n# AICO:BEGIN\nb\n# AICO:END\n",
+        ):
+            _, errs_bad = markers.validate_hash_managed_markers(bad)
+            self.assertTrue(len(errs_bad) >= 1, f"Expected hash marker error for: {bad!r}")
+
 
 class TestFs(unittest.TestCase):
     def test_utf8_lf_checks(self) -> None:

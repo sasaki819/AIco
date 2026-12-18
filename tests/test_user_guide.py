@@ -478,8 +478,24 @@ class TestUserGuideSyncAndQuality(unittest.TestCase):
 
         agents_text = (REPO_ROOT / "template" / "AGENTS.md").read_text(encoding="utf-8")
         self.assertIn("`tools/aico`・`tools/aico.bat`", agents_text)
+        self.assertIn("`.gitattributes`（`# AICO:BEGIN`〜`# AICO:END` 内）", agents_text)
         self.assertNotIn("tools/aico.*", agents_text)
         self.assertLessEqual(len(agents_text.splitlines()), 40)
+
+        tpl_ga = REPO_ROOT / "template" / ".gitattributes"
+        self.assertFalse(tpl_ga.is_symlink(), "template/.gitattributes must not be a symlink")
+        self.assertTrue(tpl_ga.is_file(), "template/.gitattributes must exist as a regular file")
+        self.assertEqual(check_utf8_lf(tpl_ga), [], "template/.gitattributes must be UTF-8/LF without BOM")
+        tpl_ga_lines = [line.strip() for line in tpl_ga.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual(
+            tpl_ga_lines,
+            [
+                "# AICO:BEGIN",
+                "/tools/aico text eol=lf",
+                "/tools/aico.bat text eol=crlf",
+                "# AICO:END",
+            ],
+        )
 
 
 if __name__ == "__main__":
