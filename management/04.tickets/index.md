@@ -4,14 +4,13 @@
 
 ## 進行中（active）
 
-| ID | タイトル | 状態 | フェーズ | 作業ブランチ | 親チケット | 更新日時 |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| [20261219-021629-ticket-manage-root-gitattributes-and-wrapper-eol](20261219-021629-ticket-manage-root-gitattributes-and-wrapper-eol/index.md) | ルート .gitattributes の AIco マーカー管理とラッパー改行コード検証を導入する | open | drafting / working | feature/20261219-021629-ticket-manage-root-gitattributes-and-wrapper-eol | - | 2026-12-19 02:17:04 |
+該当する記録はない。
 
 ## 完了・中止（closed）
 
 | ID | タイトル | 状態 | フェーズ | 作業ブランチ | 親チケット | 更新日時 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| [20261219-021629-ticket-manage-root-gitattributes-and-wrapper-eol](20261219-021629-ticket-manage-root-gitattributes-and-wrapper-eol/index.md) | ルート .gitattributes の AIco マーカー管理とラッパー改行コード検証を導入する | done | closing / done | feature/20261219-021629-ticket-manage-root-gitattributes-and-wrapper-eol | - | 2026-12-19 03:19:34 |
 | [20261217-025943-ticket-unify-aico-cli-wrapper-entrypoint](20261217-025943-ticket-unify-aico-cli-wrapper-entrypoint/index.md) | 人用ラッパーを tools/aico と tools/aico.bat へ統一し既存 aico.sh から移行する | done | closing / done | feature/20261217-025943-ticket-unify-aico-cli-wrapper-entrypoint | - | 2026-12-18 02:51:29 |
 | [20261216-005313-ticket-decouple-lifecycle-tests-from-current-version](20261216-005313-ticket-decouple-lifecycle-tests-from-current-version/index.md) | test_lifecycle.py のアップグレードテストを現在版 aico_version から独立させる | done | closing / done | feature/20261216-005313-ticket-decouple-lifecycle-tests-from-current-version | - | 2026-12-16 17:54:05 |
 | [20261215-214813-ticket-unify-markdown-bullets-to-hyphen](20261215-214813-ticket-unify-markdown-bullets-to-hyphen/index.md) | Markdown 箇条書き記号をハイフン（- ）へ全面統一する | done | closing / done | feature/20261215-214813-ticket-unify-markdown-bullets-to-hyphen | - | 2026-12-15 23:57:35 |
