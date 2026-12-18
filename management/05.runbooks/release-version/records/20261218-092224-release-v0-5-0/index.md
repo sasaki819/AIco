@@ -1,9 +1,9 @@
 ---
 id: 20261218-092224-release-v0-5-0
 title: AIco v0.5.0 リリース実施
-status: in-progress
+status: done
 created: 2026-12-18 09:22:24
-updated: 2026-12-18 09:45:48
+updated: 2026-12-18 09:53:56
 runbook: release-version
 followups: []
 ---
@@ -24,19 +24,24 @@ followups: []
   - 手順 1：実施記録作成（`20261218-092224-release-v0-5-0`）、`v0.4.0..HEAD`（`3c5a1d9`）差分棚卸し、SemVer（`0.5.0` MINOR・`2026-12-18`）およびマイグレーション不要・`schema_version: 1` 維持の着手合意
   - 手順 2：配布原本 3 箇所（`template/management/aico-manifest.json`・`installer/install.py`・`installer/upgrade.py`）、`installer/migrations/README.md`、`CHANGELOG.md` を `v0.5.0` へ更新
   - 手順 3：Linux 事前自動テスト（**88/88 OK**・59.987s）、`diff -ru docs/04.user-guide template/management/01.manual` 差分ゼロ、独立レビュー（[review/index.md](review/index.md)：Round 1 指摘 **0 件**）、一覧再生成および厳格診断（`OK=9 / WARN=0 / ERROR=0`）、リリース準備コミット（`e83eb3e`：`chore: prepare release v0.5.0`）
-  - 手順 4.1〜4.5：ドッグフーディング自己適用（`tools/aico.sh update --source . --json`、`0.4.0` → `0.5.0`、`tools/aico` 配置・旧 `tools/aico.sh` 自動削除）、厳格診断（`tools/aico doctor --strict` **`OK=9 / WARN=0 / ERROR=0`**）、自己適用後 Linux テスト（**88/88 OK**・59.565s）、Windows 11 実機検証（PowerShell `tools/aico doctor --strict` および `cmd.exe` `tools\aico doctor --strict` **`OK=9 / WARN=0 / ERROR=0`**、管理者権限 **88/88 OK**・372.845s、通常ユーザー権限 `gsudo -i Medium` 全 88 テスト実行 **`OK (skipped=21)`**・355.261s）、`CHANGELOG.md` 実測値照合・一覧再生成および再診断
-- **未完了**：
-  - 手順 4.6：人間の承認後の自己適用コミット（`chore: self-apply AIco v0.5.0`）
-  - 手順 5：タグ発行（`v0.5.0`）・`latest` ブランチ更新・`origin` プッシュ・公開ミラー確認
-  - 手順 6：実施記録の完了確定と一覧再生成
-- **次に行うこと**：人間承認を得て手順 4.6 の自己適用コミット（`chore: self-apply AIco v0.5.0`）を作成し、手順 5（タグ発行・`latest` 更新・公開確認）へ進む
-- **判断理由**：手順 4.1〜4.5 の Linux 自己適用および Windows 11 クロスプラットフォーム検証、ならびに `CHANGELOG.md` 実測値照合・再診断がすべて通過し、手順 4.6 コミットの人間承認待ち状態となったため
+  - 手順 4：ドッグフーディング自己適用（`tools/aico.sh update --source . --json`、`0.4.0` → `0.5.0`、`tools/aico` 配置・旧 `tools/aico.sh` 自動削除）、厳格診断（`tools/aico doctor --strict` **`OK=9 / WARN=0 / ERROR=0`**）、自己適用後 Linux テスト（**88/88 OK**・59.565s）、Windows 11 実機検証（PowerShell `tools/aico doctor --strict` および `cmd.exe` `tools\aico doctor --strict` **`OK=9 / WARN=0 / ERROR=0`**、管理者権限 **88/88 OK**・372.845s、通常ユーザー権限 `gsudo -i Medium` 全 88 テスト実行 **`OK (skipped=21)`**・355.261s）、`CHANGELOG.md` 実測値照合・再診断、自己適用コミット（`6784136`：`chore: self-apply AIco v0.5.0`）
+  - 手順 5：注釈付きタグ `v0.5.0` 発行、`latest` ブランチ fast-forward 更新、`origin` へのプッシュ、および `origin`・公開ミラー（`https://github.com/sasaki819/AIco.git`）双方のハッシュ一致確認
+  - 手順 6：人間の最終完了承認を得て本実施記録を `status: done` へ更新、`rebuild_indexes.py` および `tools/aico doctor --strict`（`OK=9 / WARN=0 / ERROR=0`）確認後に `main` へコミット・プッシュ
+- **未完了**：なし
+- **次に行うこと**：なし（AIco `v0.5.0` リリース完了）
+- **判断理由**：全完了条件を満たし人間の最終承認を得たため完了確定
 
 ## 実行結果と添付
 
-### 1. コミット情報
+### 1. コミット・タグ・公開確認結果
 
 - **リリース準備コミット**：`e83eb3e`（`chore: prepare release v0.5.0`）
+- **自己適用コミット**：`6784136c36a817b9c7ea960e1a09aa56f6288167`（短縮 `6784136`、`chore: self-apply AIco v0.5.0`）
+- **注釈付きタグ `v0.5.0`**：タグオブジェクト `cdbfe948bd5e7404b079e88488f50bfb20fd8500`（参照先 `refs/tags/v0.5.0^{}`：`6784136c36a817b9c7ea960e1a09aa56f6288167`）
+- **`latest` ブランチ**：`6784136c36a817b9c7ea960e1a09aa56f6288167`（fast-forward 更新、`latest` タグ未作成）
+- **公開確認（`git ls-remote`）**：
+  - `origin`：`refs/heads/latest` および `refs/tags/v0.5.0^{}` が `6784136c36a817b9c7ea960e1a09aa56f6288167`、`refs/tags/v0.5.0` が `cdbfe948bd5e7404b079e88488f50bfb20fd8500` と一致
+  - 公開ミラー（`https://github.com/sasaki819/AIco.git`）：`refs/heads/latest` および `refs/tags/v0.5.0^{}` が `6784136c36a817b9c7ea960e1a09aa56f6288167`、`refs/tags/v0.5.0` が `cdbfe948bd5e7404b079e88488f50bfb20fd8500` と一致
 
 ### 2. 検証環境ごとの実測結果
 
@@ -56,7 +61,6 @@ followups: []
 
 ### 3. 未確認事項
 
-- 手順 4.6〜6（自己適用コミット・タグ `v0.5.0` 発行・`latest` ブランチ更新・公開ミラー確認・完了確定）
 - PowerShell 7（`pwsh`）実機実行および Windows 実機での `py.exe` ランチャー単体起動（検証環境に `py.exe` 非導入のため、模擬テストおよび実機 `python.exe` フォールバックで確認）
 - macOS 実機での動作確認
 - 各 AI ツール実機（Claude Code / Codex / Antigravity / GitHub Copilot）すべてを横断したワーカー委譲・同期資産の網羅的実機確認
