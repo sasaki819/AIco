@@ -21,6 +21,8 @@ AUTO_END_RE = re.compile(r"^[ \t]*<!-- AICO:AUTO:END:([^>\s]+) -->[ \t]*$")
 OVERRIDE_BEGIN_RE = re.compile(r"^[ \t]*<!-- AICO:OVERRIDE:BEGIN -->[ \t]*$")
 OVERRIDE_END_RE = re.compile(r"^[ \t]*<!-- AICO:OVERRIDE:END -->[ \t]*$")
 FORBIDDEN_AICO_MARKER_LINE_RE = re.compile(r"^[ \t]*<!-- AICO:")
+HASH_MANAGED_BEGIN_RE = re.compile(r"^[ \t]*# AICO:BEGIN[ \t]*$")
+HASH_MANAGED_END_RE = re.compile(r"^[ \t]*# AICO:END[ \t]*$")
 
 OVERRIDE_BEGIN_LINE = "<!-- AICO:OVERRIDE:BEGIN -->"
 OVERRIDE_END_LINE = "<!-- AICO:OVERRIDE:END -->"
@@ -297,3 +299,35 @@ def extract_managed_block(text: str) -> str:
             lines = text.splitlines()
             return "\n".join(lines[b.begin_line + 1 : b.end_line])
     raise AicoError("AICO:BEGIN マーカーが見つかりません")
+
+
+def validate_hash_managed_markers(text: str) -> tuple[list[MarkerBlock], list[str]]:
+    """Parse and validate `# AICO:BEGIN` ... `# AICO:END` markers in line-comment files."""
+    lines = text.splitlines()
+    blocks: list[MarkerBlock] = []
+    errors: list[str] = []
+    open_begin: int | None = None
+    seen_managed = False
+
+    for idx, line in enumerate(lines):
+        lineno = idx + 1
+        if HASH_MANAGED_BEGIN_RE.match(line):
+            if open_begin is not None:
+                errors.append(f"L{lineno}: マーカーが入れ子になっています（# AICO:BEGIN）")
+            elif seen_managed:
+                errors.append(f"L{lineno}: # AICO:BEGIN ブロックが重複しています")
+                open_begin = idx
+            else:
+                seen_managed = True
+                open_begin = idx
+        elif HASH_MANAGED_END_RE.match(line):
+            if open_begin is None:
+                errors.append(f"L{lineno}: 対応する # AICO:BEGIN がない # AICO:END を検出しました")
+            else:
+                blocks.append(MarkerBlock("managed", None, open_begin, idx))
+                open_begin = None
+
+    if open_begin is not None:
+        errors.append(f"L{open_begin + 1}: # AICO:BEGIN に対応する終了マーカーが欠落しています")
+
+    return blocks, errors

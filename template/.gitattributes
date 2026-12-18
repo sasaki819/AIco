@@ -1,0 +1,4 @@
+# AICO:BEGIN
+/tools/aico text eol=lf
+/tools/aico.bat text eol=crlf
+# AICO:END

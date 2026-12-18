@@ -35,6 +35,8 @@ MANAGED_BEGIN = "<!-- AICO:BEGIN -->"
 MANAGED_END = "<!-- AICO:END -->"
 MANAGED_BEGIN_RE = re.compile(r"^[ \t]*<!-- AICO:BEGIN -->[ \t]*$")
 MANAGED_END_RE = re.compile(r"^[ \t]*<!-- AICO:END -->[ \t]*$")
+HASH_MANAGED_BEGIN_RE = re.compile(r"^[ \t]*# AICO:BEGIN[ \t]*$")
+HASH_MANAGED_END_RE = re.compile(r"^[ \t]*# AICO:END[ \t]*$")
 AUTO_BEGIN_RE = re.compile(r"^[ \t]*<!-- AICO:AUTO:BEGIN:([^>\s]+) -->[ \t]*$")
 AUTO_END_RE = re.compile(r"^[ \t]*<!-- AICO:AUTO:END:([^>\s]+) -->[ \t]*$")
 OVERRIDE_BEGIN_RE = re.compile(r"^[ \t]*<!-- AICO:OVERRIDE:BEGIN -->[ \t]*$")
@@ -553,6 +555,67 @@ def _replace_managed_block(existing_text: str, new_block: str) -> str:
     if len(begins) != 1 or len(ends) != 1 or begins[0].start() >= ends[0].start():
         raise UpgradeError("AGENTS.md の AICO:BEGIN / AICO:END マーカーが不正または欠損しています")
     return norm[: begins[0].start()] + new_block + norm[ends[0].end() :]
+
+
+def _validate_hash_managed_markers(text: str) -> tuple[list[tuple[int, int]], list[str]]:
+    """Validate `# AICO:BEGIN` / `# AICO:END` blocks in line-comment files such as `.gitattributes`."""
+    lines = text.splitlines()
+    blocks: list[tuple[int, int]] = []
+    errors: list[str] = []
+    open_begin: int | None = None
+    seen_block = False
+
+    for idx, line in enumerate(lines):
+        lineno = idx + 1
+        if HASH_MANAGED_BEGIN_RE.match(line):
+            if open_begin is not None:
+                errors.append(f"L{lineno}: マーカーが入れ子になっています（# AICO:BEGIN）")
+            elif seen_block:
+                errors.append(f"L{lineno}: # AICO:BEGIN ブロックが重複しています")
+                open_begin = idx
+            else:
+                seen_block = True
+                open_begin = idx
+        elif HASH_MANAGED_END_RE.match(line):
+            if open_begin is None:
+                errors.append(f"L{lineno}: 対応する # AICO:BEGIN がない # AICO:END を検出しました")
+            else:
+                blocks.append((open_begin, idx))
+                open_begin = None
+
+    if open_begin is not None:
+        errors.append(f"L{open_begin + 1}: # AICO:BEGIN に対応する終了マーカーが欠落しています")
+    return blocks, errors
+
+
+def _extract_hash_managed_block(template_text: str) -> str:
+    norm = template_text.replace("\r\n", "\n").replace("\r", "\n")
+    blocks, errs = _validate_hash_managed_markers(norm)
+    if errs or len(blocks) != 1:
+        raise UpgradeError("template/.gitattributes に # AICO:BEGIN〜# AICO:END ブロックがありません")
+    begin_idx, end_idx = blocks[0]
+    lines = norm.splitlines()
+    return "\n".join(lines[begin_idx : end_idx + 1])
+
+
+def _upsert_hash_managed_block(existing_text: str | None, new_block: str, tpl_text: str) -> str:
+    if existing_text is None:
+        norm_tpl = tpl_text.replace("\r\n", "\n").replace("\r", "\n")
+        return norm_tpl if norm_tpl.endswith("\n") else (norm_tpl + "\n")
+
+    norm = existing_text.replace("\r\n", "\n").replace("\r", "\n")
+    blocks, errs = _validate_hash_managed_markers(norm)
+    if errs:
+        raise UpgradeError(f".gitattributes の AIco マーカーが破損しています: {'; '.join(errs)}")
+    if not blocks:
+        base = norm.rstrip("\n")
+        return (base + "\n\n" + new_block + "\n") if base else (new_block + "\n")
+
+    begin_idx, end_idx = blocks[0]
+    lines = norm.splitlines(keepends=True)
+    before = "".join(lines[:begin_idx])
+    after = "".join(lines[end_idx + 1 :])
+    return before + new_block + "\n" + after
 
 
 def _rewrite_wrapper_root(content: str, management_root: str, *, is_bat: bool) -> str:
@@ -1173,6 +1236,31 @@ def _run_upgrade(
         if not p_check.is_symlink() and p_check.is_dir():
             raise UpgradeError(f"導入先 tools/{name} がディレクトリのため処理を続行できません: {p_check}")
 
+    # Pre-validate template/.gitattributes and target .gitattributes BEFORE writing any files (fail-closed)
+    ga_src = template_dir / ".gitattributes"
+    if ga_src.is_symlink() or not ga_src.is_file():
+        raise UpgradeError(f"配布元の .gitattributes 原本が欠損または不正です: {ga_src}")
+    ga_src_err = _validate_utf8_file(ga_src, source_root, reject_bom=True)
+    if ga_src_err:
+        raise UpgradeError(ga_src_err)
+    ga_tpl_text = ga_src.read_text(encoding="utf-8")
+    ga_block = _extract_hash_managed_block(ga_tpl_text)
+
+    ga_dst = repo_root / ".gitattributes"
+    if ga_dst.is_symlink() or (ga_dst.exists() and not ga_dst.is_file()):
+        raise UpgradeError(
+            f"導入先 .gitattributes がシンボリックリンクまたは通常ファイル以外です: {ga_dst}"
+        )
+    existing_ga_text: str | None = None
+    if ga_dst.is_file():
+        ga_dst_err = _validate_utf8_file(ga_dst, repo_root, reject_bom=True)
+        if ga_dst_err:
+            raise UpgradeError(ga_dst_err)
+        existing_ga_text = ga_dst.read_text(encoding="utf-8")
+        _, ga_marker_errs = _validate_hash_managed_markers(existing_ga_text)
+        if ga_marker_errs:
+            raise UpgradeError(f".gitattributes の AIco マーカーが破損しています: {'; '.join(ga_marker_errs)}")
+
     # Step 2: Safely replace AIco-owned areas
     # 2a. AGENTS.md marker-only replacement
     agents_dst = repo_root / "AGENTS.md"
@@ -1248,6 +1336,11 @@ def _run_upgrade(
         if not dry_run:
             legacy_sh.unlink()
         changed.append(_logical_rel(legacy_sh, repo_root))
+
+    # 2e. Root .gitattributes (# AICO:BEGIN〜# AICO:END managed block upsert)
+    new_ga = _upsert_hash_managed_block(existing_ga_text, ga_block, ga_tpl_text)
+    if _write_text_atomic(ga_dst, new_ga, dry_run=dry_run, eol="\n"):
+        changed.append(".gitattributes")
 
     # Step 3: Execute sequential migrations
     migration_plans: list[dict[str, Any]] = []

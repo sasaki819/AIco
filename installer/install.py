@@ -30,6 +30,8 @@ AICO_VERSION = "0.5.0"
 DEFAULT_SOURCE_REPO = "https://github.com/sasaki819/AIco.git"
 MANAGED_BEGIN = "<!-- AICO:BEGIN -->"
 MANAGED_END = "<!-- AICO:END -->"
+HASH_MANAGED_BEGIN_RE = re.compile(r"^[ \t]*# AICO:BEGIN[ \t]*$")
+HASH_MANAGED_END_RE = re.compile(r"^[ \t]*# AICO:END[ \t]*$")
 CLAUDE_MD_EXPECTED = "@AGENTS.md\n"
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -487,6 +489,47 @@ def _extract_managed_block(agents_template_text: str) -> str:
     return norm[begins[0].start() : ends[0].end()]
 
 
+def _validate_hash_managed_markers(text: str) -> tuple[list[tuple[int, int]], list[str]]:
+    """Validate `# AICO:BEGIN` / `# AICO:END` blocks in line-comment files such as `.gitattributes`."""
+    lines = text.splitlines()
+    blocks: list[tuple[int, int]] = []
+    errors: list[str] = []
+    open_begin: int | None = None
+    seen_block = False
+
+    for idx, line in enumerate(lines):
+        lineno = idx + 1
+        if HASH_MANAGED_BEGIN_RE.match(line):
+            if open_begin is not None:
+                errors.append(f"L{lineno}: マーカーが入れ子になっています（# AICO:BEGIN）")
+            elif seen_block:
+                errors.append(f"L{lineno}: # AICO:BEGIN ブロックが重複しています")
+                open_begin = idx
+            else:
+                seen_block = True
+                open_begin = idx
+        elif HASH_MANAGED_END_RE.match(line):
+            if open_begin is None:
+                errors.append(f"L{lineno}: 対応する # AICO:BEGIN がない # AICO:END を検出しました")
+            else:
+                blocks.append((open_begin, idx))
+                open_begin = None
+
+    if open_begin is not None:
+        errors.append(f"L{open_begin + 1}: # AICO:BEGIN に対応する終了マーカーが欠落しています")
+    return blocks, errors
+
+
+def _extract_hash_managed_block(template_text: str) -> str:
+    norm = template_text.replace("\r\n", "\n").replace("\r", "\n")
+    blocks, errs = _validate_hash_managed_markers(norm)
+    if errs or len(blocks) != 1:
+        raise InstallError("template/.gitattributes に # AICO:BEGIN〜# AICO:END ブロックがありません")
+    begin_idx, end_idx = blocks[0]
+    lines = norm.splitlines()
+    return "\n".join(lines[begin_idx : end_idx + 1])
+
+
 def _rewrite_wrapper_root(content: str, management_root: str, *, is_bat: bool) -> str:
     if management_root == "management":
         return content
@@ -521,10 +564,19 @@ def _perform_install(
     opt_skills_src = mgmt_src / "templates" / "optional-skills"
     tools_src = template_dir / "tools"
     agents_src = template_dir / "AGENTS.md"
+    gitattributes_src = template_dir / ".gitattributes"
 
-    for req in (mgmt_src, skills_src, opt_skills_src, tools_src, agents_src):
+    for req in (mgmt_src, skills_src, opt_skills_src, tools_src, agents_src, gitattributes_src):
         if not req.exists() and not req.is_symlink():
             raise InstallError(f"配布元の必須テンプレートが欠損しています: {req}")
+
+    if gitattributes_src.is_symlink() or not gitattributes_src.is_file():
+        raise InstallError(f"配布元の .gitattributes 原本が通常ファイルではありません: {gitattributes_src}")
+    ga_src_err = _validate_utf8_no_bom(gitattributes_src, source_root)
+    if ga_src_err:
+        raise InstallError(ga_src_err)
+    ga_tpl_text = gitattributes_src.read_text(encoding="utf-8")
+    ga_block = _extract_hash_managed_block(ga_tpl_text)
 
     if tools_src.is_symlink() or not tools_src.is_dir():
         raise InstallError(f"配布元の tools/ がディレクトリではないかシンボリックリンクです: {tools_src}")
@@ -582,6 +634,27 @@ def _perform_install(
                 "既存の CLAUDE.md に '@AGENTS.md' 以外の独自記述が含まれています。"
                 "独自内容を AGENTS.md（マーカー外）へ移し、CLAUDE.md を退避・削除してから再実行してください。"
             )
+
+    ga_dst = repo_root / ".gitattributes"
+    if ga_dst.is_symlink() or (ga_dst.exists() and not ga_dst.is_file()):
+        raise InstallError(
+            f"導入先の .gitattributes がシンボリックリンクまたは通常ファイル以外です: {ga_dst}"
+        )
+    ga_exists = ga_dst.is_file()
+    if ga_exists:
+        ga_dst_err = _validate_utf8_no_bom(ga_dst, repo_root)
+        if ga_dst_err:
+            raise InstallError(ga_dst_err)
+        existing_ga_text = ga_dst.read_text(encoding="utf-8")
+        ga_blocks, ga_marker_errs = _validate_hash_managed_markers(existing_ga_text)
+        if ga_marker_errs:
+            raise InstallError(f".gitattributes の AIco マーカーが破損しています: {'; '.join(ga_marker_errs)}")
+        if ga_blocks:
+            raise InstallError(
+                ".gitattributes にすでに # AICO:BEGIN が含まれています。既存導入済みの場合は tools/aico update を使用してください"
+            )
+    else:
+        existing_ga_text = ""
 
     # Pre-validate optional-skills templates BEFORE any write (fail-closed)
     tpl_manifest = json.loads((mgmt_src / "aico-manifest.json").read_text(encoding="utf-8"))
@@ -681,11 +754,24 @@ def _perform_install(
     if _write_text_atomic(agents_dst, new_agents, dry_run=dry_run):
         changed.append("AGENTS.md")
 
+    # 5. Root .gitattributes (append managed block if exists, else create new)
+    if ga_exists:
+        ga_base = existing_ga_text.replace("\r\n", "\n").replace("\r", "\n").rstrip("\n")
+        new_ga = (ga_base + "\n\n" + ga_block + "\n") if ga_base else (ga_block + "\n")
+        gitattributes_mode = "appended"
+    else:
+        new_ga = ga_tpl_text
+        gitattributes_mode = "created"
+
+    if _write_text_atomic(ga_dst, new_ga, dry_run=dry_run, eol="\n"):
+        changed.append(".gitattributes")
+
     meta = {
         "aico_version": tpl_manifest.get("aico_version", AICO_VERSION),
         "management_root": management_root,
         "source_repository": recorded_source_repo,
         "agents_md_mode": agents_mode,
+        "gitattributes_mode": gitattributes_mode,
         "dry_run": dry_run,
     }
     return changed, meta
