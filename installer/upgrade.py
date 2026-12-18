@@ -1154,6 +1154,25 @@ def _run_upgrade(
             else:
                 _strip_override_block_for_upgrade(decoded_md, _to_posix_rel(existing_md, repo_root))
 
+    # Pre-validate tools/ source and destination BEFORE writing any files (fail-closed)
+    tools_src = template_dir / "tools"
+    if tools_src.is_symlink() or not tools_src.is_dir():
+        raise UpgradeError(f"配布元の tools/ がディレクトリではないかシンボリックリンクです: {tools_src}")
+    for wrapper_name in ("aico", "aico.bat"):
+        src_w = tools_src / wrapper_name
+        if src_w.is_symlink() or not src_w.is_file():
+            raise UpgradeError(f"配布元のラッパー原本が欠損または不正です: {src_w}")
+
+    tools_dst = repo_root / "tools"
+    if tools_dst.is_symlink() or (tools_dst.exists() and not tools_dst.is_dir()):
+        raise UpgradeError(
+            f"導入先 tools/ がシンボリックリンクまたはディレクトリ以外のファイルです: {tools_dst}"
+        )
+    for name in ("aico", "aico.bat", "aico.sh"):
+        p_check = tools_dst / name
+        if not p_check.is_symlink() and p_check.is_dir():
+            raise UpgradeError(f"導入先 tools/{name} がディレクトリのため処理を続行できません: {p_check}")
+
     # Step 2: Safely replace AIco-owned areas
     # 2a. AGENTS.md marker-only replacement
     agents_dst = repo_root / "AGENTS.md"
@@ -1204,16 +1223,31 @@ def _run_upgrade(
             )
         )
 
-    # 2d. tools/aico.{sh,bat} (re-apply custom management_root, skip write if identical)
+    # 2d. tools/aico & tools/aico.bat (re-apply custom management_root, skip write if identical) and remove legacy tools/aico.sh
     for wrapper_name, is_bat, is_exec, eol in (
-        ("aico.sh", False, True, "\n"),
+        ("aico", False, True, "\n"),
         ("aico.bat", True, False, "\r\n"),
     ):
-        src_w = template_dir / "tools" / wrapper_name
-        dst_w = repo_root / "tools" / wrapper_name
+        src_w = tools_src / wrapper_name
+        dst_w = tools_dst / wrapper_name
         w_text = _rewrite_wrapper_root(src_w.read_text(encoding="utf-8"), mgmt_root_rel, is_bat=is_bat)
-        if _write_text_atomic(dst_w, w_text, dry_run=dry_run, executable=is_exec, eol=eol):
-            changed.append(_to_posix_rel(dst_w, repo_root))
+        was_symlink = dst_w.is_symlink()
+        if not dry_run and was_symlink:
+            _remove_symlink(dst_w)
+        if _write_text_atomic(dst_w, w_text, dry_run=dry_run, executable=is_exec, eol=eol) or (
+            dry_run and was_symlink
+        ):
+            changed.append(_logical_rel(dst_w, repo_root))
+
+    legacy_sh = tools_dst / "aico.sh"
+    if legacy_sh.is_symlink():
+        if not dry_run:
+            _remove_symlink(legacy_sh)
+        changed.append(_logical_rel(legacy_sh, repo_root))
+    elif legacy_sh.exists():
+        if not dry_run:
+            legacy_sh.unlink()
+        changed.append(_logical_rel(legacy_sh, repo_root))
 
     # Step 3: Execute sequential migrations
     migration_plans: list[dict[str, Any]] = []

@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import os
 import re
 import sys
 import unittest
 from pathlib import Path
 
-from tests.helpers import REPO_ROOT
+from tests.helpers import REPO_ROOT, git
 
 SCRIPTS_DIR = REPO_ROOT / "template" / "management" / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
@@ -162,6 +163,8 @@ class TestUserGuideSyncAndQuality(unittest.TestCase):
             "*.sh text eol=lf",
             "*.toml text eol=lf",
             "*.bat text eol=crlf",
+            "tools/aico text eol=lf",
+            "template/tools/aico text eol=lf",
         ):
             self.assertIn(expected, ga_lines)
 
@@ -426,6 +429,57 @@ class TestUserGuideSyncAndQuality(unittest.TestCase):
         self.assertIn("`- ` を標準", wm_skill)
         wm_tip = (REPO_ROOT / "docs" / "01.tips" / "write-markdown.md").read_text(encoding="utf-8")
         self.assertIn("`- ` を標準", wm_tip)
+
+    def test_unified_wrapper_entrypoint_docs_and_permissions(self) -> None:
+        tpl_aico = REPO_ROOT / "template" / "tools" / "aico"
+        tpl_legacy_sh = REPO_ROOT / "template" / "tools" / "aico.sh"
+        self.assertFalse(tpl_aico.is_symlink(), "template/tools/aico must not be a symlink")
+        self.assertTrue(tpl_aico.is_file(), "template/tools/aico must exist as a regular file")
+        self.assertEqual(check_utf8_lf(tpl_aico), [], "template/tools/aico must be UTF-8/LF")
+        self.assertFalse(
+            tpl_legacy_sh.exists() or tpl_legacy_sh.is_symlink(),
+            "template/tools/aico.sh must not exist",
+        )
+
+        # Verify Git index mode 100755 across all OSes, plus POSIX exec bit on non-Windows
+        ls_out = git(REPO_ROOT, "ls-files", "--stage", "template/tools/aico").stdout.strip()
+        self.assertTrue(
+            ls_out.startswith("100755 "),
+            f"template/tools/aico must be staged as 100755 in Git, got: {ls_out!r}",
+        )
+        if os.name != "nt":
+            self.assertNotEqual(tpl_aico.stat().st_mode & 0o111, 0)
+
+        gs_text = (REPO_ROOT / "docs" / "04.user-guide" / "01.getting-started.md").read_text(encoding="utf-8")
+        self.assertIn("tools/aico text eol=lf", gs_text)
+
+        no_legacy_sh_files = [
+            REPO_ROOT / "README.md",
+            REPO_ROOT / "template" / "AGENTS.md",
+            REPO_ROOT / "docs" / "02.policy" / "07.script-policy.md",
+            REPO_ROOT / "docs" / "03.spec" / "01.directory-and-naming.md",
+            REPO_ROOT / "docs" / "03.spec" / "07.scripts.md",
+            *sorted((REPO_ROOT / "docs" / "04.user-guide").glob("*.md")),
+            *sorted((REPO_ROOT / "template" / "management" / "01.manual").glob("*.md")),
+        ]
+        for doc_path in no_legacy_sh_files:
+            self.assertTrue(doc_path.is_file(), f"Missing doc file: {doc_path}")
+            self.assertNotIn(
+                "tools/aico.sh",
+                doc_path.read_text(encoding="utf-8"),
+                f"Legacy tools/aico.sh remains in {doc_path.relative_to(REPO_ROOT).as_posix()}",
+            )
+
+        adopt_text = (REPO_ROOT / "docs" / "03.spec" / "08.adoption-and-migration.md").read_text(encoding="utf-8")
+        self.assertIsNone(
+            re.search(r"tools/aico\.sh\s+\w+", adopt_text),
+            "Command invocation example 'tools/aico.sh <cmd>' remains in docs/03.spec/08.adoption-and-migration.md",
+        )
+
+        agents_text = (REPO_ROOT / "template" / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn("`tools/aico`・`tools/aico.bat`", agents_text)
+        self.assertNotIn("tools/aico.*", agents_text)
+        self.assertLessEqual(len(agents_text.splitlines()), 40)
 
 
 if __name__ == "__main__":

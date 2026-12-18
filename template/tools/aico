@@ -1,5 +1,5 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#!/usr/bin/env sh
+set -eu
 
 export PYTHONUTF8=1
 export PYTHONIOENCODING=utf-8
@@ -8,8 +8,8 @@ export PYTHONDONTWRITEBYTECODE=1
 AICO_DEFAULT_MANAGEMENT_ROOT="management"
 MGMT_ROOT="${AICO_MANAGEMENT_ROOT:-$AICO_DEFAULT_MANAGEMENT_ROOT}"
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
+REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 LAUNCHER="$REPO_ROOT/$MGMT_ROOT/scripts/_launcher.py"
 
 if [ ! -f "$LAUNCHER" ]; then
@@ -17,14 +17,20 @@ if [ ! -f "$LAUNCHER" ]; then
     exit 1
 fi
 
+_can_run_py3() {
+    "$@" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' </dev/null >/dev/null 2>&1
+}
+
 if command -v uv >/dev/null 2>&1; then
     exec uv run "$LAUNCHER" "$@"
-elif command -v python3 >/dev/null 2>&1; then
+elif command -v python3 >/dev/null 2>&1 && _can_run_py3 python3; then
     exec python3 "$LAUNCHER" "$@"
-elif command -v python >/dev/null 2>&1; then
+elif command -v py >/dev/null 2>&1 && _can_run_py3 py -3; then
+    exec py -3 "$LAUNCHER" "$@"
+elif command -v python >/dev/null 2>&1 && _can_run_py3 python; then
     exec python "$LAUNCHER" "$@"
 else
-    echo "Error: Neither 'uv' nor Python 3.11+ ('python3'/'python') was found in PATH." >&2
+    echo "Error: Neither 'uv' nor Python 3.11+ ('python3'/'py -3'/'python') was found in PATH." >&2
     echo "Please install uv (https://docs.astral.sh/uv/) or Python 3.11+." >&2
     exit 1
 fi

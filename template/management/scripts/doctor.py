@@ -176,9 +176,9 @@ def _sync_error_remediation(error: str, mgmt_rel: str) -> str:
         or "退避原本" in error
         or "オプショナルスキル" in error
     ):
-        return "tools/aico.sh update でテンプレートを復元するか、配布元の template/management/templates/optional-skills/ を確認してください"
+        return "tools/aico update でテンプレートを復元するか、配布元の template/management/templates/optional-skills/ を確認してください"
     if error.startswith("CLAUDE.md "):
-        return "独自内容を AGENTS.md マーカー外へ退避してから tools/aico.sh sync_agents を実行してください"
+        return "独自内容を AGENTS.md マーカー外へ退避してから tools/aico sync_agents を実行してください"
     return "aico-manifest.json やテンプレートを確認してください"
 
 
@@ -186,13 +186,13 @@ def _sync_warn_remediation(warning: str, mgmt_rel: str) -> str:
     if warning.startswith("CLAUDE.md "):
         return "CLAUDE.md の内容を確認してください"
     if "H1 見出し" in warning:
-        return "オーバーレイ本文の見出しを H2（## ）以下へ変更し、tools/aico.sh sync_agents を実行してください"
+        return "オーバーレイ本文の見出しを H2（## ）以下へ変更し、tools/aico sync_agents を実行してください"
     if "空または空白のみ" in warning:
-        return "不要な場合はファイルを削除するか本文を記述し、tools/aico.sh sync_agents を実行してください"
+        return "不要な場合はファイルを削除するか本文を記述し、tools/aico sync_agents を実行してください"
     if "サブディレクトリ" in warning or ".md 以外" in warning:
         return f"{mgmt_rel}/custom/skills/ 直下の不要なディレクトリ・非 .md ファイルを整理してください"
     if "無効化されているスキル" in warning:
-        return "不要なオーバーレイを削除するか、tools/aico.sh init --enable-skills <skill> でスキルを有効化してください"
+        return "不要なオーバーレイを削除するか、tools/aico init --enable-skills <skill> でスキルを有効化してください"
     if "非 aico-*" in warning or "存在しないまたは廃止済み" in warning:
         return f"{mgmt_rel}/custom/skills/ の対象スキル名を確認し、不要なオーバーレイを削除してください"
     return "設定および対象ファイルを確認してください"
@@ -267,7 +267,7 @@ def main() -> int:
             cat,
             "WARN",
             f"標準出力エンコーディングが UTF-8 ではありません（現在: {stdout_enc or 'unknown'}）",
-            "PYTHONUTF8=1 または tools/aico.{sh,bat} 経由で実行してください",
+            "PYTHONUTF8=1 または tools/aico 経由で実行してください",
         )
 
     # =========================================================================
@@ -286,7 +286,7 @@ def main() -> int:
             cat,
             "WARN",
             warn,
-            "tools/aico.sh init または aico-manifest.json 編集後に tools/aico.sh sync_agents を実行してください",
+            "tools/aico init または aico-manifest.json 編集後に tools/aico sync_agents を実行してください",
         )
 
     integ = str(ctx.manifest.get("integration_branch", ""))
@@ -298,7 +298,7 @@ def main() -> int:
                 cat,
                 "ERROR",
                 f"integration_branch '{integ}' が Git リポジトリに存在しません",
-                "tools/aico.sh init --integration-branch <存在するブランチ> で設定してください",
+                "tools/aico init --integration-branch <存在するブランチ> で設定してください",
             )
 
     raw_pr_tpl = ctx.manifest.get("pr_template")
@@ -328,7 +328,7 @@ def main() -> int:
                         cat,
                         "WARN",
                         f"pr_template で指定されたファイルが存在しません: {pr_tpl_norm}",
-                        "tools/aico.sh init --pr-template <パス> で雛形を配置するか、aico-manifest.json の pr_template を確認してください",
+                        "tools/aico init --pr-template <パス> で雛形を配置するか、aico-manifest.json の pr_template を確認してください",
                     )
 
     opt_tpl_dir = ctx.management_root / "templates" / "optional-skills"
@@ -342,7 +342,7 @@ def main() -> int:
             cat,
             "ERROR",
             opt_err,
-            "tools/aico.sh update でテンプレートを復元するか、配布元の template/management/templates/optional-skills/ を確認してください",
+            "tools/aico update でテンプレートを復元するか、配布元の template/management/templates/optional-skills/ を確認してください",
         )
 
     if not cat2_issue:
@@ -368,7 +368,7 @@ def main() -> int:
                 cat,
                 "ERROR",
                 "tools に claude が有効ですが CLAUDE.md が存在しません",
-                "tools/aico.sh sync_agents を実行してください",
+                "tools/aico sync_agents を実行してください",
             )
         else:
             try:
@@ -379,7 +379,7 @@ def main() -> int:
                         cat,
                         "ERROR",
                         "CLAUDE.md の内容が '@AGENTS.md' 1行のみと一致しません",
-                        "独自記述を AGENTS.md マーカー外へ移設し tools/aico.sh sync_agents を実行してください",
+                        "独自記述を AGENTS.md マーカー外へ移設し tools/aico sync_agents を実行してください",
                     )
             except Exception as exc:
                 cat3_issue = True
@@ -465,7 +465,7 @@ def main() -> int:
             _add_item(checks, cat, "ERROR", err, _sync_error_remediation(err, mgmt_rel))
         for d in drifts:
             cat4_issue = True
-            _add_item(checks, cat, "ERROR", f"同期ドリフト: {d}", "tools/aico.sh sync_agents を実行してください")
+            _add_item(checks, cat, "ERROR", f"同期ドリフト: {d}", "tools/aico sync_agents を実行してください")
         for w in sync_warns:
             cat4_issue = True
             _add_item(checks, cat, "WARN", w, _sync_warn_remediation(w, mgmt_rel))
@@ -600,7 +600,7 @@ def main() -> int:
                     cat,
                     "ERROR",
                     f"{rel_skill}: {e}",
-                    "SKILL.md の AICO:OVERRIDE マーカーを修復し、tools/aico.sh sync_agents を実行してください",
+                    "SKILL.md の AICO:OVERRIDE マーカーを修復し、tools/aico sync_agents を実行してください",
                 )
 
     if not cat5_issue:
@@ -876,7 +876,7 @@ def main() -> int:
                     cat,
                     "WARN",
                     f"一覧の鮮度ドリフト: {s}",
-                    "tools/aico.sh rebuild_indexes を実行してください",
+                    "tools/aico rebuild_indexes を実行してください",
                 )
         except Exception as exc:
             cat7_issue = True

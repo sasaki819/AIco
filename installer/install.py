@@ -7,7 +7,7 @@
 
 Must be executed from the target project's Git repository root.
 Places AIco template assets safely without overwriting project-owned files,
-then guides the user to run `tools/aico.sh init` (or `tools/aico.bat init`).
+then guides the user to run `tools/aico init` (Windows `cmd.exe`: `tools\\aico init`).
 """
 
 from __future__ import annotations
@@ -526,6 +526,13 @@ def _perform_install(
         if not req.exists() and not req.is_symlink():
             raise InstallError(f"配布元の必須テンプレートが欠損しています: {req}")
 
+    if tools_src.is_symlink() or not tools_src.is_dir():
+        raise InstallError(f"配布元の tools/ がディレクトリではないかシンボリックリンクです: {tools_src}")
+    for wrapper_name in ("aico", "aico.bat"):
+        src_w = tools_src / wrapper_name
+        if src_w.is_symlink() or not src_w.is_file():
+            raise InstallError(f"配布元のラッパー原本が欠損または不正です: {src_w}")
+
     # Conflict checks BEFORE any write
     mgmt_dst = repo_root / management_root
     if mgmt_dst.exists():
@@ -533,9 +540,15 @@ def _perform_install(
             f"管理ルート '{management_root}' がすでに存在します。--management-root で別名を指定するか、既存ディレクトリを退避してください"
         )
 
-    for wrapper_name in ("aico.sh", "aico.bat"):
-        w_dst = repo_root / "tools" / wrapper_name
-        if w_dst.exists():
+    tools_dst = repo_root / "tools"
+    if tools_dst.is_symlink() or (tools_dst.exists() and not tools_dst.is_dir()):
+        raise InstallError(
+            f"導入先 tools/ がシンボリックリンクまたはディレクトリ以外のファイルです: {tools_dst}"
+        )
+
+    for wrapper_name in ("aico", "aico.bat"):
+        w_dst = tools_dst / wrapper_name
+        if w_dst.exists() or w_dst.is_symlink():
             raise InstallError(
                 f"既存ファイルと衝突しました: tools/{wrapper_name}。既存ファイルを退避してから再実行してください"
             )
@@ -547,7 +560,7 @@ def _perform_install(
         )
         if existing_aico_skills:
             raise InstallError(
-                f".agents/skills/ に既存の aico-* スキルが存在します（{', '.join(existing_aico_skills[:5])}）。既存導入済みの場合は tools/aico.sh update を使用してください"
+                f".agents/skills/ に既存の aico-* スキルが存在します（{', '.join(existing_aico_skills[:5])}）。既存導入済みの場合は tools/aico update を使用してください"
             )
 
     agents_dst = repo_root / "AGENTS.md"
@@ -556,7 +569,7 @@ def _perform_install(
         existing_agents_text = agents_dst.read_text(encoding="utf-8")
         if re.search(r"^[ \t]*<!-- AICO:BEGIN -->[ \t]*$", existing_agents_text.replace("\r\n", "\n"), flags=re.MULTILINE):
             raise InstallError(
-                "AGENTS.md にすでに <!-- AICO:BEGIN --> が含まれています。既存導入済みの場合は tools/aico.sh update を使用してください"
+                "AGENTS.md にすでに <!-- AICO:BEGIN --> が含まれています。既存導入済みの場合は tools/aico update を使用してください"
             )
     else:
         existing_agents_text = ""
@@ -642,17 +655,17 @@ def _perform_install(
             if _write_text_atomic(dst_opt, opt_text, dry_run=dry_run, eol="\n"):
                 changed.append(_logical_rel(dst_opt, repo_root))
 
-    # 3. Copy tools/aico.sh & tools/aico.bat (with custom management_root rewrite)
+    # 3. Copy tools/aico & tools/aico.bat (with custom management_root rewrite)
     for wrapper_name, is_bat, is_exec, eol in (
-        ("aico.sh", False, True, "\n"),
+        ("aico", False, True, "\n"),
         ("aico.bat", True, False, "\r\n"),
     ):
         src_w = tools_src / wrapper_name
-        dst_w = repo_root / "tools" / wrapper_name
+        dst_w = tools_dst / wrapper_name
         w_text = src_w.read_text(encoding="utf-8")
         w_text = _rewrite_wrapper_root(w_text, management_root, is_bat=is_bat)
         if _write_text_atomic(dst_w, w_text, dry_run=dry_run, executable=is_exec, eol=eol):
-            changed.append(_to_posix_rel(dst_w, repo_root))
+            changed.append(_logical_rel(dst_w, repo_root))
 
     # 4. AGENTS.md (append managed block if exists, else create new; do NOT create CLAUDE.md)
     agents_tpl_text = agents_src.read_text(encoding="utf-8")
@@ -852,8 +865,7 @@ def main() -> int:
         msg = (
             f"AIco v{meta['aico_version']} の資材配置が完了しました（{len(changed)} ファイル）。\n"
             f"次のステップ: 初期設定を実行してください。\n"
-            f"  Linux/macOS: tools/aico.sh init\n"
-            f"  Windows    : tools\\aico.bat init\n"
+            f"  実行コマンド: tools/aico init（Windows コマンドプロンプトでは tools\\aico init）\n"
             f"詳しい導入手順: {mgmt_root}/01.manual/01.getting-started.md"
         )
         return _emit(

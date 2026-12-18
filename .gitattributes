@@ -6,3 +6,5 @@
 *.sh text eol=lf
 *.toml text eol=lf
 *.bat text eol=crlf
+tools/aico text eol=lf
+template/tools/aico text eol=lf
