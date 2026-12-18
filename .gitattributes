@@ -8,3 +8,8 @@
 *.bat text eol=crlf
 tools/aico text eol=lf
 template/tools/aico text eol=lf
+
+# AICO:BEGIN
+/tools/aico text eol=lf
+/tools/aico.bat text eol=crlf
+# AICO:END

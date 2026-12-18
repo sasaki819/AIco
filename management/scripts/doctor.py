@@ -33,7 +33,7 @@ from _lib.git_utils import branch_exists, get_current_branch, is_git_available, 
 from _lib.indexes import check_index_freshness
 from _lib.manifest import OPTIONAL_SKILLS, resolve_context, validate_manifest, validate_pr_template_path
 from _lib.markdown_links import check_links_in_file, check_markdown_structure
-from _lib.markers import validate_markers
+from _lib.markers import validate_hash_managed_markers, validate_markers
 from _lib.validation import (
     RecordInfo,
     collect_records,
@@ -244,7 +244,8 @@ def main() -> int:
     else:
         _add_item(checks, cat, "OK", f"Python {sys.version.split()[0]}")
 
-    if not is_git_available():
+    git_ok = is_git_available()
+    if not git_ok:
         _add_item(checks, cat, "ERROR", "git コマンドが見つかりません", "Git を導入してください")
     else:
         _add_item(checks, cat, "OK", "git 利用可能")
@@ -445,6 +446,162 @@ def main() -> int:
             f"git rm -r --cached {target_args} を実行して追跡を解除し、変更をコミットしてください",
         )
 
+    # Check root .gitattributes type / UTF-8 (no BOM) and wrapper line endings / Git attributes
+    ga_path = ctx.repo_root / ".gitattributes"
+    ga_text: str | None = None
+    if ga_path.is_symlink() or (ga_path.exists() and not ga_path.is_file()):
+        cat3_issue = True
+        _add_item(
+            checks,
+            cat,
+            "ERROR",
+            ".gitattributes が通常ファイルではありません（シンボリックリンクまたはディレクトリ）",
+            ".gitattributes を通常ファイルへ置き換え、tools/aico update を実行してください",
+        )
+    elif ga_path.is_file():
+        try:
+            raw_ga = ga_path.read_bytes()
+        except OSError as exc:
+            cat3_issue = True
+            _add_item(
+                checks,
+                cat,
+                "ERROR",
+                f".gitattributes の読み込みに失敗しました: {exc}",
+                ".gitattributes のアクセス権限や破損を確認してください",
+            )
+        else:
+            if raw_ga.startswith(b"\xef\xbb\xbf"):
+                cat3_issue = True
+                _add_item(
+                    checks,
+                    cat,
+                    "ERROR",
+                    ".gitattributes に UTF-8 BOM が含まれています",
+                    "BOM を除去して UTF-8（BOM なし）・LF で保存し、tools/aico update を実行してください",
+                )
+            else:
+                try:
+                    ga_text = raw_ga.decode("utf-8")
+                except UnicodeDecodeError as exc:
+                    cat3_issue = True
+                    _add_item(
+                        checks,
+                        cat,
+                        "ERROR",
+                        f".gitattributes を UTF-8 として読み込めません: {exc}",
+                        "UTF-8（BOM なし）・LF へ変換してください",
+                    )
+
+    aico_wrapper = ctx.repo_root / "tools" / "aico"
+    aico_bat_wrapper = ctx.repo_root / "tools" / "aico.bat"
+    has_aico_file = aico_wrapper.is_file() and not aico_wrapper.is_symlink()
+    has_bat_file = aico_bat_wrapper.is_file() and not aico_bat_wrapper.is_symlink()
+
+    if has_aico_file:
+        try:
+            raw_aico = aico_wrapper.read_bytes()
+        except OSError as exc:
+            cat3_issue = True
+            _add_item(checks, cat, "ERROR", f"tools/aico の読み込みに失敗しました: {exc}")
+        else:
+            aico_issues: list[str] = []
+            if raw_aico.startswith(b"\xef\xbb\xbf"):
+                aico_issues.append("UTF-8 BOM")
+            if b"\r" in raw_aico:
+                aico_issues.append("CR/CRLF 改行")
+            if aico_issues:
+                cat3_issue = True
+                _add_item(
+                    checks,
+                    cat,
+                    "ERROR",
+                    f"tools/aico に {'・'.join(aico_issues)} が混入しており、POSIX sh で起動できないおそれがあります",
+                    "UTF-8（BOM なし）・LF へ変換して git add --renormalize tools/aico を実行するか、Windows cmd.exe 等では tools\\aico.bat update（POSIX sh 環境では BOM/CRLF 混入中に tools/aico 自体を起動できない場合があります）で復旧してください（Windows の core.autocrlf=true 等によるチェックアウト変換が原因の場合があります）",
+                )
+
+    if has_bat_file:
+        try:
+            raw_bat = aico_bat_wrapper.read_bytes()
+        except OSError as exc:
+            cat3_issue = True
+            _add_item(checks, cat, "WARN", f"tools/aico.bat の読み込みに失敗しました: {exc}")
+        else:
+            bat_has_bom = raw_bat.startswith(b"\xef\xbb\xbf")
+            bat_body = raw_bat[3:] if bat_has_bom else raw_bat
+            bat_stripped = bat_body.replace(b"\r\n", b"")
+            bat_bad_eol = b"\n" in bat_stripped or b"\r" in bat_stripped
+            if bat_has_bom or bat_bad_eol:
+                bat_issues: list[str] = []
+                if bat_has_bom:
+                    bat_issues.append("UTF-8 BOM")
+                if bat_bad_eol:
+                    bat_issues.append("CRLF 以外の改行")
+                cat3_issue = True
+                _add_item(
+                    checks,
+                    cat,
+                    "WARN",
+                    f"tools/aico.bat の文字コード・改行形式が不正です（{'・'.join(bat_issues)}）",
+                    "tools/aico update を実行するか、UTF-8（BOM なし）・CRLF へ変換して git add --renormalize tools/aico.bat を実行してください",
+                )
+
+    if git_ok:
+        attr_targets: list[str] = []
+        if has_aico_file:
+            attr_targets.append("tools/aico")
+        if has_bat_file:
+            attr_targets.append("tools/aico.bat")
+        if attr_targets:
+            attr_proc = run_git(["check-attr", "-z", "text", "eol", "--", *attr_targets], cwd=ctx.repo_root, check=False)
+            if attr_proc.returncode == 0 and attr_proc.stdout:
+                tokens = attr_proc.stdout.split("\0")
+                file_attrs: dict[str, dict[str, str]] = {}
+                i = 0
+                while i + 2 < len(tokens):
+                    p_tok = tokens[i].replace("\\", "/")
+                    attr_tok = tokens[i + 1]
+                    val_tok = tokens[i + 2]
+                    file_attrs.setdefault(p_tok, {})[attr_tok] = val_tok
+                    i += 3
+                expected_wrappers = (
+                    (has_aico_file, "tools/aico", "lf", "'/tools/aico text eol=lf'"),
+                    (has_bat_file, "tools/aico.bat", "crlf", "'/tools/aico.bat text eol=crlf'"),
+                )
+                for is_present, rel_wrapper, want_eol, attr_rule in expected_wrappers:
+                    if not is_present:
+                        continue
+                    attrs = file_attrs.get(rel_wrapper, {})
+                    actual_text = attrs.get("text", "unspecified")
+                    actual_eol = attrs.get("eol", "unspecified")
+                    if actual_eol != want_eol or actual_text == "unset":
+                        cat3_issue = True
+                        _add_item(
+                            checks,
+                            cat,
+                            "WARN",
+                            f"{rel_wrapper} の Git eol 属性が有効な '{want_eol}' ではありません（text={actual_text}, eol={actual_eol}）",
+                            f"tools/aico update でルート .gitattributes の # AICO:BEGIN〜# AICO:END を配置・更新するか、.gitattributes に {attr_rule} を設定してください（# AICO:END 以降のほか tools/.gitattributes 等のサブディレクトリ .gitattributes・.git/info/attributes・core.attributesfile で binary / -text / 他ルールにより上書きされていないかも確認してください）",
+                        )
+
+        if has_aico_file:
+            eol_proc = run_git(["ls-files", "--eol", "--", "tools/aico"], cwd=ctx.repo_root, check=False)
+            if eol_proc.returncode == 0 and eol_proc.stdout:
+                for line in eol_proc.stdout.splitlines():
+                    info, sep, rel_file = line.partition("\t")
+                    if not sep or rel_file.strip().replace("\\", "/") != "tools/aico":
+                        continue
+                    idx_tok = info.split()[0] if info.split() else ""
+                    if idx_tok in ("i/crlf", "i/mixed"):
+                        cat3_issue = True
+                        _add_item(
+                            checks,
+                            cat,
+                            "WARN",
+                            f"Git インデックス上の tools/aico に CRLF が含まれています（{idx_tok}）",
+                            "git add --renormalize tools/aico を実行してインデックス上の改行コードを LF へ再正規化し、変更をコミットしてください",
+                        )
+
     if not cat3_issue:
         _add_item(checks, cat, "OK", "コンテキスト・配置構造は正常です")
 
@@ -520,6 +677,18 @@ def main() -> int:
         if not any(b.kind == "managed" for b in m_blocks):
             cat5_issue = True
             _add_item(checks, cat, "ERROR", "AGENTS.md に AICO:BEGIN〜AICO:END ブロックがありません")
+
+    if ga_text is not None:
+        _, ga_m_errs = validate_hash_managed_markers(ga_text)
+        for e in ga_m_errs:
+            cat5_issue = True
+            _add_item(
+                checks,
+                cat,
+                "ERROR",
+                f".gitattributes: {e}",
+                "ルート .gitattributes の # AICO:BEGIN / # AICO:END マーカーを修復し、tools/aico update を実行してください",
+            )
 
     marker_expectations: list[tuple[Path, list[str]]] = [
         (ctx.management_root / "index.md", ["summary", "active-tickets"]),

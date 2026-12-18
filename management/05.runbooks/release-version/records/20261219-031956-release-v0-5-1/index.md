@@ -23,18 +23,39 @@ followups: []
 - **完了済み**：
   - 手順 1：実施記録作成（`20261219-031956-release-v0-5-1`）、`v0.5.0..HEAD`（`121263f`）差分棚卸し、`0.5.1`（PATCH・`2026-12-19`・マイグレーション不要・`schema_version: 1` 維持）確認
   - 手順 2：配布原本 3 箇所（`template/management/aico-manifest.json`・`installer/install.py`・`installer/upgrade.py`）、`installer/migrations/README.md`、`CHANGELOG.md`（段階 2 版）を `v0.5.1` へ更新
-  - 手順 3：Linux 事前自動テスト（**95/95 OK**・68.078s）、`diff -ru docs/04.user-guide template/management/01.manual` 差分ゼロ、一覧再生成・厳格診断通過後に `chore: prepare release v0.5.1` コミットを作成
-- **未完了**：手順 4（自己適用・クロスプラットフォーム検証・自己適用コミット）〜手順 6（完了確定）
-- **次に行うこと**：`tools/aico update --source . --json` で AIco 本体運営領域へ `v0.5.1` を自己適用する
-- **判断理由**：`v0.5.1` は PATCH リリースであり、直前の実装チケットで独立レビュー・再レビューが完了済みのため手順 3 の追加独立レビューは省略
+  - 手順 3：Linux 事前自動テスト（**95/95 OK**・68.078s）、`diff -ru docs/04.user-guide template/management/01.manual` 差分ゼロ、一覧再生成・厳格診断通過後にリリース準備コミット（`cf7e3a4`：`chore: prepare release v0.5.1`）を作成
+  - 手順 4：ドッグフーディング自己適用（`tools/aico update --source . --json`、`0.5.0` → `0.5.1`、ルート `.gitattributes` 既存ルール保持＋`# AICO:BEGIN`〜`# AICO:END` 追記・`AGENTS.md` マーカー内更新・`management/01.manual/`・`management/scripts/`・`management/aico-manifest.json` 更新）、厳格診断（`tools/aico doctor --strict` **`OK=9 / WARN=0 / ERROR=0`**）、自己適用後 Linux テスト（**95/95 OK**・68.220s）、Windows 11 実機検証（PowerShell `tools/aico doctor --strict`・`cmd.exe` `tools\aico doctor --strict` **`OK=9 / WARN=0 / ERROR=0`**、管理者権限 **95/95 OK**・429.909s、通常ユーザー権限 `gsudo -i Medium` 全 95 テスト **`OK (skipped=24)`**・425.808s）、`CHANGELOG.md` 実測値照合
+- **未完了**：手順 4.6（自己適用コミット）〜手順 6（完了確定）
+- **次に行うこと**：自己適用差分をコミットし、`v0.5.1` タグ発行・`latest` ブランチ更新・公開ミラー確認・実施記録完了確定を行う
+- **判断理由**：`v0.5.1` は PATCH リリースであり、直前の実装チケットで独立レビュー・再レビューが完了済み。自己適用後の Linux・Windows 11 全検証が通過済みのため公開フェーズへ進む
 
 ## 実行結果と添付
 
-### 1. 事前検証（段階 2）
+### 1. コミット・タグ・公開確認結果
+
+- **リリース準備コミット**：`cf7e3a4`（`chore: prepare release v0.5.1`）
+- **自己適用コミット**：作成予定（手順 4.6）
+- **注釈付きタグ `v0.5.1`・`latest` ブランチ・公開確認**：手順 5 で実施・記録予定
+
+### 2. 検証環境ごとの実測結果
 
 - **Linux（Python 3.13.18［`uv run`］/ システム `python3` 3.14.4 / `uv` 0.13.8 / Git 2.53.0）**：
-  - 事前自動テスト（`uv run -m unittest discover -s tests -v`）：**95/95 OK**（68.078s）
+  - 段階 2 事前テスト（`uv run -m unittest discover -s tests -v`）：**95/95 OK**（68.078s）
   - ガイド同期確認（`diff -ru docs/04.user-guide template/management/01.manual`）：差分ゼロ（終了コード `0`）
+  - 段階 3 自己適用（`tools/aico update --source . --json`）：`0.5.0` → `0.5.1` 正常完了（ルート `.gitattributes` 既存 10 行保持のうえ末尾へ `# AICO:BEGIN`〜`# AICO:END` 追記、`AGENTS.md` マーカー内更新、`management/01.manual/`・`management/scripts/`・`management/aico-manifest.json` 更新）
+  - 段階 3 厳格診断（`tools/aico doctor --strict --json`）：**`OK=9 / WARN=0 / ERROR=0`**（`CHANGELOG.md` 照合後も再確認）
+  - 段階 3 自己適用後テスト（`uv run -m unittest discover -s tests -v`）：**95/95 OK**（68.220s）
+- **Windows 11（PowerShell / `cmd.exe` / `core.autocrlf=true` / Python 3.15.2 / `uv` 0.13.10 / Git 2.56.1.windows.1）**：
+  - 厳格診断：PowerShell `tools/aico doctor --strict --json` および `cmd.exe` `tools\aico doctor --strict --json` の双方で **`OK=9 / WARN=0 / ERROR=0`**
+  - 管理者権限（`uv run -m unittest discover -s tests -v`）：**95/95 OK**（429.909s）
+  - 通常ユーザー権限（`gsudo -i Medium uv run -m unittest discover -s tests -v`・開発者モード OFF）：全 95 テスト実行 **`OK (skipped=24)`**（425.808s、`subTest` を含む既知の `WinError 1314` シンボリックリンク作成権限スキップのみ）
+  - 検証後のクリーン復元：検証用リポジトリを `main`（クリーン状態）へ戻し、一時バンドルファイルを削除済み
+
+### 3. 未確認事項
+
+- PowerShell 7（`pwsh`）実機実行
+- macOS 実機での動作確認
+- 各 AI ツール実機（Claude Code / Codex / Antigravity / GitHub Copilot）すべてを横断したワーカー委譲・同期資産の網羅的実機確認
 
 ## 異常と引き継ぎ先
 
