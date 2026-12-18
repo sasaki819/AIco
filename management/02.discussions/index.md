@@ -4,6 +4,7 @@
 
 | ID | タイトル | 状態 | 更新日時 |
 | :--- | :--- | :--- | :--- |
+| [20261219-005617-discussion-gitattributes-and-wrapper-eol-policy](20261219-005617-discussion-gitattributes-and-wrapper-eol-policy.md) | tools/aico 移行に伴う導入先 .gitattributes 管理と改行コード保護方針の検討 | done | 2026-12-19 02:16:51 |
 | [20261216-225552-discussion-unified-cli-entrypoint](20261216-225552-discussion-unified-cli-entrypoint.md) | OS共通の単一エントリポイント化と既存ラッパー移行方針の検討 | done | 2026-12-17 02:59:43 |
 | [20261208-135810-discussion-context-window-and-subagent-usage](20261208-135810-discussion-context-window-and-subagent-usage.md) | コンテキストウィンドウ圧迫要因とサブエージェント活用方針の検討 | done | 2026-12-11 08:08:17 |
 | [20261205-204527-discussion-git-rebase-and-index-conflict-handling](20261205-204527-discussion-git-rebase-and-index-conflict-handling.md) | Git リベース・マージ時の AIco 管理一覧競合解消と運用方針の検討 | in-progress | 2026-12-05 20:45:27 |

@@ -8,9 +8,9 @@
 
 | 区分 | 件数（状態内訳） | 一覧 |
 | :--- | :--- | :--- |
-| 議事録 | active: 1 / closed: 8 | [02.discussions/index.md](02.discussions/index.md) |
+| 議事録 | active: 1 / closed: 9 | [02.discussions/index.md](02.discussions/index.md) |
 | ADR | accepted: 3 / open: 0 / その他: 0 | [03.adr/index.md](03.adr/index.md) |
-| チケット | active: 0 / closed: 15 | [04.tickets/index.md](04.tickets/index.md) |
+| チケット | active: 1 / closed: 15 | [04.tickets/index.md](04.tickets/index.md) |
 | Runbook | 2件 | [05.runbooks/index.md](05.runbooks/index.md) |
 
 <!-- AICO:AUTO:END:summary -->
@@ -19,6 +19,8 @@
 
 <!-- AICO:AUTO:BEGIN:active-tickets -->
 
-該当する記録はない。
+| ID | タイトル | 状態 | フェーズ | 作業ブランチ | 更新日時 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| [20261219-021629-ticket-manage-root-gitattributes-and-wrapper-eol](04.tickets/20261219-021629-ticket-manage-root-gitattributes-and-wrapper-eol/index.md) | ルート .gitattributes の AIco マーカー管理とラッパー改行コード検証を導入する | open | drafting / working | feature/20261219-021629-ticket-manage-root-gitattributes-and-wrapper-eol | 2026-12-19 02:17:04 |
 
 <!-- AICO:AUTO:END:active-tickets -->

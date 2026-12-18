@@ -4,7 +4,9 @@
 
 ## 進行中（active）
 
-該当する記録はない。
+| ID | タイトル | 状態 | フェーズ | 作業ブランチ | 親チケット | 更新日時 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| [20261219-021629-ticket-manage-root-gitattributes-and-wrapper-eol](20261219-021629-ticket-manage-root-gitattributes-and-wrapper-eol/index.md) | ルート .gitattributes の AIco マーカー管理とラッパー改行コード検証を導入する | open | drafting / working | feature/20261219-021629-ticket-manage-root-gitattributes-and-wrapper-eol | - | 2026-12-19 02:17:04 |
 
 ## 完了・中止（closed）
 
