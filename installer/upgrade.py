@@ -29,7 +29,7 @@ from urllib.request import url2pathname
 
 sys.dont_write_bytecode = True
 
-AICO_VERSION = "0.5.0"
+AICO_VERSION = "0.5.1"
 DEFAULT_SOURCE_REPO = "https://github.com/sasaki819/AIco.git"
 MANAGED_BEGIN = "<!-- AICO:BEGIN -->"
 MANAGED_END = "<!-- AICO:END -->"

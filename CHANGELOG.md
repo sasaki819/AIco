@@ -2,6 +2,44 @@
 
 AIco のバージョン履歴を記録する。バージョニングはセマンティックバージョニング（`MAJOR.MINOR.PATCH`、Git タグ `vMAJOR.MINOR.PATCH`）に従う。
 
+## [v0.5.1] - 2026-12-19
+
+### 変更内容
+
+* **導入先ルート `.gitattributes` の AIco マーカー管理（`template/.gitattributes`・`installer/install.py`・`installer/upgrade.py`）**
+  * 配布原本 `template/.gitattributes`（UTF-8 BOM なし・LF）を新設し、`# AICO:BEGIN`〜`# AICO:END` ブロック内にルート直下限定の `/tools/aico text eol=lf` および `/tools/aico.bat text eol=crlf` を定義した。
+  * `installer/install.py` に未存在時新規作成・既存（マーカーなし）時マーカー外保持＆末尾追記・既存 `# AICO:BEGIN` 存在時エラー・`meta["gitattributes_mode"]` 記録を追加した。
+  * `installer/upgrade.py`（Step 2e）に未存在時新規作成・既存（マーカーなし）時末尾追記・正常マーカーあり時ブロック内のみ置換（差分なし時スキップ・`--dry-run` 時非変更）を追加し、双方とも配布元および導入先 `.gitattributes` のシンボリックリンク・非ファイル衝突・UTF-8 BOM・非 UTF-8・破損マーカーに対して書き込み前 fail-closed ガードを実装した。
+* **実行 OS・`core.autocrlf` 非依存のラッパー改行コード・`.gitattributes` 一律診断（`doctor.py`）**
+  * `_lib/markers.py` に `# AICO:BEGIN` / `# AICO:END` 検証を追加し、`doctor.py` Category 5 でルート `.gitattributes` のマーカー整合（未存在・マーカー 0 件の独自設定は許容）を検査するようにした。
+  * `doctor.py` Category 3 にルート `.gitattributes` の種別／UTF-8（BOM なし）検査（`ERROR`）、`tools/aico` 実体の CR/CRLF・UTF-8 BOM 検知（`ERROR`、UTF-8/LF 変換＋`git add --renormalize`・Windows `tools\aico.bat update` 優先案内）、`tools/aico.bat` 実体の単独 LF・UTF-8 BOM 検知（`WARN`）、`git check-attr -z text eol` による実効属性・`text=unset`（`binary`/`-text` 上書きや上位優先属性ファイル確認案内含む）検知（`WARN`）、および `git ls-files --eol` による追跡済み `tools/aico` の `i/crlf`・`i/mixed` 検知（`WARN`）を追加した。
+* **仕様書・ガイド・自動テストの更新**
+  * `template/AGENTS.md`（保護対象列挙へ `.gitattributes` マーカー内を追記し 30 行維持）、`docs/03.spec/{01,07,08}.md`、`docs/04.user-guide/{01,04}.md` および完全一致同期先の `template/management/01.manual/` を更新した。
+  * `tests/`（`test_lib.py`・`test_user_guide.py`・`test_daily_scripts.py`・`test_lifecycle.py`）に `.gitattributes` ライフサイクル・fail-closed ガード・`doctor` EOL／属性／マーカー検査を追加し、自動テストを 88 テストから全 95 テストへ拡充した。
+
+### 変更意図（なぜ変更したか）
+
+* `v0.5.0` で導入した POSIX ラッパー `tools/aico` は、導入先プロジェクトに `.gitattributes` 保護がない状態で Windows の `core.autocrlf=true` 環境からチェックアウト・コミットされると、CRLF 変換により POSIX `sh`（Linux / macOS / Git Bash）で起動不能になる恐れがあったためである。
+* 導入先プロジェクトのルート `.gitattributes` へ `# AICO:BEGIN`〜`# AICO:END` ブロックを自動配置・更新し、さらにメンバーごとの OS や `core.autocrlf` 設定に左右されない一律の `doctor` 検証を行うことで、既存 `.gitattributes` ルールと共存しつつラッパーの改行コード事故を防止・早期検知できるようにした。
+
+### 移行要否と具体的な移行手順
+
+* **移行要否**：マイグレーションスクリプト不要（`schema_version: 1` 維持・後方互換の PATCH アップデート）。既存導入先へのルート `.gitattributes` 配置・更新（既存ルールの保持とマーカー内のみの置換）は `installer/upgrade.py` Step 2e により自動で適用される。
+* **`v0.5.0` からのアップデート手順**：導入先プロジェクトの統合ブランチ（作業ツリーがクリーンな状態）で以下を実行する。
+  1. `tools/aico update`（Windows `cmd.exe` は `tools\aico update`）を実行し、ルート `.gitattributes` の `# AICO:BEGIN`〜`# AICO:END` ブロックおよび `management/scripts/`・`management/01.manual/`・`AGENTS.md` を `v0.5.1` へ更新する。
+  2. `tools/aico doctor --strict` を実行する。もし過去に `tools/aico` が Git インデックスへ CRLF で登録されており `i/crlf` の `WARN` が出た場合は、案内に従って `git add --renormalize tools/aico` を実行し、更新差分とあわせてコミットする。
+* **新規導入手順**：`v0.5.0` と同様（`install.py` がルート `.gitattributes` を自動配置し、既存の独自 `.gitattributes` があればマーカー外を保持して末尾へ追記する）。
+
+### 検証済み環境および未確認環境
+
+* **検証済み環境**
+  * **Linux**：Python 3.13.18（`uv run` 実行環境、システム `python3` 3.14.4） / `uv` 0.13.8 / Git 2.53.0（リリース準備段階 2 事前自動テスト **95/95 OK**［68.078s］、自己適用後確認前）
+* **未確認環境**
+  * Windows 11 実機（PowerShell / `cmd.exe` / `gsudo -i Medium`）での自己適用後再検証（段階 3 にて実施予定）
+  * PowerShell 7（`pwsh`）実機実行
+  * macOS 実機での動作確認
+  * 各 AI ツール実機（Claude Code / Codex / Antigravity / GitHub Copilot）すべてを横断したワーカー委譲・同期資産の網羅的実機確認
+
 ## [v0.5.0] - 2026-12-18
 
 ### 変更内容
