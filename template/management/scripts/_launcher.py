@@ -3,7 +3,7 @@
 # requires-python = ">=3.11"
 # dependencies = []
 # ///
-"""Human-facing AIco script launcher invoked by tools/aico.{sh,bat}."""
+"""Human-facing AIco script launcher invoked by tools/aico and tools/aico.bat."""
 
 from __future__ import annotations
 
@@ -54,8 +54,8 @@ def _print_menu(*, non_tty_note: bool = False) -> None:
     sys.stdout.write("AIco ランチャー - 利用可能な機能一覧:\n")
     for idx, (cmd, desc) in enumerate(COMMANDS, start=1):
         sys.stdout.write(f"  {idx:2d}. {cmd:<22s} {desc}\n")
-    sys.stdout.write("\n使い方: tools/aico.sh <機能名> [引数...]\n")
-    sys.stdout.write("例:     tools/aico.sh doctor --strict\n")
+    sys.stdout.write("\n使い方: tools/aico <機能名> [引数...]\n")
+    sys.stdout.write("例:     tools/aico doctor --strict\n")
 
 
 def _run_target(script_path: Path, args: list[str]) -> int:

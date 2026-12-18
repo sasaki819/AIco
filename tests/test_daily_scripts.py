@@ -1,4 +1,4 @@
-"""CLI / E2E integration tests for all 15 daily scripts, _launcher.py, and tools/aico.{sh,bat}."""
+"""CLI / E2E integration tests for all 15 daily scripts, _launcher.py, and tools/aico / tools/aico.bat."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from tests.helpers import (
     INSTALLER_DIR,
     TEMPLATE_DIR,
     create_symlink_or_skip,
+    find_git_bash,
     git,
     parse_json_output,
     run_cmd,
@@ -22,6 +23,51 @@ from tests.helpers import (
     setup_installed_repo,
     snapshot_tree,
 )
+
+
+def _dir_has_uv(d: Path) -> bool:
+    return any((d / name).is_file() for name in ("uv.exe", "uv.cmd", "uv.bat", "uv"))
+
+
+def _find_git_exe_dir_without_uv(git_exe_str: str, cwd: Path) -> Path | None:
+    def _is_valid(cand: Path) -> bool:
+        return (cand / "git.exe").is_file() and not _dir_has_uv(cand)
+
+    git_path = Path(git_exe_str)
+    if _is_valid(git_path.parent):
+        return git_path.parent
+
+    candidates: list[Path] = []
+    try:
+        candidates.append(git_path.resolve().parent)
+    except OSError:
+        pass
+
+    exec_cmd = (
+        ["cmd", "/d", "/c", "call", git_exe_str, "--exec-path"]
+        if git_path.suffix.lower() in {".cmd", ".bat"}
+        else [git_exe_str, "--exec-path"]
+    )
+    p_exec = run_cmd(exec_cmd, cwd=cwd)
+    if p_exec.returncode == 0 and p_exec.stdout.strip():
+        exec_dir = Path(p_exec.stdout.strip())
+        candidates.append(exec_dir)
+        for anc in list(exec_dir.parents)[:4]:
+            candidates.extend([anc / "cmd", anc / "bin", anc / "mingw64" / "bin", anc])
+
+    for env_dir in os.environ.get("PATH", "").split(os.pathsep):
+        if env_dir:
+            candidates.append(Path(env_dir))
+
+    seen: set[str] = set()
+    for cand in candidates:
+        norm = os.path.normcase(str(cand))
+        if norm in seen:
+            continue
+        seen.add(norm)
+        if _is_valid(cand):
+            return cand
+    return None
 
 
 class TestDailyScriptsEndToEnd(unittest.TestCase):
@@ -727,6 +773,8 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
             p_menu = run_wrapper(repo, stdin_text="")
             self.assertEqual(p_menu.returncode, 0, p_menu.stderr)
             self.assertIn("doctor", p_menu.stdout)
+            self.assertIn("使い方: tools/aico ", p_menu.stdout)
+            self.assertNotIn("aico.sh", p_menu.stdout)
 
             # Unknown command returns exit 2
             p_unk = run_wrapper(repo, "unknown_cmd")
@@ -736,49 +784,6 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
             no_uv_bin = Path(td) / "bin_no_uv"
             no_uv_bin.mkdir()
             if os.name == "nt":
-                def _dir_has_uv(d: Path) -> bool:
-                    return any((d / name).is_file() for name in ("uv.exe", "uv.cmd", "uv.bat", "uv"))
-
-                def _find_git_exe_dir_without_uv(git_exe_str: str) -> Path | None:
-                    def _is_valid(cand: Path) -> bool:
-                        return (cand / "git.exe").is_file() and not _dir_has_uv(cand)
-
-                    git_path = Path(git_exe_str)
-                    if _is_valid(git_path.parent):
-                        return git_path.parent
-
-                    candidates: list[Path] = []
-                    try:
-                        candidates.append(git_path.resolve().parent)
-                    except OSError:
-                        pass
-
-                    exec_cmd = (
-                        ["cmd", "/d", "/c", "call", git_exe_str, "--exec-path"]
-                        if git_path.suffix.lower() in {".cmd", ".bat"}
-                        else [git_exe_str, "--exec-path"]
-                    )
-                    p_exec = run_cmd(exec_cmd, cwd=repo)
-                    if p_exec.returncode == 0 and p_exec.stdout.strip():
-                        exec_dir = Path(p_exec.stdout.strip())
-                        candidates.append(exec_dir)
-                        for anc in list(exec_dir.parents)[:4]:
-                            candidates.extend([anc / "cmd", anc / "bin", anc / "mingw64" / "bin", anc])
-
-                    for env_dir in os.environ.get("PATH", "").split(os.pathsep):
-                        if env_dir:
-                            candidates.append(Path(env_dir))
-
-                    seen: set[str] = set()
-                    for cand in candidates:
-                        norm = os.path.normcase(str(cand))
-                        if norm in seen:
-                            continue
-                        seen.add(norm)
-                        if _is_valid(cand):
-                            return cand
-                    return None
-
                 path_entries: list[str] = []
                 py_exe = Path(sys.executable)
                 if py_exe.name.lower() == "python.exe" and not _dir_has_uv(py_exe.parent):
@@ -794,7 +799,7 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
                 git_exe = shutil.which("git")
                 self.assertIsNotNone(git_exe, "git must be available on PATH")
                 assert git_exe is not None
-                git_dir = _find_git_exe_dir_without_uv(git_exe)
+                git_dir = _find_git_exe_dir_without_uv(git_exe, repo)
                 if git_dir is None:
                     self.skipTest("uv と同居していない実体 git.exe ディレクトリを特定できないためスキップ")
                 path_entries.append(str(git_dir))
@@ -805,15 +810,148 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
                 self.assertIsNone(shutil.which("uv", path=no_uv_path))
                 p_fb = run_wrapper(repo, "doctor", "--json", env={"PATH": no_uv_path})
             else:
-                for tool_name in ("python3", "git", "bash", "dirname", "pwd"):
+                for tool_name in ("python3", "git", "sh", "env", "bash", "dirname", "pwd"):
                     found = shutil.which(tool_name)
                     if found:
                         (no_uv_bin / tool_name).symlink_to(found)
                 p_fb = run_wrapper(repo, "doctor", "--json", env={"PATH": str(no_uv_bin)})
 
+                # Verify POSIX `sh` compatibility explicitly on non-Windows
+                p_sh = run_cmd(["sh", str(repo / "tools" / "aico"), "doctor", "--json"], repo, env={"PATH": str(no_uv_bin)})
+                self.assertEqual(p_sh.returncode, 0, p_sh.stdout + p_sh.stderr)
+                d_sh = parse_json_output(p_sh)
+                self.assertTrue(any("uv コマンドが見つかりません" in w for w in d_sh["warnings"]))
+
             self.assertEqual(p_fb.returncode, 0, p_fb.stdout + p_fb.stderr)
             d_fb = parse_json_output(p_fb)
             self.assertTrue(any("uv コマンドが見つかりません" in w for w in d_fb["warnings"]))
+
+    def test_posix_wrapper_stub_fallback_and_error_message(self) -> None:
+        def _write_sh_stub(directory: Path, name: str, body: str) -> None:
+            stub = directory / name
+            stub.write_text(f"#!/usr/bin/env sh\n{body}\n", encoding="utf-8", newline="\n")
+            if os.name != "nt":
+                os.chmod(stub, 0o755)
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = setup_installed_repo(base / "stub_proj", integration_branch="main")
+            wrapper = repo / "tools" / "aico"
+
+            trailing_dirs: list[str] = []
+            if os.name == "nt":
+                git_bash = find_git_bash()
+                if git_bash is None:
+                    self.skipTest("Git Bash が検出できないため Windows 上の POSIX ラッパー検証をスキップ")
+                assert git_bash is not None
+                run_prefix = [str(git_bash), str(wrapper)]
+
+                # Preserve Git Bash usr/bin (dirname, sh, env) and uv-free git.exe dir in trailing PATH
+                for cand_dir in (git_bash.parent.parent / "usr" / "bin", git_bash.parent):
+                    if cand_dir.is_dir() and not _dir_has_uv(cand_dir):
+                        trailing_dirs.append(str(cand_dir))
+                git_exe = shutil.which("git")
+                if git_exe:
+                    git_dir = _find_git_exe_dir_without_uv(git_exe, repo)
+                    if git_dir is not None:
+                        trailing_dirs.append(str(git_dir))
+                trailing_path = os.pathsep.join(dict.fromkeys(trailing_dirs))
+                if shutil.which("uv", path=trailing_path) is not None:
+                    self.skipTest("Git Bash 配下に uv が同居しているため非 uv フォールバック検証をスキップ")
+            else:
+                run_prefix = [str(wrapper)]
+                base_bin = base / "base_bin"
+                base_bin.mkdir()
+                for tool_name in ("sh", "env", "dirname", "pwd", "git"):
+                    found = shutil.which(tool_name)
+                    if found:
+                        (base_bin / tool_name).symlink_to(found)
+                trailing_dirs.append(str(base_bin))
+                trailing_path = os.pathsep.join(trailing_dirs)
+
+            sys_exe_posix = Path(sys.executable).as_posix()
+
+            # Subcase 1: no uv, python3 stub exits 49 (WindowsApps stub), py -3 forwards to Python 3.11+
+            mock1 = base / "mock_py3_stub_py_ok"
+            mock1.mkdir()
+            _write_sh_stub(mock1, "python3", "read -r _ || true\nexit 49")
+            _write_sh_stub(
+                mock1,
+                "py",
+                f'if [ "${{1:-}}" = "-3" ]; then\n    shift\n    exec "{sys_exe_posix}" "$@"\nfi\nexit 1',
+            )
+            sub1_path = os.pathsep.join([str(mock1), *trailing_dirs])
+            self.assertIsNone(shutil.which("uv", path=sub1_path))
+
+            p_menu = run_cmd(
+                run_prefix,
+                repo,
+                env={"PATH": sub1_path, "PYTHONDONTWRITEBYTECODE": ""},
+                stdin_text="",
+            )
+            self.assertEqual(p_menu.returncode, 0, p_menu.stdout + p_menu.stderr)
+            self.assertIn("使い方: tools/aico ", p_menu.stdout)
+            self.assertNotIn("aico.sh", p_menu.stdout)
+
+            p_doc1 = run_cmd(
+                [*run_prefix, "doctor", "--json"],
+                repo,
+                env={"PATH": sub1_path, "PYTHONDONTWRITEBYTECODE": ""},
+                stdin_text="",
+            )
+            self.assertEqual(p_doc1.returncode, 0, p_doc1.stdout + p_doc1.stderr)
+            d_doc1 = parse_json_output(p_doc1)
+            self.assertTrue(any("uv コマンドが見つかりません" in w for w in d_doc1["warnings"]))
+            cache_leaked = [
+                p
+                for p in (repo / "management" / "scripts").rglob("*")
+                if "__pycache__" in p.parts or p.suffix.lower() in {".pyc", ".pyo", ".pyd"}
+            ]
+            self.assertEqual(cache_leaked, [], f"Bytecode cache leaked: {cache_leaked}")
+
+            # Subcase 2: no uv, python3 exits 49, py exits 1 -> falls back to python
+            mock2 = base / "mock_python_fallback"
+            mock2.mkdir()
+            _write_sh_stub(mock2, "python3", "exit 49")
+            _write_sh_stub(mock2, "py", "exit 1")
+            _write_sh_stub(mock2, "python", f'exec "{sys_exe_posix}" "$@"')
+            sub2_path = os.pathsep.join([str(mock2), *trailing_dirs])
+
+            p_doc2 = run_cmd([*run_prefix, "doctor", "--json"], repo, env={"PATH": sub2_path}, stdin_text="")
+            self.assertEqual(p_doc2.returncode, 0, p_doc2.stdout + p_doc2.stderr)
+            d_doc2 = parse_json_output(p_doc2)
+            self.assertTrue(any("uv コマンドが見つかりません" in w for w in d_doc2["warnings"]))
+
+            # Subcase 3: all runtimes unavailable/failing -> RC=1 and error guidance on stderr
+            mock3 = base / "mock_all_fail"
+            mock3.mkdir()
+            _write_sh_stub(mock3, "python3", "exit 49")
+            _write_sh_stub(mock3, "py", "exit 1")
+            _write_sh_stub(mock3, "python", "exit 1")
+            sub3_path = os.pathsep.join([str(mock3), *trailing_dirs])
+
+            p_fail = run_cmd([*run_prefix, "doctor", "--json"], repo, env={"PATH": sub3_path}, stdin_text="")
+            self.assertEqual(p_fail.returncode, 1, p_fail.stdout + p_fail.stderr)
+            self.assertIn("'python3'/'py -3'/'python'", p_fail.stderr)
+
+            if not any(shutil.which(cmd, path=trailing_path) for cmd in ("uv", "python3", "py", "python")):
+                p_absent = run_cmd([*run_prefix, "doctor", "--json"], repo, env={"PATH": trailing_path}, stdin_text="")
+                self.assertEqual(p_absent.returncode, 1, p_absent.stdout + p_absent.stderr)
+                self.assertIn("'python3'/'py -3'/'python'", p_absent.stderr)
+
+            # Verify update.py and doctor.py messages have no legacy tools/aico.sh or tools/aico.{sh,bat}
+            p_upd_nosrc = run_script(repo, "update.py", "--json")
+            self.assertEqual(p_upd_nosrc.returncode, 1)
+            d_upd = parse_json_output(p_upd_nosrc)
+            upd_err = "\n".join(d_upd["errors"])
+            self.assertIn("tools/aico init --source", upd_err)
+            self.assertNotIn("tools/aico.sh", upd_err)
+            self.assertNotIn("tools/aico.{sh,bat}", upd_err)
+
+            for script_name in ("_launcher.py", "doctor.py", "update.py"):
+                script_src = (TEMPLATE_DIR / "management" / "scripts" / script_name).read_text(encoding="utf-8")
+                self.assertNotIn("tools/aico.sh", script_src, f"Legacy tools/aico.sh in {script_name}")
+                self.assertNotIn("tools/aico.{sh,bat}", script_src, f"Legacy tools/aico.{{sh,bat}} in {script_name}")
 
 
     def test_human_review_status_and_doctor_quality_gates(self) -> None:
@@ -1050,7 +1188,7 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
         for inst_name in ("install.py", "upgrade.py"):
             inst_src = (INSTALLER_DIR / inst_name).read_text(encoding="utf-8")
             self.assertIn("sys.dont_write_bytecode = True", inst_src)
-        self.assertIn("PYTHONDONTWRITEBYTECODE=1", (TEMPLATE_DIR / "tools" / "aico.sh").read_text(encoding="utf-8"))
+        self.assertIn("PYTHONDONTWRITEBYTECODE=1", (TEMPLATE_DIR / "tools" / "aico").read_text(encoding="utf-8"))
         self.assertIn("PYTHONDONTWRITEBYTECODE=1", (TEMPLATE_DIR / "tools" / "aico.bat").read_text(encoding="utf-8"))
 
         # 2. Runtime check: no __pycache__ / *.pyc created via direct python, wrapper, or uv run
@@ -2027,6 +2165,11 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
             self.assertIn("21 件", wm_warns[0])
             self.assertIn("claude: 6, codex: 6, antigravity: 3, copilot: 6", wm_warns[0])
             self.assertIn(wm_warns[0], d_init["data"]["remediations"])
+            rem_text = "\n".join(d_init["data"]["remediations"].values())
+            self.assertIn("tools/aico init", rem_text)
+            self.assertIn("tools/aico sync_agents", rem_text)
+            self.assertNotIn("tools/aico.sh", rem_text)
+            self.assertNotIn("tools/aico.{sh,bat}", rem_text)
             self.assertEqual(d_init["data"]["summary"]["warn"], len(d_init["warnings"]))
             self.assertEqual(d_init["data"]["summary"]["error"], len(d_init["errors"]))
 

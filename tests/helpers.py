@@ -131,8 +131,105 @@ def run_wrapper(
     if os.name == "nt":
         wrapper = repo_dir / "tools" / "aico.bat"
         return run_cmd(["cmd", "/d", "/c", "call", str(wrapper), *args], repo_dir, env=env, stdin_text=stdin_text)
-    wrapper = repo_dir / "tools" / "aico.sh"
-    return run_cmd(["bash", str(wrapper), *args], repo_dir, env=env, stdin_text=stdin_text)
+    wrapper = repo_dir / "tools" / "aico"
+    return run_cmd([str(wrapper), *args], repo_dir, env=env, stdin_text=stdin_text)
+
+
+def _is_excluded_windows_bash(cand: Path) -> bool:
+    """Return True if cand points to WSL System32/SysWOW64/Sysnative or WindowsApps bash."""
+    parts_lower = [part.lower() for part in cand.parts]
+    if "windows" in parts_lower and any(d in parts_lower for d in ("system32", "syswow64", "sysnative")):
+        return True
+    if "windowsapps" in parts_lower:
+        return True
+    sys_root = os.environ.get("SystemRoot") or os.environ.get("WINDIR")
+    if sys_root:
+        try:
+            resolved_root = Path(sys_root).resolve()
+            resolved_cand = cand.resolve()
+            for sub in ("System32", "SysWOW64", "Sysnative"):
+                if resolved_cand.is_relative_to(resolved_root / sub):
+                    return True
+        except OSError:
+            pass
+    return False
+
+
+def find_git_bash() -> Path | None:
+    """Resolve Git Bash (bash.exe) on Windows without picking up WSL System32\\bash.exe."""
+    if os.name != "nt":
+        return None
+
+    candidates: list[Path] = []
+    git_exe = shutil.which("git")
+    if git_exe:
+        git_path = Path(git_exe)
+        ancestors: list[Path] = []
+        try:
+            resolved_git = git_path.resolve()
+            ancestors.extend([resolved_git.parent, *list(resolved_git.parents)[:4]])
+        except OSError:
+            pass
+        ancestors.extend([git_path.parent, *list(git_path.parents)[:4]])
+
+        exec_cmd = (
+            ["cmd", "/d", "/c", "call", git_exe, "--exec-path"]
+            if git_path.suffix.lower() in {".cmd", ".bat"}
+            else [git_exe, "--exec-path"]
+        )
+        p_exec = run_cmd(exec_cmd, cwd=REPO_ROOT)
+        if p_exec.returncode == 0 and p_exec.stdout.strip():
+            exec_dir = Path(p_exec.stdout.strip())
+            ancestors.extend([exec_dir, *list(exec_dir.parents)[:4]])
+
+        for anc in ancestors:
+            candidates.extend(
+                [
+                    anc / "usr" / "bin" / "bash.exe",
+                    anc / "bin" / "bash.exe",
+                    anc / "bash.exe",
+                ]
+            )
+
+    for env_dir in os.environ.get("PATH", "").split(os.pathsep):
+        if not env_dir:
+            continue
+        p_dir = Path(env_dir)
+        candidates.extend(
+            [
+                p_dir / "bash.exe",
+                p_dir.parent / "usr" / "bin" / "bash.exe",
+                p_dir.parent / "bin" / "bash.exe",
+            ]
+        )
+
+    for env_key in ("ProgramFiles", "ProgramFiles(x86)", "LocalAppData"):
+        base_str = os.environ.get(env_key)
+        if not base_str:
+            continue
+        base_p = Path(base_str)
+        for git_root in (base_p / "Git", base_p / "Programs" / "Git"):
+            candidates.extend(
+                [
+                    git_root / "usr" / "bin" / "bash.exe",
+                    git_root / "bin" / "bash.exe",
+                ]
+            )
+
+    seen: set[str] = set()
+    for cand in candidates:
+        norm = os.path.normcase(str(cand))
+        if norm in seen:
+            continue
+        seen.add(norm)
+        if _is_excluded_windows_bash(cand):
+            continue
+        try:
+            if cand.is_file():
+                return cand
+        except OSError:
+            continue
+    return None
 
 
 def create_symlink_or_skip(test_case: unittest.TestCase, link_path: Path, target_path: Path) -> None:

@@ -19,8 +19,8 @@ AIcoは既存プロジェクトのソースコードや既存の `AGENTS.md` 本
 # 1. AIco の資材を配置する（特定バージョン指定時は latest を v0.1.0 等のリリースタグへ置換）
 uv run --refresh https://raw.githubusercontent.com/sasaki819/AIco/latest/installer/install.py
 
-# 2. 対話ウィザードで初期設定・ツール同期・診断を行う（Windows は tools\aico.bat init）
-tools/aico.sh init
+# 2. 対話ウィザードで初期設定・ツール同期・診断を行う（Windows のコマンドプロンプトでは tools\aico init）
+tools/aico init
 ```
 
 導入が終わったら、まずは以下のユーザーガイドを上から順に読むことで最初の1チケットを完走できる（導入先プロジェクトの `management/01.manual/` にも同一内容が配置される）。

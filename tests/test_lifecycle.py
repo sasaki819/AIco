@@ -17,6 +17,7 @@ from tests.helpers import (
     INSTALLER_DIR,
     REPO_ROOT,
     create_symlink_or_skip,
+    find_git_bash,
     git,
     init_git_repo,
     make_source_copy,
@@ -208,7 +209,7 @@ class TestInstallAndInit(unittest.TestCase):
                 repo,
             )
             self.assertEqual(p_ok.returncode, 0, p_ok.stdout + p_ok.stderr)
-            self.assertIn(f'AICO_DEFAULT_MANAGEMENT_ROOT="{custom_root}"', (repo / "tools" / "aico.sh").read_text(encoding="utf-8"))
+            self.assertIn(f'AICO_DEFAULT_MANAGEMENT_ROOT="{custom_root}"', (repo / "tools" / "aico").read_text(encoding="utf-8"))
             self.assertIn(r'set "AICO_DEFAULT_MANAGEMENT_ROOT=docs\aico-mgmt"', (repo / "tools" / "aico.bat").read_text(encoding="utf-8"))
 
             # Guard 4: Re-running install.py on already-installed repo fails with zero changes
@@ -222,14 +223,17 @@ class TestInstallAndInit(unittest.TestCase):
             self.assertEqual(p_dup.returncode, 1)
             self.assertEqual(snapshot_tree(repo), snap_dup)
 
-            # Verify wrapper line endings (aico.sh -> LF, aico.bat -> CRLF)
-            sh_bytes = (repo / "tools" / "aico.sh").read_bytes()
+            # Verify wrapper line endings (aico -> LF, aico.bat -> CRLF) and POSIX exec bit
+            sh_path = repo / "tools" / "aico"
+            sh_bytes = sh_path.read_bytes()
             bat_bytes = (repo / "tools" / "aico.bat").read_bytes()
             self.assertNotIn(b"\r", sh_bytes)
+            if os.name != "nt":
+                self.assertNotEqual(sh_path.stat().st_mode & 0o111, 0)
             self.assertIn(b"\r\n", bat_bytes)
             self.assertNotIn(b"\n", bat_bytes.replace(b"\r\n", b""))
 
-            # tools/aico.{sh,bat} init & doctor work seamlessly with custom management root!
+            # tools/aico / tools/aico.bat init & doctor work seamlessly with custom management root!
             p_init = run_wrapper(
                 repo,
                 "init",
@@ -573,6 +577,110 @@ class TestInstallAndInit(unittest.TestCase):
                         self.assertEqual(err_payload["status"], "error", err_payload)
                         self.assertTrue(err_payload["errors"], err_payload)
 
+    def test_install_wrapper_guards_and_messages(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            src = make_source_copy(base / "src_wrap", version="0.4.0", strip_git=True)
+
+            # 1. Existing tools/aico conflict stops with zero writes
+            repo_aico = init_git_repo(base / "proj_existing_aico", default_branch="main")
+            (repo_aico / "tools").mkdir()
+            (repo_aico / "tools" / "aico").write_text("#!/bin/sh\necho custom\n", encoding="utf-8", newline="\n")
+            git(repo_aico, "add", ".")
+            git(repo_aico, "commit", "-m", "existing tools/aico")
+            snap_aico = snapshot_tree(repo_aico)
+            p_aico = run_cmd([sys.executable, str(INSTALLER_DIR / "install.py"), "--source", str(src), "--json"], repo_aico)
+            self.assertEqual(p_aico.returncode, 1)
+            self.assertIn("tools/aico", "\n".join(parse_json_output(p_aico)["errors"]))
+            self.assertEqual(snapshot_tree(repo_aico), snap_aico)
+            self.assertFalse((repo_aico / "management").exists())
+
+            # 2. Non-directory tools stops with zero writes
+            repo_nondir = init_git_repo(base / "proj_tools_file", default_branch="main")
+            (repo_nondir / "tools").write_text("not a dir\n", encoding="utf-8", newline="\n")
+            git(repo_nondir, "add", ".")
+            git(repo_nondir, "commit", "-m", "tools is file")
+            snap_nondir = snapshot_tree(repo_nondir)
+            p_nondir = run_cmd([sys.executable, str(INSTALLER_DIR / "install.py"), "--source", str(src), "--json"], repo_nondir)
+            self.assertEqual(p_nondir.returncode, 1)
+            self.assertEqual(snapshot_tree(repo_nondir), snap_nondir)
+            self.assertFalse((repo_nondir / "management").exists())
+
+            # 3. Source template/tools/aico is non-regular file (directory) -> RC=1, zero writes
+            src_bad = base / "src_bad_wrapper"
+            shutil.copytree(src, src_bad)
+            (src_bad / "template" / "tools" / "aico").unlink()
+            (src_bad / "template" / "tools" / "aico").mkdir()
+            repo_bad_src = init_git_repo(base / "proj_bad_src", default_branch="main")
+            snap_bad_src = snapshot_tree(repo_bad_src)
+            p_bad_src = run_cmd([sys.executable, str(INSTALLER_DIR / "install.py"), "--source", str(src_bad), "--json"], repo_bad_src)
+            self.assertEqual(p_bad_src.returncode, 1)
+            self.assertEqual(snapshot_tree(repo_bad_src), snap_bad_src)
+            self.assertFalse((repo_bad_src / "management").exists())
+            self.assertFalse((repo_bad_src / ".agents").exists())
+            self.assertFalse((repo_bad_src / "tools").exists())
+
+            # 4. Already-installed error messages mention tools/aico update and NOT tools/aico.sh
+            repo_installed = setup_installed_repo(base / "proj_installed", integration_branch="main", source_dir=src)
+            (repo_installed / "management").rename(repo_installed / "management_bak")
+            shutil.rmtree(repo_installed / "tools")
+            p_re_skill = run_cmd(
+                [sys.executable, str(INSTALLER_DIR / "install.py"), "--source", str(src), "--allow-dirty", "--json"],
+                repo_installed,
+            )
+            self.assertEqual(p_re_skill.returncode, 1)
+            err_skill = "\n".join(parse_json_output(p_re_skill)["errors"])
+            self.assertIn("tools/aico update", err_skill)
+            self.assertNotIn("tools/aico.sh", err_skill)
+
+            shutil.rmtree(repo_installed / ".agents" / "skills")
+            p_re_agents = run_cmd(
+                [sys.executable, str(INSTALLER_DIR / "install.py"), "--source", str(src), "--allow-dirty", "--json"],
+                repo_installed,
+            )
+            self.assertEqual(p_re_agents.returncode, 1)
+            err_agents = "\n".join(parse_json_output(p_re_agents)["errors"])
+            self.assertIn("tools/aico update", err_agents)
+            self.assertNotIn("tools/aico.sh", err_agents)
+
+    def test_install_wrapper_symlink_guards_with_skip(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            src = make_source_copy(base / "src_wrap_sym", version="0.4.0", strip_git=True)
+
+            # 1. Broken symlink at target tools/aico -> RC=1, zero changes
+            repo_broken = init_git_repo(base / "proj_broken_aico", default_branch="main")
+            (repo_broken / "tools").mkdir()
+            create_symlink_or_skip(self, repo_broken / "tools" / "aico", repo_broken / "tools" / "missing")
+            p_brk = run_cmd(
+                [sys.executable, str(INSTALLER_DIR / "install.py"), "--source", str(src), "--allow-dirty", "--json"],
+                repo_broken,
+            )
+            self.assertEqual(p_brk.returncode, 1)
+            self.assertIn("tools/aico", "\n".join(parse_json_output(p_brk)["errors"]))
+            self.assertTrue((repo_broken / "tools" / "aico").is_symlink())
+            self.assertFalse((repo_broken / "management").exists())
+
+            # 2. Source template/tools/aico is a symlink -> RC=1, zero changes
+            src_sym = base / "src_sym_aico"
+            shutil.copytree(src, src_sym)
+            outside_target = base / "outside_aico"
+            outside_target.write_text("#!/bin/sh\n", encoding="utf-8", newline="\n")
+            (src_sym / "template" / "tools" / "aico").unlink()
+            create_symlink_or_skip(self, src_sym / "template" / "tools" / "aico", outside_target)
+
+            repo_src_sym = init_git_repo(base / "proj_src_sym", default_branch="main")
+            snap_src_sym = snapshot_tree(repo_src_sym)
+            p_src_sym = run_cmd(
+                [sys.executable, str(INSTALLER_DIR / "install.py"), "--source", str(src_sym), "--json"],
+                repo_src_sym,
+            )
+            self.assertEqual(p_src_sym.returncode, 1)
+            self.assertEqual(snapshot_tree(repo_src_sym), snap_src_sym)
+            self.assertFalse((repo_src_sym / "management").exists())
+            self.assertFalse((repo_src_sym / ".agents").exists())
+            self.assertFalse((repo_src_sym / "tools").exists())
+
 
 class TestUpdateUpgradeAndMigrations(unittest.TestCase):
     def test_upgrade_preserves_assets_chains_migrations_and_enforces_guards(self) -> None:
@@ -843,6 +951,8 @@ def verify(ctx):
             )
             self.assertEqual(p_plain.returncode, 0, p_plain.stdout + p_plain.stderr)
             self.assertIn("01.getting-started.md", p_plain.stdout)
+            self.assertIn("tools/aico init", p_plain.stdout)
+            self.assertNotIn("tools/aico.sh", p_plain.stdout)
 
             # 5. Upgrade removes obsolete 01.manual/workflow-reference.md cleanly and passes doctor
             repo_upg = setup_installed_repo(base / "proj_upg", integration_branch="main", source_dir=src)
@@ -998,7 +1108,7 @@ def verify(ctx):
             for p in tpl_root.rglob("*"):
                 if not p.is_file():
                     continue
-                if p.suffix.lower() in {".md", ".py", ".json", ".sh", ".toml"} or p.name == ".gitignore":
+                if p.suffix.lower() in {".md", ".py", ".json", ".sh", ".toml"} or p.name in {".gitignore", "aico"}:
                     txt = p.read_text(encoding="utf-8").replace("\r\n", "\n").replace("\r", "\n")
                     p.write_bytes(txt.replace("\n", "\r\n").encode("utf-8"))
                 elif p.suffix.lower() == ".bat":
@@ -1011,7 +1121,7 @@ def verify(ctx):
                     if p.is_file() and (p.suffix.lower() in {".md", ".py", ".json", ".sh", ".toml"} or p.name == ".gitignore"):
                         self.assertNotIn(b"\r", p.read_bytes(), f"CRLF leaked into {p}")
             self.assertNotIn(b"\r", (repo_dir / "AGENTS.md").read_bytes())
-            self.assertNotIn(b"\r", (repo_dir / "tools" / "aico.sh").read_bytes())
+            self.assertNotIn(b"\r", (repo_dir / "tools" / "aico").read_bytes())
             bat_raw = (repo_dir / "tools" / "aico.bat").read_bytes()
             self.assertIn(b"\r\n", bat_raw)
             self.assertNotIn(b"\n", bat_raw.replace(b"\r\n", b""))
@@ -2084,6 +2194,234 @@ def verify(ctx):
             self.assertIn("doctor 診断結果: OK=5, WARN=1, ERROR=0", p_upg.stdout)
             self.assertIn("警告（1件）:", p_upg.stdout)
             self.assertIn("  - [テスト] 旧形式警告メッセージ -> legacy-remediation-command --fix", p_upg.stdout)
+
+    def _prepare_legacy_wrapper_repo(
+        self,
+        repo_dir: Path,
+        src_v1: Path,
+        *,
+        with_custom_tools: bool = True,
+    ) -> Path:
+        repo = setup_installed_repo(repo_dir, integration_branch="main", tools="claude", source_dir=src_v1)
+        tools_dir = repo / "tools"
+        aico_dst = tools_dir / "aico"
+        legacy_sh = tools_dir / "aico.sh"
+        legacy_sh.write_bytes(aico_dst.read_bytes())
+        if os.name != "nt":
+            os.chmod(legacy_sh, 0o755)
+        aico_dst.unlink()
+        if with_custom_tools:
+            (tools_dir / "my-tool.sh").write_text("#!/usr/bin/env sh\necho custom\n", encoding="utf-8", newline="\n")
+            (tools_dir / "sub").mkdir()
+            (tools_dir / "sub" / "helper.txt").write_text("keep-helper\n", encoding="utf-8", newline="\n")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-m", "chore: simulate legacy tools/aico.sh layout")
+        return repo
+
+    def test_upgrade_migrates_legacy_aico_sh_preserves_custom_tools_and_idempotency(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            src_v1 = make_source_copy(base / "src_v1", version="0.3.0", strip_git=True)
+            src_v2 = make_source_copy(base / "src_v2", version="0.4.0", strip_git=True)
+
+            repo = self._prepare_legacy_wrapper_repo(base / "proj_mig", src_v1, with_custom_tools=True)
+
+            # 1. --dry-run reports tools/aico and tools/aico.sh without modifying files
+            snap_before = snapshot_tree(repo)
+            p_dry = run_script(repo, "update.py", "--source", str(src_v2), "--dry-run", "--json")
+            self.assertEqual(p_dry.returncode, 0, p_dry.stdout + p_dry.stderr)
+            d_dry = parse_json_output(p_dry)
+            self.assertIn("tools/aico", d_dry["changed_files"])
+            self.assertIn("tools/aico.sh", d_dry["changed_files"])
+            self.assertEqual(snapshot_tree(repo), snap_before)
+            self.assertFalse((repo / "tools" / "aico").exists())
+            self.assertTrue((repo / "tools" / "aico.sh").is_file())
+
+            # 2. Actual upgrade creates tools/aico (LF + POSIX exec), keeps tools/aico.bat (CRLF),
+            #    deletes tools/aico.sh, and preserves custom files
+            p_upg = run_script(repo, "update.py", "--source", str(src_v2), "--json")
+            self.assertEqual(p_upg.returncode, 0, p_upg.stdout + p_upg.stderr)
+            d_upg = parse_json_output(p_upg)
+            self.assertIn("tools/aico", d_upg["changed_files"])
+            self.assertIn("tools/aico.sh", d_upg["changed_files"])
+
+            aico_path = repo / "tools" / "aico"
+            bat_path = repo / "tools" / "aico.bat"
+            legacy_sh = repo / "tools" / "aico.sh"
+            self.assertTrue(aico_path.is_file() and not aico_path.is_symlink())
+            self.assertNotIn(b"\r", aico_path.read_bytes())
+            if os.name != "nt":
+                self.assertNotEqual(aico_path.stat().st_mode & 0o111, 0)
+            bat_bytes = bat_path.read_bytes()
+            self.assertIn(b"\r\n", bat_bytes)
+            self.assertNotIn(b"\n", bat_bytes.replace(b"\r\n", b""))
+            self.assertFalse(legacy_sh.exists() or legacy_sh.is_symlink())
+            self.assertEqual((repo / "tools" / "my-tool.sh").read_text(encoding="utf-8"), "#!/usr/bin/env sh\necho custom\n")
+            self.assertEqual((repo / "tools" / "sub" / "helper.txt").read_text(encoding="utf-8"), "keep-helper\n")
+
+            git(repo, "add", "-A")
+            git(repo, "commit", "-m", "chore: upgraded to v0.4.0")
+
+            # 3. Same-version re-run idempotency (--dry-run and real run) has zero tools/ changes
+            for extra_args in (["--dry-run"], []):
+                p_same = run_script(repo, "update.py", "--source", str(src_v2), *extra_args, "--json")
+                self.assertEqual(p_same.returncode, 0, p_same.stdout + p_same.stderr)
+                same_changed = parse_json_output(p_same)["changed_files"]
+                self.assertFalse(any(p.startswith("tools/") for p in same_changed), same_changed)
+
+            # 4. Non-symlink directory at tools/aico.sh fails closed (RC=1) without touching AGENTS.md
+            repo_dir = setup_installed_repo(base / "proj_dir_aico_sh", integration_branch="main", tools="claude", source_dir=src_v1)
+            (repo_dir / "tools" / "aico").unlink()
+            (repo_dir / "tools" / "aico.sh").mkdir()
+            (repo_dir / "tools" / "aico.sh" / "keep.txt").write_text("dir-content\n", encoding="utf-8", newline="\n")
+            git(repo_dir, "add", "-A")
+            git(repo_dir, "commit", "-m", "chore: tools/aico.sh is directory")
+            agents_before = (repo_dir / "AGENTS.md").read_text(encoding="utf-8")
+            snap_dir = snapshot_tree(repo_dir)
+
+            p_dir_err = run_script(repo_dir, "update.py", "--source", str(src_v2), "--json")
+            self.assertEqual(p_dir_err.returncode, 1)
+            d_dir_err = parse_json_output(p_dir_err)
+            self.assertEqual(d_dir_err["status"], "error")
+            self.assertEqual((repo_dir / "AGENTS.md").read_text(encoding="utf-8"), agents_before)
+            self.assertEqual(snapshot_tree(repo_dir), snap_dir)
+
+    def test_upgrade_self_deletes_running_legacy_aico_sh_wrapper(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            src_v1 = make_source_copy(base / "src_v1", version="0.3.0", strip_git=True)
+            src_v2 = make_source_copy(base / "src_v2", version="0.4.0", strip_git=True)
+            repo = self._prepare_legacy_wrapper_repo(base / "proj_self_del", src_v1, with_custom_tools=True)
+            legacy_sh = repo / "tools" / "aico.sh"
+
+            run_env: dict[str, str] | None = None
+            if os.name == "nt":
+                git_bash = find_git_bash()
+                if git_bash is None:
+                    self.skipTest("Git Bash が検出できないため Windows 上での tools/aico.sh 自己削除検証をスキップ")
+                assert git_bash is not None
+                bash_dirs = [
+                    str(d)
+                    for d in (git_bash.parent.parent / "usr" / "bin", git_bash.parent)
+                    if d.is_dir()
+                ]
+                cur_path = os.environ.get("PATH", "")
+                run_env = {"PATH": os.pathsep.join([*bash_dirs, *([cur_path] if cur_path else [])])}
+                cmd = [str(git_bash), str(legacy_sh), "update", "--source", str(src_v2), "--json"]
+            else:
+                cmd = ["sh", str(legacy_sh), "update", "--source", str(src_v2), "--json"]
+
+            p_self = run_cmd(cmd, repo, env=run_env)
+            self.assertEqual(p_self.returncode, 0, p_self.stdout + p_self.stderr)
+            d_self = parse_json_output(p_self)
+            self.assertIn("tools/aico", d_self["changed_files"])
+            self.assertIn("tools/aico.sh", d_self["changed_files"])
+            self.assertTrue((repo / "tools" / "aico").is_file() and not (repo / "tools" / "aico").is_symlink())
+            self.assertFalse(legacy_sh.exists() or legacy_sh.is_symlink())
+            self.assertTrue((repo / "tools" / "my-tool.sh").is_file())
+            self.assertTrue((repo / "tools" / "sub" / "helper.txt").is_file())
+
+    def test_upgrade_wrapper_symlink_edge_cases_with_skip(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            src_v1 = make_source_copy(base / "src_v1", version="0.3.0", strip_git=True)
+            src_v2 = make_source_copy(base / "src_v2", version="0.4.0", strip_git=True)
+            new_aico_bytes = (src_v2 / "template" / "tools" / "aico").read_bytes()
+
+            # Case 1: tools/aico.sh is a valid symlink -> only symlink removed, target preserved
+            repo_valid_sh = setup_installed_repo(base / "proj_valid_sh_sym", integration_branch="main", tools="claude", source_dir=src_v1)
+            git(repo_valid_sh, "config", "core.symlinks", "true")
+            (repo_valid_sh / "tools" / "aico").unlink()
+            target_sh = repo_valid_sh / "tools" / "my-target.sh"
+            target_sh.write_text("#!/usr/bin/env sh\necho keep-target\n", encoding="utf-8", newline="\n")
+            create_symlink_or_skip(self, repo_valid_sh / "tools" / "aico.sh", Path("my-target.sh"))
+            git(repo_valid_sh, "add", "-A")
+            git(repo_valid_sh, "commit", "-m", "chore: valid symlink tools/aico.sh")
+
+            p1 = run_script(repo_valid_sh, "update.py", "--source", str(src_v2), "--json")
+            self.assertEqual(p1.returncode, 0, p1.stdout + p1.stderr)
+            self.assertIn("tools/aico.sh", parse_json_output(p1)["changed_files"])
+            self.assertFalse((repo_valid_sh / "tools" / "aico.sh").exists() or (repo_valid_sh / "tools" / "aico.sh").is_symlink())
+            self.assertEqual(target_sh.read_text(encoding="utf-8"), "#!/usr/bin/env sh\necho keep-target\n")
+
+            # Case 2: tools/aico.sh is a broken symlink -> only broken symlink removed
+            repo_brk_sh = setup_installed_repo(base / "proj_brk_sh_sym", integration_branch="main", tools="claude", source_dir=src_v1)
+            git(repo_brk_sh, "config", "core.symlinks", "true")
+            (repo_brk_sh / "tools" / "aico").unlink()
+            create_symlink_or_skip(self, repo_brk_sh / "tools" / "aico.sh", Path("missing.sh"))
+            git(repo_brk_sh, "add", "-A")
+            git(repo_brk_sh, "commit", "-m", "chore: broken symlink tools/aico.sh")
+
+            p2 = run_script(repo_brk_sh, "update.py", "--source", str(src_v2), "--json")
+            self.assertEqual(p2.returncode, 0, p2.stdout + p2.stderr)
+            self.assertIn("tools/aico.sh", parse_json_output(p2)["changed_files"])
+            self.assertFalse((repo_brk_sh / "tools" / "aico.sh").exists() or (repo_brk_sh / "tools" / "aico.sh").is_symlink())
+
+            # Case 3: tools/aico is a symlink whose target content coincidentally matches new w_text
+            repo_match_sym = setup_installed_repo(base / "proj_match_sym", integration_branch="main", tools="claude", source_dir=src_v1)
+            git(repo_match_sym, "config", "core.symlinks", "true")
+            (repo_match_sym / "tools" / "aico").unlink()
+            coincidental = repo_match_sym / "tools" / "coincidental_copy"
+            coincidental.write_bytes(new_aico_bytes)
+            create_symlink_or_skip(self, repo_match_sym / "tools" / "aico", Path("coincidental_copy"))
+            git(repo_match_sym, "add", "-A")
+            git(repo_match_sym, "commit", "-m", "chore: tools/aico symlink matching new content")
+
+            snap_match_dry = snapshot_tree(repo_match_sym)
+            p3_dry = run_script(repo_match_sym, "update.py", "--source", str(src_v2), "--dry-run", "--json")
+            self.assertEqual(p3_dry.returncode, 0, p3_dry.stdout + p3_dry.stderr)
+            c3_dry = parse_json_output(p3_dry)["changed_files"]
+            self.assertIn("tools/aico", c3_dry)
+            self.assertNotIn("tools/coincidental_copy", c3_dry)
+            self.assertTrue((repo_match_sym / "tools" / "aico").is_symlink())
+            self.assertEqual(snapshot_tree(repo_match_sym), snap_match_dry)
+
+            p3 = run_script(repo_match_sym, "update.py", "--source", str(src_v2), "--json")
+            self.assertEqual(p3.returncode, 0, p3.stdout + p3.stderr)
+            self.assertIn("tools/aico", parse_json_output(p3)["changed_files"])
+            self.assertTrue((repo_match_sym / "tools" / "aico").is_file() and not (repo_match_sym / "tools" / "aico").is_symlink())
+            self.assertEqual(coincidental.read_bytes(), new_aico_bytes)
+
+            # Case 4: tools/aico -> aico.sh symlink with legacy tools/aico.sh present
+            repo_chain = setup_installed_repo(base / "proj_chain_sym", integration_branch="main", tools="claude", source_dir=src_v1)
+            git(repo_chain, "config", "core.symlinks", "true")
+            (repo_chain / "tools" / "aico.sh").write_bytes((repo_chain / "tools" / "aico").read_bytes())
+            (repo_chain / "tools" / "aico").unlink()
+            create_symlink_or_skip(self, repo_chain / "tools" / "aico", Path("aico.sh"))
+            git(repo_chain, "add", "-A")
+            git(repo_chain, "commit", "-m", "chore: tools/aico -> aico.sh symlink")
+
+            snap_chain_dry = snapshot_tree(repo_chain)
+            p4_dry = run_script(repo_chain, "update.py", "--source", str(src_v2), "--dry-run", "--json")
+            self.assertEqual(p4_dry.returncode, 0, p4_dry.stdout + p4_dry.stderr)
+            c4_dry = parse_json_output(p4_dry)["changed_files"]
+            self.assertIn("tools/aico", c4_dry)
+            self.assertIn("tools/aico.sh", c4_dry)
+            self.assertTrue((repo_chain / "tools" / "aico").is_symlink())
+            self.assertTrue((repo_chain / "tools" / "aico.sh").is_file())
+            self.assertEqual(snapshot_tree(repo_chain), snap_chain_dry)
+
+            p4 = run_script(repo_chain, "update.py", "--source", str(src_v2), "--json")
+            self.assertEqual(p4.returncode, 0, p4.stdout + p4.stderr)
+            self.assertTrue((repo_chain / "tools" / "aico").is_file() and not (repo_chain / "tools" / "aico").is_symlink())
+            self.assertFalse((repo_chain / "tools" / "aico.sh").exists() or (repo_chain / "tools" / "aico.sh").is_symlink())
+
+            # Case 5: tools/aico is a broken symlink -> replaced with real file
+            repo_brk_aico = setup_installed_repo(base / "proj_brk_aico_sym", integration_branch="main", tools="claude", source_dir=src_v1)
+            git(repo_brk_aico, "config", "core.symlinks", "true")
+            (repo_brk_aico / "tools" / "aico").unlink()
+            create_symlink_or_skip(self, repo_brk_aico / "tools" / "aico", Path("missing_aico"))
+            git(repo_brk_aico, "add", "-A")
+            git(repo_brk_aico, "commit", "-m", "chore: broken symlink tools/aico")
+
+            p5_dry = run_script(repo_brk_aico, "update.py", "--source", str(src_v2), "--dry-run", "--json")
+            self.assertEqual(p5_dry.returncode, 0, p5_dry.stdout + p5_dry.stderr)
+            self.assertIn("tools/aico", parse_json_output(p5_dry)["changed_files"])
+            self.assertTrue((repo_brk_aico / "tools" / "aico").is_symlink())
+
+            p5 = run_script(repo_brk_aico, "update.py", "--source", str(src_v2), "--json")
+            self.assertEqual(p5.returncode, 0, p5.stdout + p5.stderr)
+            self.assertTrue((repo_brk_aico / "tools" / "aico").is_file() and not (repo_brk_aico / "tools" / "aico").is_symlink())
 
 
 if __name__ == "__main__":
