@@ -127,7 +127,7 @@ def main() -> int:
     raw_source = (args.source if args.source is not None else str(ctx.manifest.get("source_repository", ""))).strip()
     if not raw_source:
         raise AicoError(
-            "配布元が未設定です。--source <path|url> を指定するか、tools/aico.sh init --source <URL> で設定してください"
+            "配布元が未設定です。--source <path|url> を指定するか、tools/aico init --source <URL> で設定してください"
         )
 
     local_dir = _try_local_source_dir(raw_source)

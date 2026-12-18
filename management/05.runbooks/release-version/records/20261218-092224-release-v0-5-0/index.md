@@ -3,7 +3,7 @@ id: 20261218-092224-release-v0-5-0
 title: AIco v0.5.0 リリース実施
 status: in-progress
 created: 2026-12-18 09:22:24
-updated: 2026-12-18 09:29:10
+updated: 2026-12-18 09:45:48
 runbook: release-version
 followups: []
 ---
@@ -23,32 +23,41 @@ followups: []
 - **完了済み**：
   - 手順 1：実施記録作成（`20261218-092224-release-v0-5-0`）、`v0.4.0..HEAD`（`3c5a1d9`）差分棚卸し、SemVer（`0.5.0` MINOR・`2026-12-18`）およびマイグレーション不要・`schema_version: 1` 維持の着手合意
   - 手順 2：配布原本 3 箇所（`template/management/aico-manifest.json`・`installer/install.py`・`installer/upgrade.py`）、`installer/migrations/README.md`、`CHANGELOG.md` を `v0.5.0` へ更新
-  - 手順 3.1：Linux 事前自動テスト（**88/88 OK**・59.987s）、`diff -ru docs/04.user-guide template/management/01.manual` 差分ゼロ、`tools/aico.sh doctor --strict`（**OK=9 / WARN=0 / ERROR=0**）を確認
-  - 手順 3.2：MINOR リリース必須の独立レビュー（[review/index.md](review/index.md)：Round 1 指摘 **0 件**［critical: 0 / major: 0 / minor: 0］）を完了
-  - 手順 3.3：一覧再生成（`rebuild_indexes.py`）および厳格診断（`OK=9 / WARN=0 / ERROR=0`）を実行
+  - 手順 3：Linux 事前自動テスト（**88/88 OK**・59.987s）、`diff -ru docs/04.user-guide template/management/01.manual` 差分ゼロ、独立レビュー（[review/index.md](review/index.md)：Round 1 指摘 **0 件**）、一覧再生成および厳格診断（`OK=9 / WARN=0 / ERROR=0`）、リリース準備コミット（`e83eb3e`：`chore: prepare release v0.5.0`）
+  - 手順 4.1〜4.5：ドッグフーディング自己適用（`tools/aico.sh update --source . --json`、`0.4.0` → `0.5.0`、`tools/aico` 配置・旧 `tools/aico.sh` 自動削除）、厳格診断（`tools/aico doctor --strict` **`OK=9 / WARN=0 / ERROR=0`**）、自己適用後 Linux テスト（**88/88 OK**・59.565s）、Windows 11 実機検証（PowerShell `tools/aico doctor --strict` および `cmd.exe` `tools\aico doctor --strict` **`OK=9 / WARN=0 / ERROR=0`**、管理者権限 **88/88 OK**・372.845s、通常ユーザー権限 `gsudo -i Medium` 全 88 テスト実行 **`OK (skipped=21)`**・355.261s）、`CHANGELOG.md` 実測値照合・一覧再生成および再診断
 - **未完了**：
-  - 手順 3.4：人間の承認後のリリース準備コミット（`chore: prepare release v0.5.0`）
-  - 手順 4：ドッグフーディング自己適用およびクロスプラットフォーム検証
-  - 手順 5：タグ発行・`latest` ブランチ更新・公開確認
+  - 手順 4.6：人間の承認後の自己適用コミット（`chore: self-apply AIco v0.5.0`）
+  - 手順 5：タグ発行（`v0.5.0`）・`latest` ブランチ更新・`origin` プッシュ・公開ミラー確認
   - 手順 6：実施記録の完了確定と一覧再生成
-- **次に行うこと**：人間承認を得て手順 3.4 のリリース準備コミット（`chore: prepare release v0.5.0`）を作成し、手順 4（自己適用・クロスプラットフォーム検証）へ進む
-- **判断理由**：手順 3.1〜3.3 および独立レビュー（指摘 0 件）がすべて通過し、手順 3.4 コミットの人間承認待ち状態となったため
+- **次に行うこと**：人間承認を得て手順 4.6 の自己適用コミット（`chore: self-apply AIco v0.5.0`）を作成し、手順 5（タグ発行・`latest` 更新・公開確認）へ進む
+- **判断理由**：手順 4.1〜4.5 の Linux 自己適用および Windows 11 クロスプラットフォーム検証、ならびに `CHANGELOG.md` 実測値照合・再診断がすべて通過し、手順 4.6 コミットの人間承認待ち状態となったため
 
 ## 実行結果と添付
 
-### 1. 検証環境ごとの実測結果
+### 1. コミット情報
+
+- **リリース準備コミット**：`e83eb3e`（`chore: prepare release v0.5.0`）
+
+### 2. 検証環境ごとの実測結果
 
 - **Linux（Python 3.13.18［`uv run`］/ システム `python3` 3.14.4 / `uv` 0.13.8 / Git 2.53.0）**
   - 段階 2 事前テスト（`uv run -m unittest discover -s tests -v`）：**88/88 OK**（59.987s）
   - ガイド同期確認（`diff -ru docs/04.user-guide template/management/01.manual`）：差分ゼロ（終了コード `0`）
-  - 事前厳格診断（`tools/aico.sh doctor --strict --json`）：**OK=9 / WARN=0 / ERROR=0**
+  - 段階 3 自己適用（`tools/aico.sh update --source . --json`）：`0.4.0` → `0.5.0` 正常完了（`AGENTS.md` マーカー内・`management/01.manual/`・`management/scripts/`・`tools/aico` 配置・旧 `tools/aico.sh` 自動削除・`management/aico-manifest.json` のみ更新、`AGENTS.md` マーカー外および導入先設定は維持）
+  - 段階 3 厳格診断（`tools/aico doctor --strict --json`）：**`OK=9 / WARN=0 / ERROR=0`**（`CHANGELOG.md` 照合後も再確認）
+  - 段階 3 自己適用後テスト（`uv run -m unittest discover -s tests -v`）：**88/88 OK**（59.565s）
+- **Windows 11（PowerShell / `core.autocrlf=true` / Python 3.15.2 / `uv` 0.13.10 / Git 2.56.1.windows.1）**
+  - ラッパー・厳格診断：`tools\aico`・`tools\aico.bat` 配置および `tools\aico.sh` 不在を確認し、PowerShell `tools/aico doctor --strict --json` および `cmd.exe` `tools\aico doctor --strict --json` の双方で **`OK=9 / WARN=0 / ERROR=0`**
+  - 管理者権限（`uv run -m unittest discover -s tests -v`）：**88/88 OK**（372.845s）
+  - 通常ユーザー権限（`gsudo -i Medium uv run -m unittest discover -s tests -v`・開発者モード OFF）：全 88 テスト実行 **`OK (skipped=21)`**（355.261s、`subTest` を含む既知の `WinError 1314` シンボリックリンク作成権限スキップのみ）
+  - 検証後のクリーン復元：検証用リポジトリを `main`（クリーン状態）へ戻し、一時バンドルファイルを削除済み
 - **独立レビュー結果**
-  - [review/index.md](review/index.md)：Round 1 指摘 **0 件**（critical: 0 / major: 0 / minor: 0）。独立レビュアー環境（Linux / `python3` 3.14.4 / `uv` 0.13.8［`uv run` Python 3.13.18］ / `git` 2.53.0）でも `unittest` **88/88 OK**（60.340s）、`tools/aico.sh doctor --strict` **`OK=9 / WARN=0 / ERROR=0`**、`diff -ru docs/04.user-guide template/management/01.manual` 終了コード `0` を確認
+  - [review/index.md](review/index.md)：Round 1 指摘 **0 件**（`critical: 0 / major: 0 / minor: 0`）。独立レビュアー環境（Linux / `python3` 3.14.4 / `uv` 0.13.8［`uv run` Python 3.13.18］ / `git` 2.53.0）でも `unittest` **88/88 OK**（60.340s）・`tools/aico.sh doctor --strict` **`OK=9 / WARN=0 / ERROR=0`**・ガイド差分ゼロを確認済み
 
-### 2. 未確認事項
+### 3. 未確認事項
 
-- 手順 3.4〜6（準備コミット・段階 3 自己適用および自己適用後テスト/`v0.5.0` 版 `doctor`・Windows 11 実機検証・タグ/`latest` 公開確認・完了確定）
-- PowerShell 7（`pwsh`）実機実行および Windows 実機での `py.exe` ランチャー単体起動
+- 手順 4.6〜6（自己適用コミット・タグ `v0.5.0` 発行・`latest` ブランチ更新・公開ミラー確認・完了確定）
+- PowerShell 7（`pwsh`）実機実行および Windows 実機での `py.exe` ランチャー単体起動（検証環境に `py.exe` 非導入のため、模擬テストおよび実機 `python.exe` フォールバックで確認）
 - macOS 実機での動作確認
 - 各 AI ツール実機（Claude Code / Codex / Antigravity / GitHub Copilot）すべてを横断したワーカー委譲・同期資産の網羅的実機確認
 

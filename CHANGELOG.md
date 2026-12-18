@@ -36,9 +36,9 @@ AIco のバージョン履歴を記録する。バージョニングはセマン
 ### 検証済み環境および未確認環境
 
 * **検証済み環境**
-  * **Linux**：Python 3.13.18（`uv run` 実行環境、システム `python3` 3.14.4） / `uv` 0.13.8 / Git 2.53.0（段階 2 事前自動テスト **88/88 OK**［59.987s］、`tools/aico.sh doctor --strict` **`OK=9 / WARN=0 / ERROR=0`**）
+  * **Linux**：Python 3.13.18（`uv run` 実行環境、システム `python3` 3.14.4） / `uv` 0.13.8 / Git 2.53.0（自動テスト **88/88 OK**［事前 59.987s / 自己適用後 59.565s］、AIco 本体への `v0.4.0` → `v0.5.0` ドッグフーディング自己適用および `tools/aico doctor --strict` **`OK=9 / WARN=0 / ERROR=0`**）
+  * **Windows 11（PowerShell / `core.autocrlf=true`）**：Python 3.15.2 / `uv` 0.13.10 / Git 2.56.1.windows.1（管理者権限：自動テスト **88/88 OK**［372.845s］、通常ユーザー権限 `gsudo -i Medium`・開発者モード OFF：全 88 テスト実行 **`OK (skipped=21)`**［355.261s、`subTest` 含む既知の `WinError 1314` シンボリックリンク作成権限スキップのみ］、`tools/aico doctor --strict`・`cmd.exe` `tools\aico doctor --strict` **`OK=9 / WARN=0 / ERROR=0`**）
 * **未確認環境**
-  * **Linux 段階 3 自己適用後検証および Windows 11（PowerShell / `core.autocrlf=true`）実機検証**：手順 4（ドッグフーディング自己適用・クロスプラットフォーム検証）で実施予定（完了後に実測値とともに「検証済み環境」へ反映する）
   * PowerShell 7（`pwsh`）実機実行および Windows 実機での `py.exe` ランチャー単体起動（検証環境に `py.exe` 非導入のため、模擬テストおよび実機 `python.exe` フォールバックで確認）
   * macOS 実機での動作確認
   * 各 AI ツール実機（Claude Code / Codex / Antigravity / GitHub Copilot）すべてを横断したワーカー委譲・同期資産の網羅的実機確認
