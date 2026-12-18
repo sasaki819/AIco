@@ -2,7 +2,7 @@
 id: release-version
 title: 新バージョンリリース手順
 created: 2026-12-04 20:44:10
-updated: 2026-12-04 20:44:10
+updated: 2026-12-18 09:59:38
 ---
 
 # 新バージョンリリース手順
@@ -77,7 +77,7 @@ uv run -m unittest discover -s tests -v
 | **MINOR / MAJOR**<br>（または移行判断を伴うリリース） | **必須** | `aico-review` で独立コンテキストワーカーへ委譲し、指摘があれば `aico-review-triage`・修正・`aico-review-recheck` を完了する |
 | **PATCH** | **任意**（人間確認または必要時実施） | 変更内容・`CHANGELOG.md`・テスト結果を人間へ提示して確認を得る |
 
-3. 次段階の `tools/aico.sh update --source .` がクリーンな作業ツリーを要求するため、一覧再生成を実行したうえでリリース準備コミットを作成する。
+3. 次段階の `tools/aico update --source .` がクリーンな作業ツリーを要求するため、一覧再生成を実行したうえでリリース準備コミットを作成する。
    ※実施記録（`status: in-progress`）および一覧更新も準備コミットに含めて作業ツリーをクリーンにし、まだ `vX.Y.Z` タグは発行しないこと。
 
 ```bash
@@ -92,13 +92,13 @@ git status -sb
 1. `main` 上かつ作業ツリーがクリーンな状態で自己適用を実行し、AIco 本体運営領域を旧版から `vX.Y.Z` へ移行する。
 
 ```bash
-tools/aico.sh update --source . --json
+tools/aico update --source . --json
 ```
 
 2. 厳格診断を実行し、`ERROR=0` および `WARN=0` で通過することを確認する。
 
 ```bash
-tools/aico.sh doctor --strict --json
+tools/aico doctor --strict --json
 ```
 
 3. Linux 環境で自己適用後の自動テストスイートを実行し、全件通過することを確認する。
@@ -173,7 +173,7 @@ uv run management/scripts/update_frontmatter.py --file management/05.runbooks/re
 
 ```bash
 uv run management/scripts/rebuild_indexes.py --json
-tools/aico.sh doctor --strict --json
+tools/aico doctor --strict --json
 ```
 
 4. 人間の承認を得て実施記録と一覧更新をコミットし、`origin` の `main` へプッシュする（`vX.Y.Z` タグおよび `latest` ブランチは移動しない）。
@@ -182,7 +182,7 @@ tools/aico.sh doctor --strict --json
 
 * 配布原本 3 箇所（`template/management/aico-manifest.json`・`installer/install.py`・`installer/upgrade.py`）および本体 `management/aico-manifest.json` のバージョンが `X.Y.Z` で一致していること。
 * `CHANGELOG.md` に [08.adoption-and-migration.md](../../../docs/03.spec/08.adoption-and-migration.md) 4.2 節の必須 5 項目を満たす `vX.Y.Z` エントリが記録され、検証済み環境の実測値と一致していること。
-* `tools/aico.sh update --source .` による自己適用と `tools/aico.sh doctor --strict`（`ERROR=0 / WARN=0`）が通過していること。
+* `tools/aico update --source .` による自己適用と `tools/aico doctor --strict`（`ERROR=0 / WARN=0`）が通過していること。
 * Linux および Windows 11 検証環境（管理者権限・通常ユーザー権限）で自動テストが通過していること（未実施環境がある場合は人間承認済みであり、実施記録と `CHANGELOG.md` に明記されていること）。
 * MINOR / MAJOR（または移行判断を伴うリリース）において `aico-review` が完了していること。
 * `origin` および公開ミラー（`https://github.com/sasaki819/AIco.git`）に `refs/tags/vX.Y.Z` と `refs/heads/latest` が同一コミットで反映されていること。
@@ -193,7 +193,7 @@ tools/aico.sh doctor --strict --json
 * **マイグレーション実装やコード・テスト改修が必要と判明した場合**：
   * 本手順書内で直接コードを改修してはならない。
   * 必要に応じ `aico-create-ticket`（`--followup-from <実施記録ID>` 指定）で事前・後続チケットを起票し、実施記録の `followups` へ記録して本手順を一時中断または見送ること（作業中の準備差分がある場合は破棄・切り戻しを人間と合意する）。
-* **自己適用（`tools/aico.sh update --source .`）または自己適用後検証が失敗した場合**：
+* **自己適用（`tools/aico update --source .`）または自己適用後検証が失敗した場合**：
   * タグを発行せず、自己適用差分を `git checkout` 等で作業前状態へロールバックする。
   * 原因の切り分けを行い、配布原本やインストーラの改修が必要な場合は `aico-create-ticket --followup-from <実施記録ID>` へ引き継ぐこと。
 * **公開ミラーへの反映が確認できない場合**：
@@ -206,3 +206,4 @@ tools/aico.sh doctor --strict --json
 | 日付 | 内容 |
 | :--- | :--- |
 | 2026-12-04 | 初版作成（[ADR: AIco 本体の新バージョンリリース運用を Runbook へ統一する](../../03.adr/20261204-203914-adr-release-via-runbook.md) に基づく） |
+| 2026-12-18 | AIco v0.5.0 のラッパー統一に伴い `tools/aico.sh` 表記を `tools/aico` へ改訂 |

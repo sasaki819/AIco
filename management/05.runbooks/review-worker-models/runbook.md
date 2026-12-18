@@ -2,7 +2,7 @@
 id: review-worker-models
 title: worker_models おすすめ設定見直し手順
 created: 2026-11-28 01:21:16
-updated: 2026-11-28 01:21:16
+updated: 2026-12-18 09:59:38
 ---
 
 # worker_models おすすめ設定見直し手順
@@ -33,7 +33,7 @@ updated: 2026-11-28 01:21:16
 
 ## 手順
 
-※ Windows 環境で実施する場合は、以降の手順および完了条件に記載の `tools/aico.sh` を `tools\aico.bat` に読み替えて実行する。
+※ Windows のコマンドプロンプト（`cmd.exe`）で実施する場合は、以降の手順および完了条件に記載の `tools/aico` を `tools\aico` に読み替えて実行する（PowerShell・Git Bash・macOS・Linux では `tools/aico` のまま実行できる）。
 
 ### 1. 実施記録の作成と現行仕様の確認
 
@@ -68,15 +68,15 @@ updated: 2026-11-28 01:21:16
   * ユーザーガイドの文体は既存の**敬体（です・ます調）**を維持し、常体と混在させない。
   * UTF-8（BOM なし）・LF・強制改行の行末半角スペース 2 個・禁止語不使用など `aico-markdown-write`（文体以外の共通品質規約）および `tests/test_user_guide.py` の品質条件を満たすことを確認する。
 * 更新後の内容を配布コピー [template/management/01.manual/05.worker-models.md](../../../template/management/01.manual/05.worker-models.md) へバイト単位で完全一致するよう反映する。
-* AIco 本体ルートの `management/01.manual/05.worker-models.md` はリリース時の自己適用（`tools/aico.sh update --source .`、内部で `upgrade.py` へ委譲）で更新される領域であり、本 Runbook では直接手動編集しない。
+* AIco 本体ルートの `management/01.manual/05.worker-models.md` はリリース時の自己適用（`tools/aico update --source .`、内部で `upgrade.py` へ委譲）で更新される領域であり、本 Runbook では直接手動編集しない。
 
 ### 5. 自動テストおよび `doctor` 検証
 
-* 以下のコマンドを実行し、全テスト通過（特に `tests/test_user_guide.py` による完全一致同期・文字コード/LF・禁止語・Markdown 構造・リンク自己完結の検証）を確認する。あわせて `tools/aico.sh doctor` で `ERROR=0` であること、および警告が出る場合は手順 7 の一覧再生成前による `management/05.runbooks/index.md` の鮮度ドリフトのみであることを確認する。
+* 以下のコマンドを実行し、全テスト通過（特に `tests/test_user_guide.py` による完全一致同期・文字コード/LF・禁止語・Markdown 構造・リンク自己完結の検証）を確認する。あわせて `tools/aico doctor` で `ERROR=0` であること、および警告が出る場合は手順 7 の一覧再生成前による `management/05.runbooks/index.md` の鮮度ドリフトのみであることを確認する。
 
 ```bash
 uv run -m unittest discover -s tests -v
-tools/aico.sh doctor
+tools/aico doctor
 ```
 
 ### 6. AIco 本体 `management/aico-manifest.json` への任意反映（手順 3 で更新合意した場合のみ）
@@ -85,8 +85,8 @@ tools/aico.sh doctor
 * 以下のコマンドを実行し、AIco 本体リポジトリ内の各ツール用ワーカー定義へ反映したうえで、`ERROR=0` および手順 7 前の一覧鮮度ドリフト以外の警告がないことを検証する。
 
 ```bash
-tools/aico.sh sync_agents
-tools/aico.sh doctor
+tools/aico sync_agents
+tools/aico doctor
 ```
 
 * 反映を見送る（据え置く）判断とした場合は、その判断理由を実施記録へ明記する。
@@ -95,11 +95,11 @@ tools/aico.sh doctor
 
 * `git diff` および実施記録フォルダ配下の全ファイルを目視確認し、非公開リポジトリ URL および再配布不可のベンチマーク生数値が一切含まれていないことを検証する。
 * 実施記録へ確認した実行環境・未確認事項・定性的な選定理由・テストおよび `doctor` の結果・`aico-manifest.json` 反映有無を記録し、人間承認後に `update_frontmatter.py` で実施記録の `status` を `done` へ更新する。
-* 以下のコマンドで一覧を再生成し、`tools/aico.sh doctor --strict` で `ERROR=0 / WARN=0` を最終確認したうえで人間承認を得てコミットする。
+* 以下のコマンドで一覧を再生成し、`tools/aico doctor --strict` で `ERROR=0 / WARN=0` を最終確認したうえで人間承認を得てコミットする。
 
 ```bash
 uv run management/scripts/rebuild_indexes.py --json
-tools/aico.sh doctor --strict
+tools/aico doctor --strict
 ```
 
 ## 完了条件
@@ -107,9 +107,9 @@ tools/aico.sh doctor --strict
 * 対象 4 ツール（Claude Code・Codex・Antigravity・GitHub Copilot）のモデル・`effort` 仕様の確認結果（確認した実行環境と未確認事項を区別した記録）が実施記録へ記載されていること。
 * ガイド更新を行った場合、[docs/04.user-guide/05.worker-models.md](../../../docs/04.user-guide/05.worker-models.md) と [template/management/01.manual/05.worker-models.md](../../../template/management/01.manual/05.worker-models.md) がバイト単位で完全一致し、`最終確認日`・見出し日付・設定表・JSON 記入例が整合していること。
 * `uv run -m unittest discover -s tests -v` が全件通過していること。
-* AIco 本体 [management/aico-manifest.json](../../aico-manifest.json) への反映要否について人間合意があり、反映した場合は `tools/aico.sh sync_agents` まで完了していること。
+* AIco 本体 [management/aico-manifest.json](../../aico-manifest.json) への反映要否について人間合意があり、反映した場合は `tools/aico sync_agents` まで完了していること。
 * 変更差分および実施記録（添付物を含む）に、非公開リポジトリ URL および再配布不可のベンチマーク生数値が含まれていないこと。
-* 実施記録の `status` が更新され、`rebuild_indexes.py` による一覧再生成後の `tools/aico.sh doctor --strict` がエラー・警告 0 件であること。
+* 実施記録の `status` が更新され、`rebuild_indexes.py` による一覧再生成後の `tools/aico doctor --strict` がエラー・警告 0 件であること。
 
 ## 異常時の対応
 
@@ -129,3 +129,4 @@ tools/aico.sh doctor --strict
 | 日付 | 内容 |
 | :--- | :--- |
 | 2026-11-28 | 初版作成（チケット `20261124-155511-ticket-worker-models-review-runbook`） |
+| 2026-12-18 | AIco v0.5.0 のラッパー統一に伴い `tools/aico.sh` / `tools\aico.bat` 表記を `tools/aico`（`cmd.exe` は `tools\aico`）へ改訂 |
