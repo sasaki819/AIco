@@ -4,7 +4,7 @@
 
 | Runbook | タイトル | 最新実施日時 | 最新状態 |
 | :--- | :--- | :--- | :--- |
-| [release-version](release-version/runbook.md) | 新バージョンリリース手順 | 2026-12-16 00:39:58 | done |
+| [release-version](release-version/runbook.md) | 新バージョンリリース手順 | 2026-12-18 09:22:24 | in-progress |
 | [review-worker-models](review-worker-models/runbook.md) | worker_models おすすめ設定見直し手順 | 2026-11-28 16:52:05 | done |
 
 <!-- AICO:AUTO:END:list -->

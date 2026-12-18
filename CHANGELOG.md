@@ -2,6 +2,47 @@
 
 AIco のバージョン履歴を記録する。バージョニングはセマンティックバージョニング（`MAJOR.MINOR.PATCH`、Git タグ `vMAJOR.MINOR.PATCH`）に従う。
 
+## [v0.5.0] - 2026-12-18
+
+### 変更内容
+
+* **人用ラッパーの `tools/aico` ＋ `tools/aico.bat`（gradlew / mvnw 方式）への統一と WindowsApps スタブ回避**
+  * 配布原本の POSIX シェルラッパーを `template/tools/aico.sh` から拡張子なしの `template/tools/aico`（`#!/usr/bin/env sh`・LF・実行権限付与）へ改名し、`template/tools/aico.bat`（CRLF 維持）と併用することで、Linux・macOS・Windows（Git Bash・PowerShell・`cmd.exe`）間で共通の `tools/aico <機能名>`（`cmd.exe` は `tools\aico <機能名>`）表記へ統一した。
+  * `template/tools/aico` に `uv` 不在時の Python 3.11 以上実行可能確認（`_can_run_py3`）および `py -3` / `python` フォールバックを追加し、Windows の Git Bash 非 `uv` 環境で WindowsApps の `python3.exe` スタブが誤起動する問題（`RC=49`）を解消した。
+* **インストーラー・アップグレードの `tools/aico` 配置、旧 `tools/aico.sh` 自動削除および安全ガード強化**
+  * `installer/install.py` が新規導入時に `tools/aico`（LF・POSIX `0o755`）・`tools/aico.bat`（CRLF）を配置するようにし、配布元 `template/tools/` および導入先 `tools/` のシンボリックリンク・非ディレクトリ・既存衝突を書き込み前に fail-closed 検査するよう強化した。
+  * `installer/upgrade.py`（Step 2d）が既存導入先へ `tools/aico`・`tools/aico.bat` を配置／更新（カスタム `management_root` 再適用、配置先が既存シンボリックリンクの場合はリンク自体を除去して実ファイルへ置換）しつつ、既知の旧 AIco 管理ファイル `tools/aico.sh`（シンボリックリンク時はリンク自体のみ）を自動削除して `tools/` 配下の導入先独自ファイルを保護するようにした（非リンクディレクトリ等の不正状態は事前に fail-closed 停止、`--dry-run` 時は作成・更新・置換・削除予定のみ `changed_files` へ計上して実ファイル非変更）。
+* **スクリプト案内・`.gitattributes`・ドキュメント・自動テストの整備**
+  * `template/management/scripts/{_launcher,doctor,update}.py`・`installer/install.py` の案内・修復メッセージ、`template/AGENTS.md`（保護対象表記を `tools/aico`・`tools/aico.bat` へ更新）、`README.md`、`docs/02.policy/07.script-policy.md`、`docs/03.spec/{01,07,08}`、`docs/04.user-guide/` 全 5 ファイルおよび同期先 `template/management/01.manual/` のコマンド表記を `tools/aico <機能名>` へ統一し、`cmd.exe` の `\` 読み替え注記をガイドへ集約した。
+  * リポジトリルートの `.gitattributes` に `tools/aico text eol=lf`・`template/tools/aico text eol=lf` を追記し、`docs/04.user-guide/01.getting-started.md`（同期先 `template/management/01.manual/01.getting-started.md`）の推奨 `.gitattributes` 設定例へも `tools/aico text eol=lf` を追加した。
+  * `tests/`（`helpers.py`・`test_daily_scripts.py`・`test_lifecycle.py`・`test_user_guide.py`）に `tools/aico` 実行・POSIX `sh` 直接起動・WindowsApps スタブ回避フォールバック・カスタム `management_root`・`tools/aico.sh` → `tools/aico` アップグレード削除・シンボリックリンク境界・独自ファイル保護・`--dry-run` 非変更・旧表記残存検査テストを追加し、自動テストを全 88 テストへ拡充した。
+
+### 変更意図（なぜ変更したか）
+
+* OS やシェルごとに `tools/aico.sh` と `tools\aico.bat` を使い分ける案内・入力負荷を解消し、`gradlew` / `mvnw` と同じ単一コマンド表記（`tools/aico <機能名>`）で一貫した利用体験を提供するためである。
+* Windows の Git Bash 非 `uv` 環境で発生していた WindowsApps `python3.exe` スタブ誤起動（`RC=49`）を防ぎつつ、既存導入先からも手作業不要で安全かつ原子的に `tools/aico.sh` から移行できるようにするためである。
+
+### 移行要否と具体的な移行手順
+
+* **移行要否**：マイグレーションスクリプト不要（`schema_version: 1` 維持・後方互換の MINOR アップデート）。既存導入先の `tools/aico` 新規配置と旧 `tools/aico.sh` の自動削除は `installer/upgrade.py` の Step 2d で自動的に処理される（`tools/` 配下の導入先独自ファイルは保持）。なお、導入先プロジェクト固有のドキュメント・CI・スクリプト・`AGENTS.md` マーカー外等から旧 `tools/aico.sh` を直接呼び出している場合は、アップグレード後に `tools/aico` へ読み替えること。
+* **`v0.4.0` からのアップデート手順**：導入先プロジェクトの統合ブランチ（作業ツリーがクリーンな状態）で以下を実行する。
+  1. 旧版ラッパーから `tools/aico.sh update`（Windows は `tools\aico.bat update`）を実行し、AIco 由来領域（`tools/aico` 配置・旧 `tools/aico.sh` 自動削除を含む）および `aico_version` を `0.5.0` へ更新する。
+  2. 新版ラッパーで `tools/aico doctor --strict`（Windows `cmd.exe` は `tools\aico doctor --strict`）を実行して `ERROR=0` を確認し、更新差分をコミットする。
+  3. `.gitattributes` を運用している場合は、Windows 環境での改行コード変換を防ぐため `tools/aico text eol=lf` の追記を推奨する。
+* **新規導入手順**：導入先プロジェクトの Git リポジトリルートで以下を実行する。
+  1. `uv run --refresh https://raw.githubusercontent.com/sasaki819/AIco/latest/installer/install.py`（特定版固定時は `latest` を `v0.5.0` へ置換）を実行する。
+  2. `tools/aico init`（Windows `cmd.exe` は `tools\aico init`）で初期設定・ツール同期・診断を実施し、初回コミットを行う。
+
+### 検証済み環境および未確認環境
+
+* **検証済み環境**
+  * **Linux**：Python 3.13.18（`uv run` 実行環境、システム `python3` 3.14.4） / `uv` 0.13.8 / Git 2.53.0（段階 2 事前自動テスト **88/88 OK**［59.987s］、`tools/aico.sh doctor --strict` **`OK=9 / WARN=0 / ERROR=0`**）
+* **未確認環境**
+  * **Linux 段階 3 自己適用後検証および Windows 11（PowerShell / `core.autocrlf=true`）実機検証**：手順 4（ドッグフーディング自己適用・クロスプラットフォーム検証）で実施予定（完了後に実測値とともに「検証済み環境」へ反映する）
+  * PowerShell 7（`pwsh`）実機実行および Windows 実機での `py.exe` ランチャー単体起動（検証環境に `py.exe` 非導入のため、模擬テストおよび実機 `python.exe` フォールバックで確認）
+  * macOS 実機での動作確認
+  * 各 AI ツール実機（Claude Code / Codex / Antigravity / GitHub Copilot）すべてを横断したワーカー委譲・同期資産の網羅的実機確認
+
 ## [v0.4.0] - 2026-12-16
 
 ### 変更内容
