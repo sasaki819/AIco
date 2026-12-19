@@ -14,7 +14,7 @@ adrs: []
 ## 概要
 
 AIco `v0.5.0` で `tools/aico.sh` を拡張子なしの `tools/aico` へ変更したことに伴い、導入先プロジェクトでのアップグレード／新規導入時における `.gitattributes` 管理および `tools/aico`（LF）・`tools/aico.bat`（CRLF）の改行コード保護方針を検討した。  
-検討の結果、**案 4B（ルート `.gitattributes` の `# AICO:BEGIN`〜`# AICO:END` マーカー管理 ＋ OS・`core.autocrlf` 非依存の一律 `doctor` 検証・最小スコープ `/tools/aico`・`/tools/aico.bat`）** を採用し、実装チケット [20261219-021629-ticket-manage-root-gitattributes-and-wrapper-eol](../04.tickets/20261219-021629-ticket-manage-root-gitattributes-and-wrapper-eol/index.md) を起票する結論に至った。
+検討の結果、**案 4B（ルート `.gitattributes` の `# AICO:BEGIN`〜`# AICO:END` マーカー管理 ＋ OS・`core.autocrlf` 非依存の一律 `doctor` 検証・最小スコープ `/tools/aico`・`/tools/aico.bat`）** を採用し、実装チケット [20261219-021629-ticket-manage-root-gitattributes-and-wrapper-eol](../04.tickets/archived/20261219-021629-ticket-manage-root-gitattributes-and-wrapper-eol/index.md) を起票する結論に至った。
 
 ## 背景
 
@@ -28,7 +28,7 @@ AIco `v0.5.0` で `tools/aico.sh` を拡張子なしの `tools/aico` へ変更�
 - **現行インストーラー・アップグレードの挙動**：`installer/install.py` および `installer/upgrade.py` は、`tools/aico` を LF 改行・実行権限付きで、`tools/aico.bat` を CRLF 改行で原子的に書き出す（`TEXT_LF_NAMES` には `.gitignore` と `.gitattributes` が含まれる）が、導入先ルート `.gitattributes` および `tools/.gitattributes` の生成・編集は行わない。
 - **現行 `doctor.py` の検査範囲**：`template/management/scripts/doctor.py` は `management/` 配下の Markdown や `.agents/skills/` の UTF-8/LF 検査（`check_utf8_lf`）を行う一方、`tools/aico` の実体改行コードや Git の `eol` 属性（`git check-attr`）は検査していない。
 - **先例となる設計パターン**：
-  - `v0.2.2`（[20261202-003657-ticket-prevent-scripts-pycache-pollution](../04.tickets/20261202-003657-ticket-prevent-scripts-pycache-pollution/index.md)）では、導入先ルート `.gitignore` を汚さない設計として `<管理ルート>/scripts/.gitignore` を配布し、`doctor.py` で追跡済みキャッシュを検知する方針を採用した。
+  - `v0.2.2`（[20261202-003657-ticket-prevent-scripts-pycache-pollution](../04.tickets/archived/20261202-003657-ticket-prevent-scripts-pycache-pollution/index.md)）では、導入先ルート `.gitignore` を汚さない設計として `<管理ルート>/scripts/.gitignore` を配布し、`doctor.py` で追跡済みキャッシュを検知する方針を採用した。
   - ルート `AGENTS.md` では、既存ファイル内に `<!-- AICO:BEGIN -->` 〜 `<!-- AICO:END -->` マーカー領域を設けてプロジェクト固有記述と共存させる方式を採用している。
 - **Git `.gitattributes` の解決仕様と実測確認**：`gitattributes(5)` の仕様上、サブディレクトリ配下の `.gitattributes`（例：`tools/.gitattributes`）はルート `.gitattributes` より常に高優先となり、同一ファイル内では後の行が前の行を上書きする。また `git check-attr eol text -- tools/aico tools/aico.bat` で実効属性を一括照会できる。実機 `git check-attr` でも、ルート `.gitattributes` に `* text=auto` が先行していても後続の `/tools/aico text eol=lf`・`/tools/aico.bat text eol=crlf` がルート直下 2 ファイルのみへ厳密適用され、`packages/sub/tools/aico` 等の別階層へ波及しないことを確認した。
 
@@ -85,8 +85,8 @@ AIco `v0.5.0` で `tools/aico.sh` を拡張子なしの `tools/aico` へ変更�
 ## 関連
 
 - 先行議事録：[20261216-225552-discussion-unified-cli-entrypoint.md](20261216-225552-discussion-unified-cli-entrypoint.md)
-- 関連チケット：[20261217-025943-ticket-unify-aico-cli-wrapper-entrypoint](../04.tickets/20261217-025943-ticket-unify-aico-cli-wrapper-entrypoint/index.md)
-- 先例チケット（`scripts/.gitignore` 配布）：[20261202-003657-ticket-prevent-scripts-pycache-pollution](../04.tickets/20261202-003657-ticket-prevent-scripts-pycache-pollution/index.md)
-- 起票チケット：[20261219-021629-ticket-manage-root-gitattributes-and-wrapper-eol](../04.tickets/20261219-021629-ticket-manage-root-gitattributes-and-wrapper-eol/index.md)
+- 関連チケット：[20261217-025943-ticket-unify-aico-cli-wrapper-entrypoint](../04.tickets/archived/20261217-025943-ticket-unify-aico-cli-wrapper-entrypoint/index.md)
+- 先例チケット（`scripts/.gitignore` 配布）：[20261202-003657-ticket-prevent-scripts-pycache-pollution](../04.tickets/archived/20261202-003657-ticket-prevent-scripts-pycache-pollution/index.md)
+- 起票チケット：[20261219-021629-ticket-manage-root-gitattributes-and-wrapper-eol](../04.tickets/archived/20261219-021629-ticket-manage-root-gitattributes-and-wrapper-eol/index.md)
 - 関連仕様：[08.adoption-and-migration.md](../../docs/03.spec/08.adoption-and-migration.md)
 - 関連ガイド：[01.getting-started.md](../../docs/04.user-guide/01.getting-started.md)

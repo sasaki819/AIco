@@ -92,5 +92,5 @@ adrs:
 ## 関連
 
 * ADR：[20261204-215304-adr-skill-customization-and-optional-skills.md](../03.adr/20261204-215304-adr-skill-customization-and-optional-skills.md)
-* チケット 1：[20261204-220008-ticket-optional-skills-and-write-markdown](../04.tickets/20261204-220008-ticket-optional-skills-and-write-markdown/index.md)
-* チケット 2：[20261204-220008-ticket-skill-project-override-overlay](../04.tickets/20261204-220008-ticket-skill-project-override-overlay/index.md)
+* チケット 1：[20261204-220008-ticket-optional-skills-and-write-markdown](../04.tickets/archived/20261204-220008-ticket-optional-skills-and-write-markdown/index.md)
+* チケット 2：[20261204-220008-ticket-skill-project-override-overlay](../04.tickets/archived/20261204-220008-ticket-skill-project-override-overlay/index.md)

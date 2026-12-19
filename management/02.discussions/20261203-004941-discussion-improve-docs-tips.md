@@ -77,7 +77,7 @@ adrs: []
 
 ## 関連
 
-* 起票チケット：[20261203-011811-ticket-improve-docs-tips](../04.tickets/20261203-011811-ticket-improve-docs-tips/index.md)
+* 起票チケット：[20261203-011811-ticket-improve-docs-tips](../04.tickets/archived/20261203-011811-ticket-improve-docs-tips/index.md)
 * 対象ディレクトリ：[docs/01.tips/](../../docs/01.tips/)
 * 既存ファイル：[docs/01.tips/ai-agent-tips.md](../../docs/01.tips/ai-agent-tips.md)
 * 既存ファイル：[docs/01.tips/write-markdown.md](../../docs/01.tips/write-markdown.md)

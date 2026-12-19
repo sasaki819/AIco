@@ -102,5 +102,5 @@ AIco 由来領域（`.agents/skills/aico-*`）の直接改造を禁止したま�
 
 * 議事録：[20261204-124630-discussion-skill-customization-and-write-markdown.md](../02.discussions/20261204-124630-discussion-skill-customization-and-write-markdown.md)
 * 関連ポリシー：[06. エージェント・スキル方針](../../docs/02.policy/06.agent-and-skills.md) / [08. 導入・カスタマイズ・更新方針](../../docs/02.policy/08.adoption-and-updates.md)
-* チケット 1：[20261204-220008-ticket-optional-skills-and-write-markdown](../04.tickets/20261204-220008-ticket-optional-skills-and-write-markdown/index.md)
-* チケット 2：[20261204-220008-ticket-skill-project-override-overlay](../04.tickets/20261204-220008-ticket-skill-project-override-overlay/index.md)
+* チケット 1：[20261204-220008-ticket-optional-skills-and-write-markdown](../04.tickets/archived/20261204-220008-ticket-optional-skills-and-write-markdown/index.md)
+* チケット 2：[20261204-220008-ticket-skill-project-override-overlay](../04.tickets/archived/20261204-220008-ticket-skill-project-override-overlay/index.md)

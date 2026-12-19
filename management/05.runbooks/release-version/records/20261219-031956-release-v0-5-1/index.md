@@ -15,7 +15,7 @@ followups: []
 [新バージョンリリース手順](../../runbook.md) に従い、AIco `v0.5.1`（PATCH アップデート、リリース日：`2026-12-19`）のリリース準備・ドッグフーディング自己適用・クロスプラットフォーム検証・タグ発行・`latest` ブランチ更新および公開ミラー反映確認を実施する。
 
 - **対象バージョン・種別**：`0.5.1`（タグ `v0.5.1` / PATCH）
-- **差分範囲**：`v0.5.0` 〜 `121263f`（[ルート .gitattributes の AIco マーカー管理とラッパー改行コード検証を導入する](../../../../04.tickets/20261219-021629-ticket-manage-root-gitattributes-and-wrapper-eol/index.md) および関連議事録 [20261219-005617-discussion-gitattributes-and-wrapper-eol-policy.md](../../../../02.discussions/20261219-005617-discussion-gitattributes-and-wrapper-eol-policy.md) に基づく導入先ルート `.gitattributes` マーカー管理・`doctor.py` 一律検査・ガイド／テスト拡充、および本体 `AGENTS.md`・Runbook `tools/aico` 表記改訂）
+- **差分範囲**：`v0.5.0` 〜 `121263f`（[ルート .gitattributes の AIco マーカー管理とラッパー改行コード検証を導入する](../../../../04.tickets/archived/20261219-021629-ticket-manage-root-gitattributes-and-wrapper-eol/index.md) および関連議事録 [20261219-005617-discussion-gitattributes-and-wrapper-eol-policy.md](../../../../02.discussions/20261219-005617-discussion-gitattributes-and-wrapper-eol-policy.md) に基づく導入先ルート `.gitattributes` マーカー管理・`doctor.py` 一律検査・ガイド／テスト拡充、および本体 `AGENTS.md`・Runbook `tools/aico` 表記改訂）
 - **マイグレーション要否**：不要（`schema_version: 1` 維持。導入先ルート `.gitattributes` の新規作成・末尾追記・マーカー内置換は `installer/install.py` および `installer/upgrade.py` Step 2e の標準処理で適用されるため、個別マイグレーションスクリプトは不要）
 
 ## ステップ実施状況

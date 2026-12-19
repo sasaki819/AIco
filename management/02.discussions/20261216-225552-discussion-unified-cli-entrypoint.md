@@ -130,4 +130,4 @@ Windows 11 実機検証により PowerShell 5.1（管理者／通常ユーザー
 - 関連仕様：[07.scripts.md](../../docs/03.spec/07.scripts.md)
 - 関連仕様：[08.adoption-and-migration.md](../../docs/03.spec/08.adoption-and-migration.md)
 - 関連ガイド：[01.getting-started.md](../../docs/04.user-guide/01.getting-started.md)
-- 起票チケット：[20261217-025943-ticket-unify-aico-cli-wrapper-entrypoint](../04.tickets/20261217-025943-ticket-unify-aico-cli-wrapper-entrypoint/index.md)
+- 起票チケット：[20261217-025943-ticket-unify-aico-cli-wrapper-entrypoint](../04.tickets/archived/20261217-025943-ticket-unify-aico-cli-wrapper-entrypoint/index.md)

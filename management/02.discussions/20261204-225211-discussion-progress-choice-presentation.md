@@ -58,7 +58,7 @@ Markdown だけに固定する案はタップ要件を満たしにくく、質�
 
 ## 関連
 
-* [進行案内の選択肢提示にクライアント指定形式を許可する](../04.tickets/20261204-225256-ticket-progress-choice-presentation/index.md)
+* [進行案内の選択肢提示にクライアント指定形式を許可する](../04.tickets/archived/20261204-225256-ticket-progress-choice-presentation/index.md)
 * [レビューフロー・クローズ手順・AI 進行案内の UX 改善](../04.tickets/archived/20261124-231830-ticket-workflow-review-and-ux-improvements/plan.md)
 * [配布用 AGENTS.md](../../template/AGENTS.md)
 * [エージェント設定仕様](../../docs/03.spec/05.agent-config.md)・[スキル共通仕様](../../docs/03.spec/06.skills.md)

@@ -48,14 +48,14 @@ Antigravity 環境で 3 段階ワーカー（`worker-high`・`worker-middle`・`
 
 ## 未決事項
 
-以下は後続チケット [20261204-020109-ticket-antigravity-subagent-compat](../04.tickets/20261204-020109-ticket-antigravity-subagent-compat/index.md) の計画・調査工程（`aico-ticket-plan`）で詰める。
+以下は後続チケット [20261204-020109-ticket-antigravity-subagent-compat](../04.tickets/archived/20261204-020109-ticket-antigravity-subagent-compat/index.md) の計画・調査工程（`aico-ticket-plan`）で詰める。
 
 * 正規 `agy`（1.5.20）実機検証による `subagent: true` / `mainAgent: false` / `tools` 省略時の挙動確認および互換ツール名リストの確定。
 * フォールバック規約を仕様書・ガイドに加えて各スキル本文（`aico-review` 等）へどこまで反映するか。
 
 ## 関連
 
-* 後続チケット：[20261204-020109-ticket-antigravity-subagent-compat](../04.tickets/20261204-020109-ticket-antigravity-subagent-compat/index.md)
+* 後続チケット：[20261204-020109-ticket-antigravity-subagent-compat](../04.tickets/archived/20261204-020109-ticket-antigravity-subagent-compat/index.md)
 * 対象仕様：[05. エージェント設定・同期・ワーカー仕様](../../docs/03.spec/05.agent-config.md)
 * 対象方針：[06. エージェント・スキル方針](../../docs/02.policy/06.agent-and-skills.md)
 * 対象ガイド：[05. おすすめ worker_models 設定例](../../docs/04.user-guide/05.worker-models.md)

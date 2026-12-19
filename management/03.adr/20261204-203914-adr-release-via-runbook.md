@@ -70,4 +70,4 @@ Runbook 運用への一本化およびコード改修の分離を採用した理
 * [導入・移行・リリース仕様（4.2 節）](../../docs/03.spec/08.adoption-and-migration.md)
 * [ブランチ運用仕様](../../docs/03.spec/04.branching.md)
 * [v0.2.0 リリースチケット](../04.tickets/archived/20261127-124457-ticket-release-v0-2-0-and-latest-branch/index.md)
-* [v0.2.2 変更を含むチケット](../04.tickets/20261202-003657-ticket-prevent-scripts-pycache-pollution/index.md)
+* [v0.2.2 変更を含むチケット](../04.tickets/archived/20261202-003657-ticket-prevent-scripts-pycache-pollution/index.md)

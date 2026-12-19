@@ -47,7 +47,7 @@ followups:
 ### 2. 検証環境ごとの実測結果
 
 - **Linux（Python 3.13.18［`uv run`］/ システム `python3` 3.14.4 / `uv` 0.13.8 / Git 2.53.0）**
-  - 初回手順 3.1（一時中断・解消済み）：切り戻し前の `v0.4.0` 準備状態で `tests/test_lifecycle.py` 2 件 FAIL（47.699s）を検知し、引き継ぎチケット [20261216-005313-ticket-decouple-lifecycle-tests-from-current-version](../../../../04.tickets/20261216-005313-ticket-decouple-lifecycle-tests-from-current-version/index.md) にて修正・統合（`411b3a0`）
+  - 初回手順 3.1（一時中断・解消済み）：切り戻し前の `v0.4.0` 準備状態で `tests/test_lifecycle.py` 2 件 FAIL（47.699s）を検知し、引き継ぎチケット [20261216-005313-ticket-decouple-lifecycle-tests-from-current-version](../../../../04.tickets/archived/20261216-005313-ticket-decouple-lifecycle-tests-from-current-version/index.md) にて修正・統合（`411b3a0`）
   - 段階 2 事前テスト（`uv run -m unittest discover -s tests -v`）：**81/81 OK**（51.477s）
   - 段階 3 自己適用（`tools/aico.sh update --source . --json`）：`0.3.0` → `0.4.0` 正常完了（`aico-write-markdown.md` 削除＋ディレクトリ展開・スクリプトコンパクト JSON 化等）
   - 段階 3 厳格診断（`tools/aico.sh doctor --strict --json`）：**OK=9 / WARN=0 / ERROR=0**（`CHANGELOG.md` 照合後も同結果を確認）
@@ -67,4 +67,4 @@ followups:
 
 ## 異常と引き継ぎ先
 
-- **初回手順 3.1 で検知したテスト依存（解消済み）**：`template/management/aico-manifest.json` を `"0.4.0"` へ更新した際に顕在化した `tests/test_lifecycle.py` の現在版依存（2 件 FAIL・1 件偽陽性リスク）は、引き継ぎチケット [test_lifecycle.py のアップグレードテストを現在版 aico_version から独立させる（20261216-005313-ticket-decouple-lifecycle-tests-from-current-version）](../../../../04.tickets/20261216-005313-ticket-decouple-lifecycle-tests-from-current-version/index.md) にて修正・`main` 統合完了済み（`status: done`、`411b3a0`）。その他の新規異常・残存引き継ぎ事項なし。
+- **初回手順 3.1 で検知したテスト依存（解消済み）**：`template/management/aico-manifest.json` を `"0.4.0"` へ更新した際に顕在化した `tests/test_lifecycle.py` の現在版依存（2 件 FAIL・1 件偽陽性リスク）は、引き継ぎチケット [test_lifecycle.py のアップグレードテストを現在版 aico_version から独立させる（20261216-005313-ticket-decouple-lifecycle-tests-from-current-version）](../../../../04.tickets/archived/20261216-005313-ticket-decouple-lifecycle-tests-from-current-version/index.md) にて修正・`main` 統合完了済み（`status: done`、`411b3a0`）。その他の新規異常・残存引き継ぎ事項なし。

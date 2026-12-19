@@ -15,7 +15,7 @@ followups: []
 [新バージョンリリース手順](../../runbook.md) に従い、AIco `v0.5.0`（MINOR アップデート、リリース日：`2026-12-18`）のリリース準備・独立レビュー・ドッグフーディング自己適用・クロスプラットフォーム検証・タグ発行・`latest` ブランチ更新および公開ミラー反映確認を実施する。
 
 - **対象バージョン・種別**：`0.5.0`（タグ `v0.5.0` / MINOR）
-- **差分範囲**：`v0.4.0` 〜 `3c5a1d9`（[人用ラッパーを tools/aico と tools/aico.bat へ統一し既存 aico.sh から移行する](../../../../04.tickets/20261217-025943-ticket-unify-aico-cli-wrapper-entrypoint/index.md) および関連議事録 [20261216-225552-discussion-unified-cli-entrypoint.md](../../../../02.discussions/20261216-225552-discussion-unified-cli-entrypoint.md) に基づく `tools/aico` ＋ `tools/aico.bat` 統一、WindowsApps `python3.exe` スタブ回避、既存 `tools/aico.sh` 自動削除と安全ガード強化、`.gitattributes`・仕様書・ガイド・自動テスト拡充）
+- **差分範囲**：`v0.4.0` 〜 `3c5a1d9`（[人用ラッパーを tools/aico と tools/aico.bat へ統一し既存 aico.sh から移行する](../../../../04.tickets/archived/20261217-025943-ticket-unify-aico-cli-wrapper-entrypoint/index.md) および関連議事録 [20261216-225552-discussion-unified-cli-entrypoint.md](../../../../02.discussions/20261216-225552-discussion-unified-cli-entrypoint.md) に基づく `tools/aico` ＋ `tools/aico.bat` 統一、WindowsApps `python3.exe` スタブ回避、既存 `tools/aico.sh` 自動削除と安全ガード強化、`.gitattributes`・仕様書・ガイド・自動テスト拡充）
 - **マイグレーション要否**：不要（`schema_version: 1` 維持。新規導入時の `tools/aico` 配置は `installer/install.py`、既存導入先への `tools/aico` 配置・更新および旧 `tools/aico.sh` の自動削除は `installer/upgrade.py` Step 2d の標準処理で対応するため、個別マイグレーションスクリプトは不要）
 
 ## ステップ実施状況

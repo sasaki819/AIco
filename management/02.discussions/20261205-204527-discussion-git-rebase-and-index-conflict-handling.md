@@ -47,5 +47,5 @@ adrs: []
 
 ## 関連
 
-* 契機となった先行チケット：[20261204-220008-ticket-optional-skills-and-write-markdown](../04.tickets/20261204-220008-ticket-optional-skills-and-write-markdown/index.md)
-* 並列作業で分岐したチケット：[20261204-225256-ticket-progress-choice-presentation](../04.tickets/20261204-225256-ticket-progress-choice-presentation/index.md)
+* 契機となった先行チケット：[20261204-220008-ticket-optional-skills-and-write-markdown](../04.tickets/archived/20261204-220008-ticket-optional-skills-and-write-markdown/index.md)
+* 並列作業で分岐したチケット：[20261204-225256-ticket-progress-choice-presentation](../04.tickets/archived/20261204-225256-ticket-progress-choice-presentation/index.md)
