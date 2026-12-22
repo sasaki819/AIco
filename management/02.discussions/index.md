@@ -4,10 +4,11 @@
 
 | ID | タイトル | 状態 | 更新日時 |
 | :--- | :--- | :--- | :--- |
+| [20261223-034408-discussion-protected-branch-and-team-workflow](20261223-034408-discussion-protected-branch-and-team-workflow.md) | 保護ブランチ環境向けの PR 型運用とダッシュボード公開方針の検討 | done | 2026-12-23 05:06:05 |
 | [20261219-005617-discussion-gitattributes-and-wrapper-eol-policy](20261219-005617-discussion-gitattributes-and-wrapper-eol-policy.md) | tools/aico 移行に伴う導入先 .gitattributes 管理と改行コード保護方針の検討 | done | 2026-12-19 02:16:51 |
 | [20261216-225552-discussion-unified-cli-entrypoint](20261216-225552-discussion-unified-cli-entrypoint.md) | OS共通の単一エントリポイント化と既存ラッパー移行方針の検討 | done | 2026-12-17 02:59:43 |
 | [20261208-135810-discussion-context-window-and-subagent-usage](20261208-135810-discussion-context-window-and-subagent-usage.md) | コンテキストウィンドウ圧迫要因とサブエージェント活用方針の検討 | done | 2026-12-11 08:08:17 |
-| [20261205-204527-discussion-git-rebase-and-index-conflict-handling](20261205-204527-discussion-git-rebase-and-index-conflict-handling.md) | Git リベース・マージ時の AIco 管理一覧競合解消と運用方針の検討 | in-progress | 2026-12-05 20:45:27 |
+| [20261205-204527-discussion-git-rebase-and-index-conflict-handling](20261205-204527-discussion-git-rebase-and-index-conflict-handling.md) | Git リベース・マージ時の AIco 管理一覧競合解消と運用方針の検討 | done | 2026-12-23 05:04:09 |
 | [20261204-225211-discussion-progress-choice-presentation](20261204-225211-discussion-progress-choice-presentation.md) | 進行案内における選択肢の提示方式 | done | 2026-12-04 22:52:56 |
 | [20261204-130001-discussion-release-via-runbook](20261204-130001-discussion-release-via-runbook.md) | 新バージョンリリース対応の Runbook 化検討 | done | 2026-12-04 20:39:14 |
 | [20261204-124630-discussion-skill-customization-and-write-markdown](20261204-124630-discussion-skill-customization-and-write-markdown.md) | aico-write-markdown 刷新・衝突対策およびスキル別プロジェクト固有チューニングの検討 | done | 2026-12-04 22:00:08 |
