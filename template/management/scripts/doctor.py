@@ -29,8 +29,14 @@ from _lib.agents_sync import (
 from _lib.cli import EXIT_ERROR, EXIT_OK, AicoError, add_common_args, emit_result, run_cli, to_posix_rel
 from _lib.frontmatter import parse_frontmatter
 from _lib.fs import check_utf8_lf, read_text_utf8
-from _lib.git_utils import branch_exists, get_current_branch, is_git_available, run_git
-from _lib.indexes import check_index_freshness
+from _lib.git_utils import (
+    branch_exists,
+    get_current_branch,
+    is_git_available,
+    is_inside_git_worktree,
+    run_git,
+)
+from _lib.indexes import VALID_DOCTOR_MODES, check_index_freshness, resolve_doctor_mode
 from _lib.manifest import OPTIONAL_SKILLS, resolve_context, validate_manifest, validate_pr_template_path
 from _lib.markdown_links import check_links_in_file, check_markdown_structure
 from _lib.markers import validate_hash_managed_markers, validate_markers
@@ -167,6 +173,14 @@ def _is_under_logical_dir(path: Path, directory: Path) -> bool:
         return False
 
 
+def _extract_ticket_id_from_review_index_path(stale_path: str) -> str | None:
+    """Extract parent ticket ID from '<mgmt>/04.tickets/<ticket_id>/review/index.md'."""
+    parts = PurePosixPath(stale_path.replace("\\", "/")).parts
+    if len(parts) >= 4 and parts[-4] == "04.tickets" and parts[-2:] == ("review", "index.md"):
+        return parts[-3]
+    return None
+
+
 def _sync_error_remediation(error: str, mgmt_rel: str) -> str:
     if f"{mgmt_rel}/custom/skills" in error or "custom/skills/" in error or error.startswith(f"{mgmt_rel}/custom:"):
         return f"{mgmt_rel}/custom/skills/ の該当ファイル（シンボリックリンク・UTF-8/LF・禁止マーカー行）を修正してください"
@@ -217,6 +231,12 @@ def _add_item(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="AIco 導入環境の総合診断（7カテゴリ）を実行する")
+    parser.add_argument(
+        "--mode",
+        choices=VALID_DOCTOR_MODES,
+        default="auto",
+        help="診断時のブランチ文脈判定モード（auto: 自動判別 / pr: PR・非統合ブランチ / integration: 統合ブランチ、既定: auto）",
+    )
     parser.add_argument("--strict", action="store_true", help="WARN が1件以上ある場合も終了コード 1 とする")
     parser.add_argument(
         "--all-checks",
@@ -270,6 +290,15 @@ def main() -> int:
             f"標準出力エンコーディングが UTF-8 ではありません（現在: {stdout_enc or 'unknown'}）",
             "PYTHONUTF8=1 または tools/aico 経由で実行してください",
         )
+
+    in_git_worktree = is_inside_git_worktree(ctx.repo_root) if git_ok else False
+    current_branch = get_current_branch(ctx.repo_root) if in_git_worktree else None
+    mode_res = resolve_doctor_mode(
+        ctx.manifest.get("integration_branch"),
+        cli_mode=args.mode,
+        current_branch=current_branch,
+        in_git_worktree=in_git_worktree,
+    )
 
     # =========================================================================
     # Category 2: マニフェスト・ワーカー設定
@@ -1034,22 +1063,40 @@ def main() -> int:
     # =========================================================================
     cat = "一覧鮮度・リンク・Markdown構造"
     cat7_issue = False
-    current_branch = get_current_branch(ctx.repo_root)
+    freshness_skipped = False
     if not record_load_failed:
-        try:
-            stale = check_index_freshness(ctx, current_branch=current_branch)
-            for s in stale:
-                cat7_issue = True
-                _add_item(
-                    checks,
-                    cat,
-                    "WARN",
-                    f"一覧の鮮度ドリフト: {s}",
-                    "tools/aico rebuild_indexes を実行してください",
+        if mode_res.mode == "pr" and mode_res.target_branch is None:
+            freshness_skipped = True
+        else:
+            try:
+                stale = check_index_freshness(
+                    ctx,
+                    current_branch=current_branch,
+                    mode=mode_res.mode,
+                    target_branch=mode_res.target_branch,
                 )
-        except Exception as exc:
-            cat7_issue = True
-            _add_item(checks, cat, "ERROR", f"一覧鮮度チェックに失敗しました: {exc}")
+                for s in stale:
+                    cat7_issue = True
+                    if mode_res.mode == "pr":
+                        tkt_id = _extract_ticket_id_from_review_index_path(s) or "<チケットID>"
+                        rem = f"tools/aico rebuild_indexes --scope reviews --target {tkt_id} を実行してください"
+                    elif mode_res.is_ambiguous_detached:
+                        rem = (
+                            "tools/aico rebuild_indexes を実行してください"
+                            "（PR / 非統合ブランチでの実行時は tools/aico doctor --mode pr を指定してください）"
+                        )
+                    else:
+                        rem = "tools/aico rebuild_indexes を実行してください"
+                    _add_item(
+                        checks,
+                        cat,
+                        "WARN",
+                        f"一覧の鮮度ドリフト: {s}",
+                        rem,
+                    )
+            except Exception as exc:
+                cat7_issue = True
+                _add_item(checks, cat, "ERROR", f"一覧鮮度チェックに失敗しました: {exc}")
 
     templates_logical_dir = ctx.management_root / "templates"
     templates_dir = templates_logical_dir.resolve()
@@ -1072,7 +1119,22 @@ def main() -> int:
             _add_item(checks, cat, "WARN", f"{rel_md}: {mw}", "Markdown 構造（見出し・コードブロック言語指定）を修正してください")
 
     if not cat7_issue:
-        _add_item(checks, cat, "OK", "一覧鮮度・相対リンク・Markdown構造は正常です")
+        if freshness_skipped:
+            _add_item(
+                checks,
+                cat,
+                "OK",
+                "相対リンク・Markdown構造は正常です（一覧鮮度検査は pr モード・対象ブランチ未特定のためスキップ）",
+            )
+        else:
+            _add_item(checks, cat, "OK", "一覧鮮度・相対リンク・Markdown構造は正常です")
+    elif freshness_skipped:
+        _add_item(
+            checks,
+            cat,
+            "OK",
+            "一覧鮮度検査は pr モード・対象ブランチ未特定のためスキップしました",
+        )
 
     # Summarize
     error_msgs = [f"[{c['category']}] {c['message']}" for c in checks if c["level"] == "ERROR"]
@@ -1080,7 +1142,8 @@ def main() -> int:
     ok_count = sum(1 for c in checks if c["level"] == "OK")
 
     lines = [
-        f"AIco Doctor 診断結果: OK={ok_count}, WARN={len(warn_msgs)}, ERROR={len(error_msgs)}"
+        f"AIco Doctor 診断結果: OK={ok_count}, WARN={len(warn_msgs)}, ERROR={len(error_msgs)}",
+        f"診断モード: {mode_res.mode}",
     ]
     for c in checks:
         line = f"[{c['level']}] ({c['category']}) {c['message']}"
@@ -1107,6 +1170,7 @@ def main() -> int:
                 remediations.setdefault(key, rem)
 
     data: dict[str, Any] = {
+        "mode": mode_res.mode,
         "strict": args.strict,
         "summary": {"ok": ok_count, "warn": len(warn_msgs), "error": len(error_msgs)},
     }

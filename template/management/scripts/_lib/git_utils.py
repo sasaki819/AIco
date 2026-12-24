@@ -50,6 +50,14 @@ def find_git_root(start: Path | None = None) -> Path | None:
     return Path(out).resolve() if out else None
 
 
+def is_inside_git_worktree(repo_root: Path) -> bool:
+    """Return True when git is available and repo_root is inside a Git working tree."""
+    if not is_git_available():
+        return False
+    proc = run_git(["rev-parse", "--is-inside-work-tree"], cwd=repo_root, check=False)
+    return proc.returncode == 0 and proc.stdout.strip().lower() == "true"
+
+
 def get_current_branch(repo_root: Path) -> str | None:
     """Return current Git branch name, or None when detached HEAD."""
     proc = run_git(["symbolic-ref", "--quiet", "--short", "HEAD"], cwd=repo_root, check=False)

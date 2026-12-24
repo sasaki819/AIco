@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tests.helpers import SCRIPTS_LIB_ROOT, create_symlink_or_skip
+from tests.helpers import SCRIPTS_LIB_ROOT, create_symlink_or_skip, run_script, setup_installed_repo
 
 if str(SCRIPTS_LIB_ROOT) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_LIB_ROOT))
@@ -22,6 +22,7 @@ from _lib import (  # noqa: E402
     cli,
     frontmatter,
     fs,
+    git_utils,
     indexes,
     manifest,
     markdown_links,
@@ -1006,6 +1007,498 @@ class TestManifestValidation(unittest.TestCase):
         errs4, _ = manifest.validate_manifest(bad_level)
         self.assertTrue(any("worker_models.claude.high.model" in e for e in errs4), errs4)
         self.assertTrue(any("worker_models.claude.high.effort" in e for e in errs4), errs4)
+
+
+class TestDoctorModeResolutionAndFreshness(unittest.TestCase):
+    def test_is_inside_git_worktree(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            non_git = base / "plain"
+            non_git.mkdir()
+            self.assertFalse(git_utils.is_inside_git_worktree(non_git))
+
+            repo = setup_installed_repo(base / "repo", integration_branch="main", tools="claude")
+            self.assertTrue(git_utils.is_inside_git_worktree(repo))
+            self.assertTrue(git_utils.is_inside_git_worktree(repo / "management"))
+
+            with mock.patch.object(git_utils, "is_git_available", return_value=False):
+                self.assertFalse(git_utils.is_inside_git_worktree(repo))
+
+    def test_resolve_doctor_mode_priorities_and_edge_cases(self) -> None:
+        fn = indexes.resolve_doctor_mode
+
+        # Priority 1: explicit CLI mode
+        self.assertEqual(
+            fn("main", cli_mode="integration", current_branch="feature/x", env={}),
+            indexes.DoctorModeResolution("integration", None, "cli", False),
+        )
+        self.assertEqual(
+            fn("main", cli_mode="pr", current_branch=" feature/x ", env={}),
+            indexes.DoctorModeResolution("pr", "feature/x", "cli", False),
+        )
+        # Integration branch on --mode pr excludes current_branch and falls through to CI or None
+        self.assertEqual(
+            fn("main", cli_mode="pr", current_branch="main", env={}),
+            indexes.DoctorModeResolution("pr", None, "cli", False),
+        )
+        # pull_request_target + --mode pr picks GITHUB_HEAD_REF even when current_branch == integration
+        self.assertEqual(
+            fn(
+                "main",
+                cli_mode="pr",
+                current_branch="main",
+                env={
+                    "GITHUB_ACTIONS": "true",
+                    "GITHUB_EVENT_NAME": "pull_request_target",
+                    "GITHUB_HEAD_REF": " feature/pr-head ",
+                    "GITHUB_REF": "refs/heads/main",
+                },
+            ),
+            indexes.DoctorModeResolution("pr", "feature/pr-head", "cli", False),
+        )
+        # Non-refs/heads/ GITHUB_REF (refs/tags/, refs/pull/) or empty after prefix must not be adopted
+        self.assertEqual(
+            fn(
+                "main",
+                cli_mode="pr",
+                current_branch=None,
+                env={
+                    "GITHUB_ACTIONS": "true",
+                    "GITHUB_REF": "refs/tags/v1.0.0",
+                    "GITHUB_REF_TYPE": "branch",
+                    "GITHUB_REF_NAME": "feature/fallback-name",
+                },
+            ),
+            indexes.DoctorModeResolution("pr", "feature/fallback-name", "cli", False),
+        )
+        self.assertEqual(
+            fn(
+                "main",
+                cli_mode="pr",
+                current_branch=None,
+                env={
+                    "GITHUB_ACTIONS": "true",
+                    "GITHUB_REF": "refs/pull/12/merge",
+                },
+            ),
+            indexes.DoctorModeResolution("pr", None, "cli", False),
+        )
+        self.assertEqual(
+            fn(
+                "main",
+                cli_mode="pr",
+                current_branch=None,
+                env={
+                    "GITHUB_ACTIONS": "true",
+                    "GITHUB_REF": "refs/heads/   ",
+                },
+            ),
+            indexes.DoctorModeResolution("pr", None, "cli", False),
+        )
+        # GitLab candidates on --mode pr
+        self.assertEqual(
+            fn(
+                "main",
+                cli_mode="pr",
+                current_branch=None,
+                env={
+                    "GITLAB_CI": "true",
+                    "CI_MERGE_REQUEST_SOURCE_BRANCH_NAME": "feature/mr",
+                    "CI_COMMIT_BRANCH": "feature/commit",
+                },
+            ),
+            indexes.DoctorModeResolution("pr", "feature/mr", "cli", False),
+        )
+        self.assertEqual(
+            fn(
+                "main",
+                cli_mode="pr",
+                current_branch=None,
+                env={
+                    "GITLAB_CI": "true",
+                    "CI_COMMIT_BRANCH": "feature/commit",
+                },
+            ),
+            indexes.DoctorModeResolution("pr", "feature/commit", "cli", False),
+        )
+        with self.assertRaises(ValueError):
+            fn("main", cli_mode="invalid", env={})
+
+        # Priority 2: non-git, invalid manifest, local branch
+        self.assertEqual(
+            fn("main", current_branch="feature/x", env={}, in_git_worktree=False),
+            indexes.DoctorModeResolution("integration", None, "non_git_fallback", False),
+        )
+        for bad_integ in (None, "", "   ", 123):
+            self.assertEqual(
+                fn(bad_integ, current_branch="feature/x", env={}),
+                indexes.DoctorModeResolution("integration", None, "invalid_manifest_fallback", False),
+            )
+        self.assertEqual(
+            fn("develop", current_branch=" develop ", env={}),
+            indexes.DoctorModeResolution("integration", "develop", "git_branch", False),
+        )
+        self.assertEqual(
+            fn("develop", current_branch="feature/a", env={}),
+            indexes.DoctorModeResolution("pr", "feature/a", "git_branch", False),
+        )
+
+        # Priority 3: GitHub Actions detached HEAD
+        self.assertEqual(
+            fn(
+                "develop",
+                current_branch=None,
+                env={"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "merge_group"},
+            ),
+            indexes.DoctorModeResolution("pr", None, "github_actions", False),
+        )
+        self.assertEqual(
+            fn(
+                "develop",
+                current_branch=None,
+                env={
+                    "GITHUB_ACTIONS": "true",
+                    "GITHUB_EVENT_NAME": "pull_request",
+                    "GITHUB_HEAD_REF": "feature/gh-pr",
+                },
+            ),
+            indexes.DoctorModeResolution("pr", "feature/gh-pr", "github_actions", False),
+        )
+        self.assertEqual(
+            fn(
+                "develop",
+                current_branch=None,
+                env={
+                    "GITHUB_ACTIONS": "true",
+                    "GITHUB_EVENT_NAME": "pull_request",
+                    "GITHUB_HEAD_REF": "develop",
+                },
+            ),
+            indexes.DoctorModeResolution("pr", None, "github_actions", False),
+        )
+        self.assertEqual(
+            fn(
+                "develop",
+                current_branch=None,
+                env={"GITHUB_ACTIONS": "true", "GITHUB_REF": "refs/tags/v0.1.0"},
+            ),
+            indexes.DoctorModeResolution("integration", None, "github_actions", False),
+        )
+        self.assertEqual(
+            fn(
+                "develop",
+                current_branch=None,
+                env={"GITHUB_ACTIONS": "true", "GITHUB_REF_TYPE": "tag", "GITHUB_REF_NAME": "v0.1.0"},
+            ),
+            indexes.DoctorModeResolution("integration", None, "github_actions", False),
+        )
+        self.assertEqual(
+            fn(
+                "develop",
+                current_branch=None,
+                env={"GITHUB_ACTIONS": "true", "GITHUB_REF": "refs/heads/develop"},
+            ),
+            indexes.DoctorModeResolution("integration", None, "github_actions", False),
+        )
+        self.assertEqual(
+            fn(
+                "develop",
+                current_branch=None,
+                env={"GITHUB_ACTIONS": "true", "GITHUB_REF_TYPE": "branch", "GITHUB_REF_NAME": "develop"},
+            ),
+            indexes.DoctorModeResolution("integration", None, "github_actions", False),
+        )
+        # pull_request_target delegates to GITHUB_REF / fallback instead of unconditional pr
+        self.assertEqual(
+            fn(
+                "develop",
+                current_branch=None,
+                env={
+                    "GITHUB_ACTIONS": "true",
+                    "GITHUB_EVENT_NAME": "pull_request_target",
+                    "GITHUB_REF": "refs/heads/develop",
+                    "GITHUB_HEAD_REF": "feature/fork",
+                },
+            ),
+            indexes.DoctorModeResolution("integration", None, "github_actions", False),
+        )
+        self.assertEqual(
+            fn(
+                "develop",
+                current_branch=None,
+                env={
+                    "GITHUB_ACTIONS": "true",
+                    "GITHUB_EVENT_NAME": "pull_request_target",
+                    "GITHUB_HEAD_REF": "feature/fork",
+                },
+            ),
+            indexes.DoctorModeResolution("integration", None, "detached_fallback", True),
+        )
+        # 3e cases
+        self.assertEqual(
+            fn(
+                "develop",
+                current_branch=None,
+                env={"GITHUB_ACTIONS": "true", "GITHUB_REF": "refs/pull/99/merge"},
+            ),
+            indexes.DoctorModeResolution("pr", None, "github_actions", False),
+        )
+        self.assertEqual(
+            fn(
+                "develop",
+                current_branch=None,
+                env={"GITHUB_ACTIONS": "true", "GITHUB_REF": "refs/heads/feature/topic"},
+            ),
+            indexes.DoctorModeResolution("pr", "feature/topic", "github_actions", False),
+        )
+        self.assertEqual(
+            fn(
+                "develop",
+                current_branch=None,
+                env={"GITHUB_ACTIONS": "true", "GITHUB_REF": "refs/heads/  "},
+            ),
+            indexes.DoctorModeResolution("integration", None, "detached_fallback", True),
+        )
+        self.assertEqual(
+            fn(
+                "develop",
+                current_branch=None,
+                env={"GITHUB_ACTIONS": "true", "GITHUB_REF_TYPE": "branch", "GITHUB_REF_NAME": "feature/name"},
+            ),
+            indexes.DoctorModeResolution("pr", "feature/name", "github_actions", False),
+        )
+        self.assertEqual(
+            fn(
+                "develop",
+                current_branch=None,
+                env={"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "", "GITHUB_HEAD_REF": "feature/unset-ev"},
+            ),
+            indexes.DoctorModeResolution("pr", "feature/unset-ev", "github_actions", False),
+        )
+
+        # Priority 3: GitLab CI detached HEAD
+        self.assertEqual(
+            fn(
+                "develop",
+                current_branch=None,
+                env={
+                    "GITLAB_CI": "true",
+                    "CI_PIPELINE_SOURCE": "merge_request_event",
+                    "CI_MERGE_REQUEST_SOURCE_BRANCH_NAME": "feature/gl-mr",
+                },
+            ),
+            indexes.DoctorModeResolution("pr", "feature/gl-mr", "gitlab_ci", False),
+        )
+        self.assertEqual(
+            fn(
+                "develop",
+                current_branch=None,
+                env={"GITLAB_CI": "true", "CI_MERGE_REQUEST_IID": "42"},
+            ),
+            indexes.DoctorModeResolution("pr", None, "gitlab_ci", False),
+        )
+        self.assertEqual(
+            fn(
+                "develop",
+                current_branch=None,
+                env={"GITLAB_CI": "true", "CI_COMMIT_TAG": "v1.2.3"},
+            ),
+            indexes.DoctorModeResolution("integration", None, "gitlab_ci", False),
+        )
+        self.assertEqual(
+            fn(
+                "develop",
+                current_branch=None,
+                env={"GITLAB_CI": "true", "CI_COMMIT_BRANCH": "develop"},
+            ),
+            indexes.DoctorModeResolution("integration", None, "gitlab_ci", False),
+        )
+        self.assertEqual(
+            fn(
+                "develop",
+                current_branch=None,
+                env={"GITLAB_CI": "true", "CI_COMMIT_BRANCH": "feature/gl-br"},
+            ),
+            indexes.DoctorModeResolution("pr", "feature/gl-br", "gitlab_ci", False),
+        )
+
+        # Dual CI flags fall through from GitHub to GitLab when GitHub rules don't match
+        self.assertEqual(
+            fn(
+                "develop",
+                current_branch=None,
+                env={
+                    "GITHUB_ACTIONS": "true",
+                    "GITLAB_CI": "true",
+                    "CI_COMMIT_BRANCH": "feature/dual",
+                },
+            ),
+            indexes.DoctorModeResolution("pr", "feature/dual", "gitlab_ci", False),
+        )
+
+        # Standalone CI flags and empty detached HEAD -> Priority 4
+        for standalone_env in (
+            {},
+            {"CI": "true"},
+            {"GITHUB_ACTIONS": "true"},
+            {"GITLAB_CI": "true"},
+        ):
+            self.assertEqual(
+                fn("develop", current_branch=None, env=standalone_env),
+                indexes.DoctorModeResolution("integration", None, "detached_fallback", True),
+                standalone_env,
+            )
+
+    def test_check_index_freshness_modes_and_backward_compat(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = setup_installed_repo(Path(td) / "fresh_repo", integration_branch="develop", tools="claude")
+            t_a = json.loads(
+                run_script(
+                    repo, "create_ticket.py", "--slug", "alpha", "--title", "Alpha", "--json"
+                ).stdout
+            )["id"]
+            t_b = json.loads(
+                run_script(
+                    repo, "create_ticket.py", "--slug", "beta", "--title", "Beta", "--json"
+                ).stdout
+            )["id"]
+            self.assertEqual(
+                run_script(
+                    repo, "create_runbook.py", "--slug", "deploy", "--title", "Deploy"
+                ).returncode,
+                0,
+            )
+            rb_rec = json.loads(
+                run_script(
+                    repo,
+                    "create_runbook_record.py",
+                    "--runbook",
+                    "deploy",
+                    "--slug",
+                    "run1",
+                    "--title",
+                    "Run1",
+                    "--json",
+                ).stdout
+            )["id"]
+
+            # Move ticket B to status: done (still unarchived)
+            b_index = repo / "management" / "04.tickets" / t_b / "index.md"
+            self.assertEqual(
+                run_script(
+                    repo,
+                    "update_frontmatter.py",
+                    "--file",
+                    str(b_index),
+                    "--set",
+                    "status=done",
+                    "--set",
+                    "phase=closing",
+                    "--set",
+                    "phase_status=done",
+                    "--force",
+                ).returncode,
+                0,
+            )
+            # Create findings so review/index.md drifts for A, B, and Runbook record
+            self.assertEqual(
+                run_script(
+                    repo,
+                    "create_review_finding.py",
+                    "--target",
+                    t_a,
+                    "--slug",
+                    "f-a",
+                    "--title",
+                    "Finding A",
+                    "--severity",
+                    "minor",
+                    "--reviewer",
+                    "worker",
+                ).returncode,
+                0,
+            )
+            self.assertEqual(
+                run_script(
+                    repo,
+                    "create_review_finding.py",
+                    "--target",
+                    t_b,
+                    "--slug",
+                    "f-b",
+                    "--title",
+                    "Finding B",
+                    "--severity",
+                    "minor",
+                    "--reviewer",
+                    "worker",
+                ).returncode,
+                0,
+            )
+            self.assertEqual(
+                run_script(
+                    repo,
+                    "create_review_finding.py",
+                    "--target",
+                    f"deploy/{rb_rec}",
+                    "--slug",
+                    "f-rb",
+                    "--title",
+                    "Finding RB",
+                    "--severity",
+                    "minor",
+                    "--reviewer",
+                    "worker",
+                ).returncode,
+                0,
+            )
+
+            ctx = manifest.resolve_context(
+                repo / "management" / "scripts" / "doctor.py",
+                str(repo),
+            )
+
+            # integration mode checks all global indexes + all review/index.md
+            stale_int = indexes.check_index_freshness(ctx, current_branch=None, mode="integration")
+            self.assertIn("management/index.md", stale_int)
+            self.assertIn("management/04.tickets/index.md", stale_int)
+            self.assertIn(f"management/04.tickets/{t_a}/review/index.md", stale_int)
+            self.assertIn(f"management/04.tickets/{t_b}/review/index.md", stale_int)
+            self.assertIn(f"management/05.runbooks/deploy/records/{rb_rec}/review/index.md", stale_int)
+
+            # pr mode without target_branch skips freshness check
+            self.assertEqual(
+                indexes.check_index_freshness(ctx, current_branch=None, mode="pr", target_branch=None),
+                [],
+            )
+
+            # pr mode with target_branch checks only matching ticket's review/index.md
+            self.assertEqual(
+                indexes.check_index_freshness(
+                    ctx, current_branch=None, mode="pr", target_branch=f"feature/{t_a}"
+                ),
+                [f"management/04.tickets/{t_a}/review/index.md"],
+            )
+            # Also works for unarchived done ticket matching target_branch
+            self.assertEqual(
+                indexes.check_index_freshness(
+                    ctx, current_branch=None, mode="pr", target_branch=f"feature/{t_b}"
+                ),
+                [f"management/04.tickets/{t_b}/review/index.md"],
+            )
+
+            # Backward compat when mode is omitted
+            self.assertEqual(
+                indexes.check_index_freshness(ctx, current_branch=f"feature/{t_a}"),
+                [f"management/04.tickets/{t_a}/review/index.md"],
+            )
+            self.assertEqual(
+                indexes.check_index_freshness(ctx, current_branch=None),
+                stale_int,
+            )
+
+            with self.assertRaises(ValueError):
+                indexes.check_index_freshness(ctx, current_branch=None, mode="invalid")
 
 
 if __name__ == "__main__":

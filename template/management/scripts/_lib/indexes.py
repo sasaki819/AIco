@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import os
 import re
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from .cli import AicoError, to_posix_rel
 from .fs import read_text_utf8, write_text_atomic
@@ -23,6 +26,175 @@ from .validation import (
 )
 
 EMPTY_MESSAGE = "該当する記録はない。"
+VALID_DOCTOR_MODES: tuple[str, ...] = ("auto", "pr", "integration")
+
+
+@dataclass(frozen=True)
+class DoctorModeResolution:
+    mode: Literal["integration", "pr"]
+    target_branch: str | None
+    source: str
+    is_ambiguous_detached: bool
+
+
+def _clean_str(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    return cleaned or None
+
+
+def _env_get(env_map: Mapping[str, str], key: str) -> str | None:
+    return _clean_str(env_map.get(key))
+
+
+def _extract_github_head_branch(github_ref: str | None) -> str | None:
+    if github_ref is None or not github_ref.startswith("refs/heads/"):
+        return None
+    branch = github_ref[len("refs/heads/"):].strip()
+    return branch or None
+
+
+def _pick_non_integration(
+    candidates: Iterable[str | None],
+    integration: str | None,
+) -> str | None:
+    for raw in candidates:
+        cand = _clean_str(raw)
+        if cand is not None and (integration is None or cand != integration):
+            return cand
+    return None
+
+
+def resolve_doctor_mode(
+    integration_branch: object,
+    *,
+    cli_mode: str = "auto",
+    current_branch: str | None = None,
+    env: Mapping[str, str] | None = None,
+    in_git_worktree: bool = True,
+) -> DoctorModeResolution:
+    """Resolve doctor diagnostic branch context mode from CLI, Git branch, and CI env vars."""
+    env_map = os.environ if env is None else env
+    integ = _clean_str(integration_branch)
+    cur = _clean_str(current_branch) if in_git_worktree else None
+    gh_active = _env_get(env_map, "GITHUB_ACTIONS") == "true"
+    gl_active = _env_get(env_map, "GITLAB_CI") == "true"
+
+    # Priority 1: Explicit CLI mode
+    if cli_mode == "integration":
+        return DoctorModeResolution("integration", None, "cli", False)
+    if cli_mode == "pr":
+        candidates: list[str | None] = [cur]
+        if gh_active:
+            gh_ref_type = _env_get(env_map, "GITHUB_REF_TYPE")
+            gh_ref_name = _env_get(env_map, "GITHUB_REF_NAME")
+            candidates.extend(
+                [
+                    _env_get(env_map, "GITHUB_HEAD_REF"),
+                    _extract_github_head_branch(_env_get(env_map, "GITHUB_REF")),
+                    gh_ref_name if gh_ref_type == "branch" else None,
+                ]
+            )
+        if gl_active:
+            candidates.extend(
+                [
+                    _env_get(env_map, "CI_MERGE_REQUEST_SOURCE_BRANCH_NAME"),
+                    _env_get(env_map, "CI_COMMIT_BRANCH"),
+                ]
+            )
+        return DoctorModeResolution("pr", _pick_non_integration(candidates, integ), "cli", False)
+    if cli_mode != "auto":
+        raise ValueError(f"Unsupported doctor mode: {cli_mode!r}")
+
+    # Priority 2: Non-Git / invalid manifest / local Git branch
+    if not in_git_worktree:
+        return DoctorModeResolution("integration", None, "non_git_fallback", False)
+    if integ is None:
+        return DoctorModeResolution("integration", None, "invalid_manifest_fallback", False)
+    if cur is not None and cur == integ:
+        return DoctorModeResolution("integration", cur, "git_branch", False)
+    if cur is not None:
+        return DoctorModeResolution("pr", cur, "git_branch", False)
+
+    # Priority 3: Detached HEAD CI environment detection
+    if gh_active:
+        gh_event = _env_get(env_map, "GITHUB_EVENT_NAME")
+        gh_ref = _env_get(env_map, "GITHUB_REF")
+        gh_ref_type = _env_get(env_map, "GITHUB_REF_TYPE")
+        gh_ref_name = _env_get(env_map, "GITHUB_REF_NAME")
+        gh_head_ref = _env_get(env_map, "GITHUB_HEAD_REF")
+        gh_ref_branch = _extract_github_head_branch(gh_ref)
+
+        # 3a: merge_group
+        if gh_event == "merge_group":
+            return DoctorModeResolution("pr", None, "github_actions", False)
+        # 3b: pull_request
+        if gh_event == "pull_request":
+            return DoctorModeResolution(
+                "pr",
+                _pick_non_integration([gh_head_ref], integ),
+                "github_actions",
+                False,
+            )
+        # 3c: tag push
+        if (gh_ref is not None and gh_ref.startswith("refs/tags/")) or gh_ref_type == "tag":
+            return DoctorModeResolution("integration", None, "github_actions", False)
+        # 3d: integration branch push / pull_request_target base
+        if gh_ref == f"refs/heads/{integ}" or (gh_ref_type == "branch" and gh_ref_name == integ):
+            return DoctorModeResolution("integration", None, "github_actions", False)
+        # 3e: non-integration PR/branch ref
+        is_pull_ref = gh_ref is not None and gh_ref.startswith("refs/pull/")
+        is_non_integ_heads_ref = gh_ref_branch is not None and gh_ref_branch != integ
+        is_non_integ_ref_name = (
+            gh_ref_type == "branch" and gh_ref_name is not None and gh_ref_name != integ
+        )
+        is_unset_event_head_ref = (
+            gh_event is None and gh_head_ref is not None and gh_head_ref != integ
+        )
+        if (
+            is_pull_ref
+            or is_non_integ_heads_ref
+            or is_non_integ_ref_name
+            or is_unset_event_head_ref
+        ):
+            target = _pick_non_integration(
+                [
+                    gh_head_ref,
+                    gh_ref_branch,
+                    gh_ref_name if gh_ref_type == "branch" else None,
+                ],
+                integ,
+            )
+            return DoctorModeResolution("pr", target, "github_actions", False)
+
+    if gl_active:
+        gl_source = _env_get(env_map, "CI_PIPELINE_SOURCE")
+        gl_mr_iid = _env_get(env_map, "CI_MERGE_REQUEST_IID")
+        gl_mr_src = _env_get(env_map, "CI_MERGE_REQUEST_SOURCE_BRANCH_NAME")
+        gl_tag = _env_get(env_map, "CI_COMMIT_TAG")
+        gl_branch = _env_get(env_map, "CI_COMMIT_BRANCH")
+
+        # 3f: merge request pipeline
+        if gl_source == "merge_request_event" or gl_mr_iid is not None:
+            return DoctorModeResolution(
+                "pr",
+                _pick_non_integration([gl_mr_src], integ),
+                "gitlab_ci",
+                False,
+            )
+        # 3g: tag pipeline
+        if gl_tag is not None:
+            return DoctorModeResolution("integration", None, "gitlab_ci", False)
+        # 3h: integration branch pipeline
+        if gl_branch == integ:
+            return DoctorModeResolution("integration", None, "gitlab_ci", False)
+        # 3i: non-integration branch pipeline
+        if gl_branch is not None:
+            return DoctorModeResolution("pr", gl_branch, "gitlab_ci", False)
+
+    # Priority 4: Ambiguous detached HEAD fallback
+    return DoctorModeResolution("integration", None, "detached_fallback", True)
 
 
 def _esc_cell(value: Any) -> str:
@@ -331,16 +503,39 @@ def rebuild_indexes(
     return changed
 
 
-def check_index_freshness(ctx: AicoContext, *, current_branch: str | None) -> list[str]:
+def check_index_freshness(
+    ctx: AicoContext,
+    *,
+    current_branch: str | None,
+    mode: str | None = None,
+    target_branch: str | None = None,
+) -> list[str]:
     """Return list of stale index files (Spec 07 Section 5)."""
-    integration = ctx.manifest.get("integration_branch", "develop")
-    if current_branch == integration or current_branch is None:
+    if mode is None:
+        resolution = resolve_doctor_mode(
+            ctx.manifest.get("integration_branch"),
+            cli_mode="auto",
+            current_branch=current_branch,
+            env={},
+            in_git_worktree=True,
+        )
+        resolved_mode = resolution.mode
+        resolved_target = resolution.target_branch
+    else:
+        if mode not in ("integration", "pr"):
+            raise ValueError(f"Unsupported doctor mode: {mode!r}")
+        resolved_mode = mode
+        resolved_target = _clean_str(target_branch)
+
+    if resolved_mode == "integration":
         return rebuild_indexes(ctx, scope="all", dry_run=True)
 
-    # On a working branch: check only matching ticket's review/index.md
+    if not resolved_target:
+        return []
+
     records = collect_records(ctx.management_root, include_archived=False)
     matching = [
-        r for r in records if r.kind == "ticket" and r.data.get("branch") == current_branch
+        r for r in records if r.kind == "ticket" and r.data.get("branch") == resolved_target
     ]
     stale: list[str] = []
     for t in matching:

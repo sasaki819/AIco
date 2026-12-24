@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 
 from tests.helpers import (
     INSTALLER_DIR,
@@ -2649,6 +2651,537 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
             d_sym = parse_json_output(p_sym)
             self.assertEqual(p_sym.returncode, 1)
             self.assertTrue(any(".gitattributes が通常ファイルではありません" in e for e in d_sym["errors"]), d_sym)
+
+    def _setup_clean_doctor_repo(
+        self,
+        repo_dir: Path,
+        *,
+        integration_branch: str = "develop",
+        tools: str = "claude",
+    ) -> Path:
+        repo = setup_installed_repo(repo_dir, integration_branch=integration_branch, tools=tools)
+        m_path = repo / "management" / "aico-manifest.json"
+        m = json.loads(m_path.read_text(encoding="utf-8"))
+        for t in m["tools"]:
+            for lvl in ("high", "middle", "low"):
+                m["worker_models"][t][lvl]["model"] = f"{t}-{lvl}"
+                m["worker_models"][t][lvl]["effort"] = "medium" if t != "antigravity" else ""
+        m_path.write_text(json.dumps(m, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+        self.assertEqual(run_script(repo, "sync_agents.py", clear_ci_env=True).returncode, 0)
+        self.assertEqual(run_script(repo, "rebuild_indexes.py", clear_ci_env=True).returncode, 0)
+        git(repo, "add", "-A")
+        git(repo, "commit", "-m", "chore: clean doctor baseline")
+        return repo
+
+    def test_doctor_detached_head_ci_env_and_mode_switching(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._setup_clean_doctor_repo(Path(td) / "doc_ci", integration_branch="develop")
+
+            # Create a ticket on working branch and do NOT rebuild global indexes -> global drift on detached HEAD
+            t_res = run_script(
+                repo,
+                "create_ticket.py",
+                "--slug",
+                "ci-fix",
+                "--title",
+                "CI テスト",
+                "--json",
+                clear_ci_env=True,
+            )
+            self.assertEqual(t_res.returncode, 0, t_res.stdout + t_res.stderr)
+            tid = parse_json_output(t_res)["id"]
+            branch = f"feature/{tid}"
+            git(repo, "add", "-A")
+            git(repo, "commit", "-m", "feat: add ticket without rebuilding global indexes")
+            git(repo, "checkout", "--detach", "HEAD")
+
+            # 1. Detached HEAD without CI env -> integration fallback WARN + --mode pr hint
+            p_amb = run_script(repo, "doctor.py", "--json", clear_ci_env=True)
+            d_amb = parse_json_output(p_amb)
+            self.assertEqual(d_amb["data"]["mode"], "integration")
+            fresh_warns = [w for w in d_amb["warnings"] if "一覧の鮮度ドリフト:" in w]
+            self.assertTrue(fresh_warns, d_amb["warnings"])
+            for fw in fresh_warns:
+                self.assertIn("--mode pr", d_amb["data"]["remediations"][fw])
+
+            p_amb_txt = run_script(repo, "doctor.py", clear_ci_env=True)
+            txt_lines = p_amb_txt.stdout.splitlines()
+            self.assertTrue(txt_lines[0].startswith("AIco Doctor 診断結果:"), txt_lines)
+            self.assertEqual(txt_lines[1], "診断モード: integration", txt_lines)
+
+            has_uv = shutil.which("uv") is not None
+
+            def _assert_pr_clean(
+                proc: subprocess.CompletedProcess[str],
+                data: dict[str, Any],
+                *,
+                strict: bool,
+            ) -> None:
+                self.assertEqual(data["data"]["mode"], "pr", data)
+                self.assertEqual(data["errors"], [], data)
+                non_uv_warns = [w for w in data["warnings"] if "uv コマンド" not in w]
+                self.assertEqual(non_uv_warns, [], data["warnings"])
+                expected_rc = 0 if (not strict or has_uv) else 1
+                self.assertEqual(proc.returncode, expected_rc, data)
+
+            # 2. GitHub Actions pull_request -> pr mode, no global drift
+            p_gh_pr = run_script(
+                repo,
+                "doctor.py",
+                "--strict",
+                "--json",
+                env={
+                    "GITHUB_ACTIONS": "true",
+                    "GITHUB_EVENT_NAME": "pull_request",
+                    "GITHUB_HEAD_REF": branch,
+                },
+                clear_ci_env=True,
+            )
+            d_gh_pr = parse_json_output(p_gh_pr)
+            _assert_pr_clean(p_gh_pr, d_gh_pr, strict=True)
+
+            # 3. GitHub Actions merge_group -> pr mode (freshness skipped), no global drift
+            p_gh_mg = run_script(
+                repo,
+                "doctor.py",
+                "--strict",
+                "--json",
+                env={"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "merge_group"},
+                clear_ci_env=True,
+            )
+            d_gh_mg = parse_json_output(p_gh_mg)
+            _assert_pr_clean(p_gh_mg, d_gh_mg, strict=True)
+
+            p_gh_mg_txt = run_script(
+                repo,
+                "doctor.py",
+                env={"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "merge_group"},
+                clear_ci_env=True,
+            )
+            self.assertEqual(p_gh_mg_txt.stdout.splitlines()[1], "診断モード: pr")
+            self.assertIn("一覧鮮度検査は pr モード・対象ブランチ未特定のためスキップ", p_gh_mg_txt.stdout)
+
+            # 4. GitLab CI merge_request_event and CI_MERGE_REQUEST_IID -> pr mode, no global drift
+            for gl_env in (
+                {
+                    "GITLAB_CI": "true",
+                    "CI_PIPELINE_SOURCE": "merge_request_event",
+                    "CI_MERGE_REQUEST_SOURCE_BRANCH_NAME": branch,
+                },
+                {
+                    "GITLAB_CI": "true",
+                    "CI_MERGE_REQUEST_IID": "77",
+                },
+            ):
+                p_gl_mr = run_script(repo, "doctor.py", "--strict", "--json", env=gl_env, clear_ci_env=True)
+                d_gl_mr = parse_json_output(p_gl_mr)
+                _assert_pr_clean(p_gl_mr, d_gl_mr, strict=True)
+
+            # 5. GitLab integration CI_COMMIT_BRANCH -> integration mode WARN without --mode pr hint
+            p_gl_int = run_script(
+                repo,
+                "doctor.py",
+                "--json",
+                env={"GITLAB_CI": "true", "CI_COMMIT_BRANCH": "develop"},
+                clear_ci_env=True,
+            )
+            d_gl_int = parse_json_output(p_gl_int)
+            self.assertEqual(d_gl_int["data"]["mode"], "integration")
+            gl_warns = [w for w in d_gl_int["warnings"] if "一覧の鮮度ドリフト:" in w]
+            self.assertTrue(gl_warns, d_gl_int["warnings"])
+            for gw in gl_warns:
+                self.assertEqual(d_gl_int["data"]["remediations"][gw], "tools/aico rebuild_indexes を実行してください")
+
+            # 6. Tag push (GitHub & GitLab) -> integration mode WARN without --mode pr hint
+            for tag_env in (
+                {"GITHUB_ACTIONS": "true", "GITHUB_REF": "refs/tags/v0.1.0"},
+                {"GITLAB_CI": "true", "CI_COMMIT_TAG": "v0.1.0"},
+            ):
+                p_tag = run_script(repo, "doctor.py", "--json", env=tag_env, clear_ci_env=True)
+                d_tag = parse_json_output(p_tag)
+                self.assertEqual(d_tag["data"]["mode"], "integration")
+                t_warns = [w for w in d_tag["warnings"] if "一覧の鮮度ドリフト:" in w]
+                self.assertTrue(t_warns, d_tag["warnings"])
+                for tw in t_warns:
+                    self.assertEqual(d_tag["data"]["remediations"][tw], "tools/aico rebuild_indexes を実行してください")
+
+            # 7. Explicit --mode pr / --mode integration override & wrapper & invalid choice
+            p_cli_pr = run_wrapper(repo, "doctor", "--mode", "pr", "--json", clear_ci_env=True)
+            d_cli_pr = parse_json_output(p_cli_pr)
+            _assert_pr_clean(p_cli_pr, d_cli_pr, strict=False)
+
+            p_cli_int = run_script(
+                repo,
+                "doctor.py",
+                "--mode",
+                "integration",
+                "--json",
+                env={
+                    "GITHUB_ACTIONS": "true",
+                    "GITHUB_EVENT_NAME": "pull_request",
+                    "GITHUB_HEAD_REF": branch,
+                },
+                clear_ci_env=True,
+            )
+            d_cli_int = parse_json_output(p_cli_int)
+            self.assertEqual(d_cli_int["data"]["mode"], "integration")
+            self.assertTrue(any("一覧の鮮度ドリフト:" in w for w in d_cli_int["warnings"]), d_cli_int["warnings"])
+
+            p_bad = run_script(repo, "doctor.py", "--mode", "invalid", clear_ci_env=True)
+            self.assertEqual(p_bad.returncode, 2)
+
+    def test_doctor_pr_mode_checks_matching_ticket_review_index_including_done(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._setup_clean_doctor_repo(Path(td) / "doc_pr_rev", integration_branch="develop")
+
+            t_active = parse_json_output(
+                run_script(repo, "create_ticket.py", "--slug", "active-rev", "--title", "Active", "--json", clear_ci_env=True)
+            )["id"]
+            t_done = parse_json_output(
+                run_script(repo, "create_ticket.py", "--slug", "done-rev", "--title", "Done", "--json", clear_ci_env=True)
+            )["id"]
+            t_other = parse_json_output(
+                run_script(repo, "create_ticket.py", "--slug", "other-rev", "--title", "Other", "--json", clear_ci_env=True)
+            )["id"]
+
+            # Make t_done status: done (unarchived, all ACs checked, no unresolved findings)
+            done_idx = repo / "management" / "04.tickets" / t_done / "index.md"
+            done_txt = done_idx.read_text(encoding="utf-8").replace("- [ ] ", "- [x] ")
+            done_idx.write_text(done_txt, encoding="utf-8", newline="\n")
+            self.assertEqual(
+                run_script(
+                    repo,
+                    "update_frontmatter.py",
+                    "--file",
+                    str(done_idx),
+                    "--set",
+                    "status=done",
+                    "--set",
+                    "phase=closing",
+                    "--set",
+                    "phase_status=done",
+                    "--force",
+                    clear_ci_env=True,
+                ).returncode,
+                0,
+            )
+
+            self.assertEqual(
+                run_script(repo, "create_runbook.py", "--slug", "ops", "--title", "Ops", clear_ci_env=True).returncode,
+                0,
+            )
+            rb_id = parse_json_output(
+                run_script(
+                    repo,
+                    "create_runbook_record.py",
+                    "--runbook",
+                    "ops",
+                    "--slug",
+                    "r1",
+                    "--title",
+                    "Run1",
+                    "--json",
+                    clear_ci_env=True,
+                )
+            )["id"]
+
+            # Create findings so review/index.md drifts on t_active, t_done (cancelled finding w/ reason), t_other, and rb_id
+            for target_arg in (t_active, t_other, f"ops/{rb_id}"):
+                self.assertEqual(
+                    run_script(
+                        repo,
+                        "create_review_finding.py",
+                        "--target",
+                        target_arg,
+                        "--slug",
+                        "f1",
+                        "--title",
+                        "Finding",
+                        "--severity",
+                        "minor",
+                        "--reviewer",
+                        "worker",
+                        clear_ci_env=True,
+                    ).returncode,
+                    0,
+                )
+            f_done_path = repo / parse_json_output(
+                run_script(
+                    repo,
+                    "create_review_finding.py",
+                    "--target",
+                    t_done,
+                    "--slug",
+                    "f-done",
+                    "--title",
+                    "Finding Done",
+                    "--severity",
+                    "minor",
+                    "--reviewer",
+                    "worker",
+                    "--json",
+                    clear_ci_env=True,
+                )
+            )["path"]
+            f_done_txt = f_done_path.read_text(encoding="utf-8").replace(
+                "<!-- 採否理由を記載 -->", "スコープ外のため見送り"
+            )
+            f_done_path.write_text(f_done_txt, encoding="utf-8", newline="\n")
+            self.assertEqual(
+                run_script(
+                    repo,
+                    "update_frontmatter.py",
+                    "--file",
+                    str(f_done_path),
+                    "--set",
+                    "status=cancelled",
+                    clear_ci_env=True,
+                ).returncode,
+                0,
+            )
+
+            # Check active ticket branch under pr mode -> only t_active review/index.md drift reported
+            git(repo, "checkout", "-b", f"feature/{t_active}")
+            p_act = run_script(repo, "doctor.py", "--mode", "pr", "--json", clear_ci_env=True)
+            d_act = parse_json_output(p_act)
+            self.assertEqual(d_act["data"]["mode"], "pr")
+            act_warns = [w for w in d_act["warnings"] if "一覧の鮮度ドリフト:" in w]
+            self.assertEqual(
+                act_warns,
+                [f"[一覧鮮度・リンク・Markdown構造] 一覧の鮮度ドリフト: management/04.tickets/{t_active}/review/index.md"],
+            )
+            self.assertEqual(
+                d_act["data"]["remediations"][act_warns[0]],
+                f"tools/aico rebuild_indexes --scope reviews --target {t_active} を実行してください",
+            )
+
+            # Check unarchived done ticket branch on detached HEAD via GitHub PR env -> t_done review/index.md reported
+            git(repo, "checkout", "--detach", "HEAD")
+            p_done = run_script(
+                repo,
+                "doctor.py",
+                "--json",
+                env={
+                    "GITHUB_ACTIONS": "true",
+                    "GITHUB_EVENT_NAME": "pull_request",
+                    "GITHUB_HEAD_REF": f"feature/{t_done}",
+                },
+                clear_ci_env=True,
+            )
+            d_done = parse_json_output(p_done)
+            self.assertEqual(d_done["data"]["mode"], "pr")
+            done_warns = [w for w in d_done["warnings"] if "一覧の鮮度ドリフト:" in w]
+            self.assertEqual(
+                done_warns,
+                [f"[一覧鮮度・リンク・Markdown構造] 一覧の鮮度ドリフト: management/04.tickets/{t_done}/review/index.md"],
+            )
+            self.assertEqual(
+                d_done["data"]["remediations"][done_warns[0]],
+                f"tools/aico rebuild_indexes --scope reviews --target {t_done} を実行してください",
+            )
+
+    def test_doctor_pr_mode_does_not_skip_other_categories(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._setup_clean_doctor_repo(Path(td) / "doc_pr_noskip", integration_branch="develop")
+
+            # Cat 6: create ticket and cancelled review finding with empty decision reason BEFORE corrupting manifest/AGENTS.md
+            t_cat6 = parse_json_output(
+                run_script(
+                    repo,
+                    "create_ticket.py",
+                    "--slug",
+                    "cat6-finding",
+                    "--title",
+                    "Cat6 Finding",
+                    "--json",
+                    clear_ci_env=True,
+                )
+            )["id"]
+            f_cat6_res = run_script(
+                repo,
+                "create_review_finding.py",
+                "--target",
+                t_cat6,
+                "--slug",
+                "empty-cancel",
+                "--title",
+                "Empty Cancel Reason",
+                "--severity",
+                "minor",
+                "--reviewer",
+                "worker",
+                "--json",
+                clear_ci_env=True,
+            )
+            self.assertEqual(f_cat6_res.returncode, 0, f_cat6_res.stdout + f_cat6_res.stderr)
+            f_cat6_path = repo / parse_json_output(f_cat6_res)["path"]
+            self.assertEqual(
+                run_script(
+                    repo,
+                    "update_frontmatter.py",
+                    "--file",
+                    str(f_cat6_path),
+                    "--set",
+                    "status=cancelled",
+                    "--json",
+                    clear_ci_env=True,
+                ).returncode,
+                0,
+            )
+
+            # Introduce violations across Categories 2, 3, 4, 5, 6, and 7 (links & markdown structure)
+            # Cat 2: non-existent integration_branch
+            m_path = repo / "management" / "aico-manifest.json"
+            m = json.loads(m_path.read_text(encoding="utf-8"))
+            m["integration_branch"] = "missing-branch"
+            m_path.write_text(json.dumps(m, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+            # Cat 3: forbidden GEMINI.md + CRLF in tools/aico + tools/aico Git eol attribute mismatch
+            (repo / "GEMINI.md").write_text("# Duplicate\n", encoding="utf-8", newline="\n")
+            aico_sh = repo / "tools" / "aico"
+            aico_sh.write_bytes(aico_sh.read_bytes().replace(b"\n", b"\r\n"))
+            ga_path = repo / ".gitattributes"
+            ga_text = ga_path.read_text(encoding="utf-8")
+            self.assertIn("/tools/aico text eol=lf", ga_text)
+            ga_path.write_text(
+                ga_text.replace("/tools/aico text eol=lf", "/tools/aico text eol=crlf", 1),
+                encoding="utf-8",
+                newline="\n",
+            )
+
+            # Cat 4: delete synced skill file
+            (repo / ".claude" / "skills" / "aico-discuss" / "SKILL.md").unlink()
+
+            # Cat 5: corrupt AGENTS.md marker
+            (repo / "AGENTS.md").write_text("# Broken\n<!-- AICO:BEGIN -->\n", encoding="utf-8", newline="\n")
+
+            # Cat 6 & Cat 7: bad frontmatter + CRLF + broken relative link + bad markdown structure in discussion
+            disc_path = repo / "management" / "02.discussions" / "20261201-000000-discussion-bad.md"
+            disc_path.write_bytes(
+                (
+                    "---\r\n"
+                    "id: 20261201-000000-discussion-bad\r\n"
+                    "title: Bad\r\n"
+                    "status: open\r\n"
+                    "created: bad-date\r\n"
+                    "updated: 2026-12-01 00:00:00\r\n"
+                    "tickets: []\r\n"
+                    "adrs: []\r\n"
+                    "---\r\n\r\n"
+                    "# Bad\r\n\r\n"
+                    "# Second H1\r\n\r\n"
+                    "[broken](./does-not-exist.md)\r\n"
+                ).encode("utf-8")
+            )
+
+            git(repo, "checkout", "--detach", "HEAD")
+            p = run_script(
+                repo,
+                "doctor.py",
+                "--mode",
+                "pr",
+                "--all-checks",
+                "--json",
+                clear_ci_env=True,
+            )
+            self.assertEqual(p.returncode, 1)
+            d = parse_json_output(p)
+            self.assertEqual(d["data"]["mode"], "pr")
+
+            errs = "\n".join(d["errors"])
+            warns = "\n".join(d["warnings"])
+            self.assertIn("[マニフェスト・ワーカー設定] integration_branch 'missing-branch'", errs)
+            self.assertIn("[コンテキスト・配置構造] 重複禁止コンテキストファイルが存在します: GEMINI.md", warns)
+            self.assertIn("[コンテキスト・配置構造] tools/aico に CR/CRLF 改行 が混入", errs)
+            self.assertIn("tools/aico の Git eol 属性", warns)
+            self.assertIn("[スキル・ワーカー同期] 同期ドリフト:", errs)
+            self.assertIn("[マーカー整合] AGENTS.md:", errs)
+            self.assertIn("[記録・frontmatter・状態・相互参照]", errs)
+            self.assertIn("CRLF", errs)
+            self.assertIn("採否判断（人間選別）に理由が記載されていません", errs)
+            self.assertIn("[一覧鮮度・リンク・Markdown構造]", errs)
+            self.assertIn("does-not-exist.md", errs)
+            self.assertIn("[一覧鮮度・リンク・Markdown構造]", warns)
+            self.assertIn("H1", warns)
+
+            # Verify freshness skip OK item is emitted even when cat7_issue is True
+            ok_msgs = [c["message"] for c in d["data"]["checks"] if c["level"] == "OK"]
+            self.assertIn("一覧鮮度検査は pr モード・対象ブランチ未特定のためスキップしました", ok_msgs)
+
+    def test_doctor_non_git_directory_and_normal_branch_backward_compat(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            # 1. Normal integration vs working branch backward compat + data.mode
+            repo = self._setup_clean_doctor_repo(base / "doc_compat", integration_branch="develop")
+            tid = parse_json_output(
+                run_script(repo, "create_ticket.py", "--slug", "compat", "--title", "Compat", "--json", clear_ci_env=True)
+            )["id"]
+            git(repo, "add", "-A")
+            git(repo, "commit", "-m", "feat: ticket without global rebuild")
+
+            p_int = run_script(repo, "doctor.py", "--json", clear_ci_env=True)
+            d_int = parse_json_output(p_int)
+            self.assertEqual(d_int["data"]["mode"], "integration")
+            int_warns = [w for w in d_int["warnings"] if "一覧の鮮度ドリフト:" in w]
+            self.assertTrue(int_warns, d_int["warnings"])
+            self.assertEqual(d_int["data"]["remediations"][int_warns[0]], "tools/aico rebuild_indexes を実行してください")
+
+            git(repo, "checkout", "-b", f"feature/{tid}")
+            p_wrk = run_script(repo, "doctor.py", "--json", clear_ci_env=True)
+            d_wrk = parse_json_output(p_wrk)
+            self.assertEqual(d_wrk["data"]["mode"], "pr")
+            self.assertFalse(any("一覧の鮮度ドリフト:" in w for w in d_wrk["warnings"]), d_wrk["warnings"])
+            p_wrk_txt = run_script(repo, "doctor.py", clear_ci_env=True)
+            self.assertEqual(p_wrk_txt.stdout.splitlines()[1], "診断モード: pr")
+
+            # 2. git command unavailable on detached HEAD -> no crash, integration mode, no --mode pr hint
+            empty_bin = base / "empty_bin"
+            empty_bin.mkdir()
+            no_git_path = (
+                os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32")
+                if os.name == "nt"
+                else str(empty_bin)
+            )
+            self.assertIsNone(shutil.which("git", path=no_git_path))
+            git(repo, "checkout", "--detach", "HEAD")
+            for nogit_env in (
+                {"PATH": no_git_path},
+                {
+                    "PATH": no_git_path,
+                    "GITHUB_ACTIONS": "true",
+                    "GITHUB_EVENT_NAME": "pull_request",
+                    "GITHUB_HEAD_REF": f"feature/{tid}",
+                },
+            ):
+                p_nogit_cmd = run_script(repo, "doctor.py", "--json", env=nogit_env, clear_ci_env=True)
+                self.assertEqual(p_nogit_cmd.returncode, 1, p_nogit_cmd.stdout + p_nogit_cmd.stderr)
+                d_nogit_cmd = parse_json_output(p_nogit_cmd)
+                self.assertEqual(d_nogit_cmd["data"]["mode"], "integration")
+                self.assertTrue(
+                    any("[実行環境] git コマンドが見つかりません" in e for e in d_nogit_cmd["errors"]),
+                    d_nogit_cmd["errors"],
+                )
+                ngc_warns = [w for w in d_nogit_cmd["warnings"] if "一覧の鮮度ドリフト:" in w]
+                self.assertTrue(ngc_warns, d_nogit_cmd["warnings"])
+                for nw in ngc_warns:
+                    self.assertEqual(
+                        d_nogit_cmd["data"]["remediations"][nw],
+                        "tools/aico rebuild_indexes を実行してください",
+                    )
+
+            # 3. Non-Git directory (remove .git) -> no crash, integration mode, no --mode pr hint
+            def _handle_remove_readonly(func: Any, path: str, exc: Any) -> None:
+                os.chmod(path, stat.S_IWRITE)
+                func(path)
+
+            shutil.rmtree(repo / ".git", onerror=_handle_remove_readonly)
+            p_nongit = run_script(repo, "doctor.py", "--json", clear_ci_env=True)
+            d_nongit = parse_json_output(p_nongit)
+            self.assertEqual(d_nongit["data"]["mode"], "integration")
+            nongit_warns = [w for w in d_nongit["warnings"] if "一覧の鮮度ドリフト:" in w]
+            self.assertTrue(nongit_warns, d_nongit["warnings"])
+            for nw in nongit_warns:
+                self.assertEqual(d_nongit["data"]["remediations"][nw], "tools/aico rebuild_indexes を実行してください")
 
 
 if __name__ == "__main__":

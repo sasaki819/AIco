@@ -19,16 +19,25 @@ INSTALLER_DIR = REPO_ROOT / "installer"
 SCRIPTS_LIB_ROOT = TEMPLATE_DIR / "management" / "scripts"
 
 
+def _is_ci_env_key(key: str) -> bool:
+    upper = key.upper()
+    return upper in {"CI", "GITLAB_CI"} or upper.startswith(("CI_", "GITHUB_"))
+
+
 def run_cmd(
     args: list[str],
     cwd: Path,
     *,
     env: dict[str, str] | None = None,
     stdin_text: str | None = None,
+    clear_ci_env: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     merged_env = os.environ.copy()
     merged_env["PYTHONUTF8"] = "1"
     merged_env["PYTHONIOENCODING"] = "utf-8"
+    if clear_ci_env:
+        for existing_k in [ek for ek in merged_env if _is_ci_env_key(ek)]:
+            del merged_env[existing_k]
     if env is not None:
         if os.name == "nt":
             for k, v in env.items():
@@ -117,9 +126,15 @@ def run_script(
     *args: str,
     management_root: str = "management",
     env: dict[str, str] | None = None,
+    clear_ci_env: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     script_path = repo_dir / management_root / "scripts" / script_name
-    return run_cmd([sys.executable, str(script_path), *args], repo_dir, env=env)
+    return run_cmd(
+        [sys.executable, str(script_path), *args],
+        repo_dir,
+        env=env,
+        clear_ci_env=clear_ci_env,
+    )
 
 
 def run_wrapper(
@@ -127,12 +142,25 @@ def run_wrapper(
     *args: str,
     env: dict[str, str] | None = None,
     stdin_text: str | None = None,
+    clear_ci_env: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     if os.name == "nt":
         wrapper = repo_dir / "tools" / "aico.bat"
-        return run_cmd(["cmd", "/d", "/c", "call", str(wrapper), *args], repo_dir, env=env, stdin_text=stdin_text)
+        return run_cmd(
+            ["cmd", "/d", "/c", "call", str(wrapper), *args],
+            repo_dir,
+            env=env,
+            stdin_text=stdin_text,
+            clear_ci_env=clear_ci_env,
+        )
     wrapper = repo_dir / "tools" / "aico"
-    return run_cmd([str(wrapper), *args], repo_dir, env=env, stdin_text=stdin_text)
+    return run_cmd(
+        [str(wrapper), *args],
+        repo_dir,
+        env=env,
+        stdin_text=stdin_text,
+        clear_ci_env=clear_ci_env,
+    )
 
 
 def _is_excluded_windows_bash(cand: Path) -> bool:

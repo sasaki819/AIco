@@ -144,6 +144,17 @@ class TestUserGuideSyncAndQuality(unittest.TestCase):
         self.assertIn("git worktree", ug_text)
         self.assertIn("GitHub Actions", ug_text)
         self.assertIn("GitLab CI", ug_text)
+        for ci_kw in (
+            "--mode auto",
+            "--mode pr",
+            "--mode integration",
+            "merge_request_event",
+            '$CI_PIPELINE_SOURCE == "push"',
+            "branch_exists()",
+            "fetch-depth: 0",
+            "GIT_DEPTH: 0",
+        ):
+            self.assertIn(ci_kw, ug_text, f"Missing {ci_kw!r} in 04.user-guide.md")
 
         wm_text = (REPO_ROOT / "docs" / "04.user-guide" / "05.worker-models.md").read_text(encoding="utf-8")
         self.assertIn("正規 Antigravity", wm_text)
