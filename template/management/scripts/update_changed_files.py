@@ -27,7 +27,7 @@ from _lib.git_utils import (
 )
 from _lib.manifest import resolve_context
 from _lib.markers import replace_auto_block
-from _lib.validation import collect_records, resolve_target
+from _lib.validation import collect_records, require_non_integration_in_pr_only, resolve_target
 
 NO_CHANGES_MESSAGE = "変更されたプロジェクト資産はない。"
 
@@ -59,6 +59,7 @@ def main() -> int:
     args = parser.parse_args()
 
     ctx = resolve_context(__file__, args.root)
+    require_non_integration_in_pr_only(ctx)
     current_branch = get_current_branch(ctx.repo_root)
 
     if args.ticket:

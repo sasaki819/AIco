@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import stat
 import sys
@@ -3182,6 +3183,1162 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
             self.assertTrue(nongit_warns, d_nongit["warnings"])
             for nw in nongit_warns:
                 self.assertEqual(d_nongit["data"]["remediations"][nw], "tools/aico rebuild_indexes を実行してください")
+
+
+class TestPrOnlyDailyScripts(unittest.TestCase):
+    """integration_policy (local-update / pr-only) の日次スクリプト結合テスト。"""
+
+    INDEX_FILES = (
+        "management/index.md",
+        "management/02.discussions/index.md",
+        "management/03.adr/index.md",
+        "management/04.tickets/index.md",
+        "management/05.runbooks/index.md",
+    )
+
+    def _ok(self, repo: Path, script: str, *args: str) -> dict[str, Any]:
+        proc = run_script(repo, script, *args, "--json", clear_ci_env=True)
+        self.assertEqual(proc.returncode, 0, f"{script} {args}\n{proc.stdout}{proc.stderr}")
+        return parse_json_output(proc)
+
+    def _ng(self, repo: Path, script: str, *args: str) -> str:
+        """終了コード 1 を確認し、エラーメッセージを返す。"""
+        proc = run_script(repo, script, *args, "--json", clear_ci_env=True)
+        self.assertEqual(proc.returncode, 1, f"{script} {args}\n{proc.stdout}{proc.stderr}")
+        return "\n".join(parse_json_output(proc)["errors"])
+
+    def _commit(self, repo: Path, message: str) -> None:
+        git(repo, "add", "-A")
+        git(repo, "commit", "-m", message)
+
+    def _merge(self, repo: Path, branch: str) -> None:
+        git(repo, "checkout", "develop")
+        git(repo, "merge", "--no-ff", branch, "-m", f"merge: {branch}")
+
+    def _text(self, path: Path) -> str:
+        return path.read_text(encoding="utf-8")
+
+    def _append(self, path: Path, text: str) -> None:
+        path.write_text(self._text(path) + text, encoding="utf-8", newline="\n")
+
+    def _switch_to_pr_only(self, repo: Path) -> None:
+        """管理用ブランチで pr-only へ切り替え、develop へマージした状態にする。"""
+        git(repo, "checkout", "-b", "chore/setup")
+        m_path = repo / "management" / "aico-manifest.json"
+        m = json.loads(self._text(m_path))
+        for t in m["tools"]:
+            for lvl in ("high", "middle", "low"):
+                m["worker_models"][t][lvl]["model"] = f"{t}-{lvl}"
+                m["worker_models"][t][lvl]["effort"] = "medium" if t != "antigravity" else ""
+        m_path.write_text(json.dumps(m, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+        self._ok(repo, "init.py", "--integration-policy", "pr-only")
+        self._commit(repo, "chore: switch to pr-only")
+        self._merge(repo, "chore/setup")
+        git(repo, "branch", "-d", "chore/setup")
+
+    def _setup_repo(self, repo_dir: Path, *, policy: str = "pr-only") -> Path:
+        repo = setup_installed_repo(repo_dir, tools="claude")
+        if policy == "pr-only":
+            self._switch_to_pr_only(repo)
+        return repo
+
+    def _set(self, repo: Path, rel: str, *sets: str) -> None:
+        args = [a for s in sets for a in ("--set", s)]
+        self._ok(repo, "update_frontmatter.py", "--file", rel, *args)
+
+    def _check_ac(self, repo: Path, rel: str) -> None:
+        path = repo / rel
+        path.write_text(self._text(path).replace("- [ ]", "- [x]"), encoding="utf-8", newline="\n")
+
+    def _finish_ticket(self, repo: Path, rel: str) -> None:
+        """起票直後のチケットを closing / done まで進める。"""
+        self._set(repo, rel, "status=in-progress", "phase=planning", "phase_status=working")
+        self._set(repo, rel, "phase=implementation")
+        self._set(repo, rel, "phase=closing")
+        self._check_ac(repo, rel)
+        self._set(repo, rel, "status=done", "phase_status=done")
+
+    def _assert_doctor_strict(self, repo: Path) -> None:
+        proc = run_script(repo, "doctor.py", "--strict", "--json", clear_ci_env=True)
+        data = parse_json_output(proc)
+        self.assertEqual(data["errors"], [], proc.stdout)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def _assert_clean_after_merge(self, repo: Path) -> None:
+        self._assert_doctor_strict(repo)
+        self.assertEqual(git(repo, "status", "--porcelain").stdout, "")
+
+    def _next_skill(self, repo: Path, ticket: str) -> str:
+        data = self._ok(repo, "ticket_status.py", "--ticket", ticket)["data"]
+        self.assertEqual(data["integration_policy"], "pr-only")
+        self.assertRegex(data["recommended_reason"], "一覧再生成は?不要")
+        return data["recommended_next_skill"]
+
+    def test_pr_only_branch_guard_on_all_mutating_scripts(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._setup_repo(Path(td) / "guard")
+            git(repo, "checkout", "-b", "chore/fixtures")
+            disc = self._ok(repo, "create_discussion.py", "--slug", "old", "--title", "旧議事録")
+            self._set(repo, disc["path"], "status=cancelled")
+            tkt = self._ok(repo, "create_ticket.py", "--slug", "base", "--title", "基準")
+            self._ok(repo, "create_runbook.py", "--slug", "ops", "--title", "手順")
+            self._commit(repo, "chore: fixtures")
+            self._merge(repo, "chore/fixtures")
+            tid = tkt["id"]
+
+            # (script, args, --allow-non-integration を受け付けるか)。archive_record は最後に実行する
+            commands: list[tuple[str, tuple[str, ...], bool]] = [
+                ("create_discussion.py", ("--slug", "g-disc", "--title", "x"), True),
+                ("create_adr.py", ("--slug", "g-adr", "--title", "x"), True),
+                ("create_ticket.py", ("--slug", "g-tkt", "--title", "x"), True),
+                ("create_ticket_note.py", ("--ticket", tid, "--slug", "g-note", "--title", "x"), False),
+                ("create_runbook.py", ("--slug", "g-rb", "--title", "x"), True),
+                ("create_runbook_record.py", ("--runbook", "ops", "--slug", "g-run", "--title", "x"), True),
+                (
+                    "create_review_finding.py",
+                    ("--target", tid, "--slug", "g-f", "--title", "x", "--severity", "minor", "--reviewer", "r"),
+                    False,
+                ),
+                (
+                    "record_review_run.py",
+                    ("--target", tid, "--kind", "initial", "--reviewer", "r", "--base-commit", "c", "--env", "e"),
+                    False,
+                ),
+                ("update_frontmatter.py", ("--file", tkt["path"], "--set", "title=改題"), False),
+                ("update_changed_files.py", ("--ticket", tid), False),
+                ("rebuild_indexes.py", (), True),
+                ("rebuild_indexes.py", ("--scope", "reviews", "--target", tid), True),
+                ("sync_agents.py", (), False),
+                ("archive_record.py", ("--target", disc["id"]), True),
+            ]
+
+            def assert_rejected(root: Path, label: str, *, variants: bool = True) -> None:
+                before = snapshot_tree(root)
+                for script, args, allows in commands:
+                    extras: list[tuple[str, ...]] = [()]
+                    if variants:
+                        extras.append(("--dry-run",))
+                        if allows:
+                            extras += [("--allow-non-integration",), ("--allow-non-integration", "--dry-run")]
+                    for extra in extras:
+                        with self.subTest(env=label, script=script, args=args, extra=extra):
+                            msg = self._ng(root, script, *args, *extra)
+                            self.assertIn("integration_policy: pr-only", msg)
+                            self.assertNotIn("--allow-non-integration", msg)
+                self.assertEqual(snapshot_tree(root), before, label)
+
+            assert_rejected(repo, "integration")
+
+            # 読み取り専用は統合ブランチ上でも動く
+            before = snapshot_tree(repo)
+            self._ok(repo, "sync_agents.py", "--check")
+            self._ok(repo, "ticket_status.py")
+            self._ok(repo, "ticket_status.py", "--ticket", tid)
+            self._ok(repo, "doctor.py")
+            self.assertEqual(snapshot_tree(repo), before)
+
+            git(repo, "checkout", "--detach", "HEAD")
+            assert_rejected(repo, "detached")
+
+            nongit = Path(td) / "nongit"
+            shutil.copytree(repo, nongit, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            assert_rejected(nongit, "non-git", variants=False)
+
+            git(repo, "checkout", "develop")
+            git(repo, "checkout", "-b", "feature/guard")
+            for script, args, _ in commands:
+                with self.subTest(env="working", script=script, args=args):
+                    self._ok(repo, script, *args)
+
+    def test_local_update_branch_guard_is_unchanged(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._setup_repo(Path(td) / "lu", policy="local-update")
+            tkt = self._ok(repo, "create_ticket.py", "--slug", "base", "--title", "基準")
+            disc = self._ok(repo, "create_discussion.py", "--slug", "old", "--title", "旧議事録")
+            self._set(repo, disc["path"], "status=cancelled")
+            self._ok(repo, "create_runbook.py", "--slug", "ops", "--title", "手順")
+            self._commit(repo, "chore: fixtures")
+            git(repo, "checkout", "-b", "feature/work")
+
+            # 07 章 2.3 節で local-update 時に統合ブランチ必須とする全スクリプト
+            for script, args in (
+                ("create_discussion.py", ("--slug", "d", "--title", "x")),
+                ("create_adr.py", ("--slug", "a", "--title", "x")),
+                ("create_ticket.py", ("--slug", "t", "--title", "x")),
+                ("create_runbook.py", ("--slug", "rb", "--title", "x")),
+                ("create_runbook_record.py", ("--runbook", "ops", "--slug", "run", "--title", "x")),
+                ("rebuild_indexes.py", ()),
+                ("archive_record.py", ("--target", disc["id"])),
+            ):
+                with self.subTest(script=script):
+                    before = snapshot_tree(repo)
+                    msg = self._ng(repo, script, *args)
+                    self.assertIn("--allow-non-integration", msg)
+                    self.assertEqual(snapshot_tree(repo), before)
+                    self._ok(repo, script, *args, "--allow-non-integration")
+
+            # 作業ブランチ系は local-update ではどのブランチでも実行できる
+            for i, checkout in enumerate((("feature/work",), ("develop",), ("--detach", "develop"))):
+                with self.subTest(checkout=checkout):
+                    git(repo, "add", "-A")
+                    git(repo, "commit", "--allow-empty", "-m", "chore: wip")
+                    git(repo, "checkout", *checkout)
+                    self._set(repo, tkt["path"], f"title=改題{i}")
+                    self._ok(repo, "create_ticket_note.py", "--ticket", tkt["id"], "--slug", f"n{i}", "--title", "x")
+                    self._ok(repo, "rebuild_indexes.py", "--scope", "reviews", "--target", tkt["id"])
+                    self._ok(repo, "sync_agents.py")
+
+    def test_create_ticket_output_contract_by_policy(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._setup_repo(Path(td) / "contract", policy="local-update")
+
+            def assert_contract(policy: str, current: str) -> None:
+                for i, (extra, matches) in enumerate(
+                    (((), False), (("--branch", current), True), (("--branch", "feature/other"), False))
+                ):
+                    for dry in ((), ("--dry-run",)):
+                        with self.subTest(policy=policy, extra=extra, dry=dry):
+                            slug = f"c{i}-{len(dry)}-{policy}"
+                            data = self._ok(
+                                repo, "create_ticket.py", "--slug", slug, "--title", "x", *extra, *dry
+                            )["data"]
+                            self.assertEqual(data["integration_policy"], policy)
+                            self.assertIs(data["branch_matches_current"], matches)
+                            proc = run_script(
+                                repo,
+                                "create_ticket.py",
+                                "--slug",
+                                f"{slug}-text",
+                                "--title",
+                                "x",
+                                *extra,
+                                *dry,
+                                clear_ci_env=True,
+                            )
+                            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                            guided = policy == "pr-only" and not matches
+                            for phrase in ("1 PR 完結", "先行マージ", "update_frontmatter.py"):
+                                self.assertEqual(phrase in proc.stdout, guided, proc.stdout)
+
+            assert_contract("local-update", "develop")
+            git(repo, "reset", "-q", "--hard")
+            git(repo, "clean", "-qfd")
+
+            self._switch_to_pr_only(repo)
+            git(repo, "checkout", "-b", "feature/contract")
+            assert_contract("pr-only", "feature/contract")
+
+            # 案内されたコマンドをそのまま実行すると branch が現在ブランチになる
+            proc = run_script(repo, "create_ticket.py", "--slug", "guided", "--title", "x", clear_ci_env=True)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            found = re.search(r"`(update_frontmatter\.py [^`]+)`", proc.stdout)
+            self.assertIsNotNone(found, proc.stdout)
+            script, *args = found.group(1).split()
+            updated = self._ok(repo, script, *args)
+            self.assertEqual(updated["data"]["updated_fields"]["branch"], "feature/contract")
+            self.assertIn("branch: feature/contract", self._text(repo / updated["path"]))
+
+    def test_references_are_one_directional_only_under_pr_only(self) -> None:
+        for policy in ("local-update", "pr-only"):
+            with self.subTest(policy=policy), tempfile.TemporaryDirectory() as td:
+                self._check_references(Path(td) / "refs", policy)
+
+    def _check_references(self, repo_dir: Path, policy: str) -> None:
+        one_way = policy == "pr-only"
+        repo = self._setup_repo(repo_dir, policy=policy)
+        if one_way:
+            git(repo, "checkout", "-b", "chore/refs")
+
+        def new(script: str, slug: str, *args: str) -> dict[str, Any]:
+            return self._ok(repo, script, "--slug", slug, "--title", "x", *args)
+
+        def assert_counterparts(before: dict[str, bytes], source: dict[str, Any], source_id: str) -> None:
+            for rel, content in before.items():
+                if one_way:
+                    self.assertEqual((repo / rel).read_bytes(), content, f"書き戻された: {rel}")
+                else:
+                    self.assertIn(source_id, self._text(repo / rel), f"書き戻されていない: {rel}")
+
+        def snap(*records: dict[str, Any]) -> dict[str, bytes]:
+            return {r["path"]: (repo / r["path"]).read_bytes() for r in records}
+
+        def assert_recorded(record: dict[str, Any], *ids: str) -> None:
+            text = self._text(repo / record["path"])
+            for rid in ids:
+                self.assertIn(rid, text, record["path"])
+
+        disc = new("create_discussion.py", "d1")
+        adr = new("create_adr.py", "a1", "--status", "accepted")
+        parent = new("create_ticket.py", "parent")
+        new("create_runbook.py", "ops")
+        run = self._ok(repo, "create_runbook_record.py", "--runbook", "ops", "--slug", "r1", "--title", "x")
+
+        # 作成時の指定
+        before = snap(disc, parent)
+        a2 = new("create_adr.py", "a2", "--discussion", disc["id"], "--ticket", parent["id"])
+        assert_counterparts(before, a2, a2["id"])
+        assert_recorded(a2, disc["id"], parent["id"])
+
+        before = snap(parent, disc, adr)
+        child = new(
+            "create_ticket.py", "child", "--parent", parent["id"], "--discussion", disc["id"], "--adr", adr["id"]
+        )
+        assert_counterparts(before, child, child["id"])
+        assert_recorded(child, parent["id"], disc["id"], adr["id"])
+
+        # update_frontmatter.py による更新
+        t2 = new("create_ticket.py", "t2")
+        d2 = new("create_discussion.py", "d2")
+        a3 = new("create_adr.py", "a3")
+        t3 = new("create_ticket.py", "t3")
+        for source, flags, targets in (
+            (t2, ("--set", f"parent={parent['id']}"), (parent,)),
+            (t2, ("--add", f"discussions={disc['id']}"), (disc,)),
+            (t2, ("--add", f"adrs={adr['id']}"), (adr,)),
+            (parent, ("--add", f"children={t3['id']}"), (t3,)),
+            (d2, ("--add", f"tickets={parent['id']}"), (parent,)),
+            (d2, ("--add", f"adrs={adr['id']}"), (adr,)),
+            (a3, ("--add", f"tickets={parent['id']}"), (parent,)),
+            (a3, ("--add", f"discussions={disc['id']}"), (disc,)),
+        ):
+            with self.subTest(flags=flags):
+                before = snap(*targets)
+                self._ok(repo, "update_frontmatter.py", "--file", source["path"], *flags)
+                assert_counterparts(before, source, source["id"])
+                assert_recorded(source, flags[1].split("=", 1)[1])
+
+        # 不存在・種別違い・自己参照は両ポリシーで拒否し、何も変更しない
+        missing = "20000101-000000-ticket-missing"
+        rejected: list[tuple[str, tuple[str, ...]]] = []
+        for flag, value in (
+            ("--parent", missing),
+            ("--parent", disc["id"]),
+            ("--discussion", missing),
+            ("--discussion", adr["id"]),
+            ("--adr", missing),
+            ("--adr", disc["id"]),
+        ):
+            rejected.append(("create_ticket.py", ("--slug", "ng", "--title", "x", flag, value)))
+        for flag, value in (
+            ("--ticket", missing),
+            ("--ticket", disc["id"]),
+            ("--discussion", missing),
+            ("--discussion", parent["id"]),
+        ):
+            rejected.append(("create_adr.py", ("--slug", "ng", "--title", "x", flag, value)))
+        for source, flag, value in (
+            (t2, "--set", f"parent={missing}"),
+            (t2, "--set", f"parent={disc['id']}"),
+            (t2, "--set", f"parent={t2['id']}"),
+            (t2, "--add", f"children={t2['id']}"),
+            (t2, "--add", f"children={missing}"),
+            (t2, "--add", f"discussions={adr['id']}"),
+            (t2, "--add", f"adrs={missing}"),
+            (d2, "--add", f"tickets={adr['id']}"),
+            (a3, "--add", f"discussions={parent['id']}"),
+            (run, "--add", f"followups={missing}"),
+        ):
+            rejected.append(("update_frontmatter.py", ("--file", source["path"], flag, value)))
+        before_tree = snapshot_tree(repo)
+        for script, args in rejected:
+            with self.subTest(rejected=args):
+                self._ng(repo, script, *args)
+        self.assertEqual(snapshot_tree(repo), before_tree)
+
+        # 例外: --supersedes と --followup-from は両ポリシーで相手側を更新する
+        a4 = new("create_adr.py", "a4", "--status", "accepted", "--supersedes", adr["id"])
+        old_text = self._text(repo / adr["path"])
+        self.assertIn("status: deprecated", old_text)
+        self.assertIn(f"superseded_by: {a4['id']}", old_text)
+
+        a5 = new("create_adr.py", "a5", "--status", "accepted")
+        self._ok(
+            repo, "update_frontmatter.py", "--file", a3["path"], "--set", "status=accepted", "--supersedes", a5["id"]
+        )
+        old_text = self._text(repo / a5["path"])
+        self.assertIn("status: deprecated", old_text)
+        self.assertIn(f"superseded_by: {a3['id']}", old_text)
+
+        ft = new("create_ticket.py", "follow-t", "--followup-from", run["id"])
+        fd = new("create_discussion.py", "follow-d", "--followup-from", run["id"])
+        assert_recorded(run, ft["id"], fd["id"])
+
+    def test_pr_only_shared_indexes_stay_static(self) -> None:
+        static_tail = (
+            "PR 型運用（`integration_policy: pr-only`）のため、本ファイルでの自動集計は停止している。  \n"
+            "最新の一覧は本ディレクトリ配下の記録原本、またはダッシュボード出力（HTML / JSON）を参照すること。"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._setup_repo(Path(td) / "static")
+            git(repo, "checkout", "-b", "chore/records")
+            dash = repo / "management" / "index.md"
+            note = "手書きメモ（保持対象）\n"
+            dash.write_text(
+                self._text(dash).replace("## 区分サマリ", f"{note}\n## 区分サマリ", 1),
+                encoding="utf-8",
+                newline="\n",
+            )
+
+            def shared() -> dict[str, tuple[str, int]]:
+                tree = snapshot_tree(repo)
+                return {rel: tree[rel] for rel in self.INDEX_FILES}
+
+            before = shared()
+            self._ok(repo, "create_discussion.py", "--slug", "d", "--title", "議事録S")
+            self._ok(repo, "create_adr.py", "--slug", "a", "--title", "ADR-S", "--status", "accepted")
+            tkt = self._ok(repo, "create_ticket.py", "--slug", "t", "--title", "チケットS")
+            self._ok(repo, "create_runbook.py", "--slug", "ops", "--title", "手順S")
+            run = self._ok(repo, "create_runbook_record.py", "--runbook", "ops", "--slug", "r", "--title", "実施S")
+            self.assertEqual(shared(), before)
+
+            self._ok(repo, "rebuild_indexes.py")
+            self.assertEqual(shared(), before)
+            self.assertIn(note, self._text(dash))
+            self.assertIn("本ファイルでの自動集計は停止している。", self._text(dash))
+            self.assertIn("進行中チケットの自動集計は停止している。", self._text(dash))
+            for rel in self.INDEX_FILES[1:]:
+                self.assertIn(static_tail, self._text(repo / rel), rel)
+
+            # review/index.md は指摘の追加へ追従する（対象指定と全体再生成の双方）
+            review_args = ("--slug", "f", "--title", "指摘", "--severity", "minor", "--reviewer", "r")
+            finding = self._ok(repo, "create_review_finding.py", "--target", tkt["id"], *review_args)
+            self._ok(repo, "rebuild_indexes.py", "--scope", "reviews", "--target", tkt["id"])
+            review_index = (repo / tkt["path"]).parent / "review" / "index.md"
+            self.assertIn(finding["id"], self._text(review_index))
+            rb_finding = self._ok(repo, "create_review_finding.py", "--target", f"ops/{run['id']}", *review_args)
+            self._ok(repo, "rebuild_indexes.py")
+            rb_index = (repo / run["path"]).parent / "review" / "index.md"
+            self.assertIn(rb_finding["id"], self._text(rb_index))
+            self.assertEqual(shared(), before)
+
+    def test_pr_only_single_pr_and_ticket_first_flows(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._setup_repo(Path(td) / "flow")
+            git(repo, "checkout", "-b", "chore/record")
+            disc = self._ok(repo, "create_discussion.py", "--slug", "topic", "--title", "方針")
+            self._commit(repo, "docs: discussion")
+            self._merge(repo, "chore/record")
+            self._assert_clean_after_merge(repo)
+
+            with self.subTest(flow="single-pr"):
+                git(repo, "checkout", "-b", "feature/single")
+                tkt = self._ok(
+                    repo,
+                    "create_ticket.py",
+                    "--slug",
+                    "single",
+                    "--title",
+                    "1 PR 完結",
+                    "--branch",
+                    "feature/single",
+                    "--discussion",
+                    disc["id"],
+                )
+                self._commit(repo, "docs: ticket")
+                self._set(repo, tkt["path"], "status=in-progress", "phase=planning", "phase_status=working")
+                self._set(repo, tkt["path"], "phase=implementation")
+                (repo / "single.txt").write_text("single\n", encoding="utf-8", newline="\n")
+                self._ok(repo, "create_ticket_note.py", "--ticket", tkt["id"], "--slug", "memo", "--title", "メモ")
+                finding = self._ok(
+                    repo,
+                    "create_review_finding.py",
+                    "--target",
+                    tkt["id"],
+                    "--slug",
+                    "f",
+                    "--title",
+                    "指摘",
+                    "--severity",
+                    "minor",
+                    "--reviewer",
+                    "r",
+                    "--status",
+                    "in-progress",
+                )
+                self._set(repo, finding["path"], "status=done")
+                self._ok(
+                    repo,
+                    "record_review_run.py",
+                    "--target",
+                    tkt["id"],
+                    "--kind",
+                    "initial",
+                    "--reviewer",
+                    "r",
+                    "--base-commit",
+                    "HEAD",
+                    "--env",
+                    "test",
+                )
+                self._ok(repo, "rebuild_indexes.py", "--scope", "reviews", "--target", tkt["id"])
+                self._set(repo, tkt["path"], "phase=closing")
+                self._ok(repo, "update_changed_files.py", "--ticket", tkt["id"])
+                self._check_ac(repo, tkt["path"])
+                self._set(repo, tkt["path"], "status=done", "phase_status=done")
+                self._commit(repo, "feat: single")
+                self._merge(repo, "feature/single")
+                self._assert_clean_after_merge(repo)
+                self.assertEqual(self._next_skill(repo, tkt["id"]), "none")
+
+            with self.subTest(flow="ticket-first"):
+                git(repo, "checkout", "-b", "chore/backlog")
+                tkt = self._ok(repo, "create_ticket.py", "--slug", "later", "--title", "先行起票")
+                branch = f"feature/{tkt['id']}"
+                self._commit(repo, "docs: backlog")
+                self._merge(repo, "chore/backlog")
+                self._assert_clean_after_merge(repo)
+
+                git(repo, "checkout", "-b", branch)
+                self._finish_ticket(repo, tkt["path"])
+                (repo / "later.txt").write_text("later\n", encoding="utf-8", newline="\n")
+                self._ok(repo, "update_changed_files.py", "--ticket", tkt["id"])
+                self._commit(repo, "feat: later")
+                self._merge(repo, branch)
+                self._assert_clean_after_merge(repo)
+                self.assertEqual(self._next_skill(repo, tkt["id"]), "none")
+
+    def test_pr_only_completed_ticket_across_merge_methods(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._setup_repo(Path(td) / "merge")
+            for method in ("merge", "squash", "rebase"):
+                with self.subTest(method=method):
+                    branch = f"feature/{method}"
+                    git(repo, "checkout", "-b", branch)
+                    tkt = self._ok(
+                        repo, "create_ticket.py", "--slug", method, "--title", method, "--branch", branch
+                    )
+                    self._commit(repo, f"docs: {method} ticket")
+                    self._finish_ticket(repo, tkt["path"])
+                    self._commit(repo, f"docs: {method} done")
+
+                    if method == "merge":
+                        self._merge(repo, branch)
+                    elif method == "squash":
+                        git(repo, "checkout", "develop")
+                        git(repo, "merge", "--squash", branch)
+                        git(repo, "commit", "-m", "feat: squashed")
+                    else:
+                        git(repo, "checkout", "develop")
+                        (repo / "advance.txt").write_text("advance\n", encoding="utf-8", newline="\n")
+                        self._commit(repo, "chore: advance develop")
+                        git(repo, "checkout", branch)
+                        git(repo, "rebase", "develop")
+                        git(repo, "checkout", "develop")
+                        git(repo, "merge", "--ff-only", branch)
+                    git(repo, "branch", "-D", branch)
+
+                    self.assertEqual(self._next_skill(repo, tkt["id"]), "none")
+                    self._assert_clean_after_merge(repo)
+
+    def test_ticket_status_policy_and_pr_only_closed_judgement(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._setup_repo(Path(td) / "status", policy="local-update")
+            tkt = self._ok(repo, "create_ticket.py", "--slug", "lu", "--title", "x")
+            for args in ((), ("--ticket", tkt["id"])):
+                with self.subTest(policy="local-update", args=args):
+                    data = self._ok(repo, "ticket_status.py", *args)["data"]
+                    self.assertEqual(data["integration_policy"], "local-update")
+                    self.assertEqual(data["ticket"] is None, not args)
+            self._commit(repo, "docs: local-update ticket")
+            self._switch_to_pr_only(repo)
+
+            data = self._ok(repo, "ticket_status.py")["data"]
+            self.assertIsNone(data["ticket"])
+            self.assertEqual(data["integration_policy"], "pr-only")
+
+            git(repo, "checkout", "-b", "feature/closing")
+            done = self._ok(repo, "create_ticket.py", "--slug", "d", "--title", "x", "--branch", "feature/closing")
+            self._finish_ticket(repo, done["path"])
+            cancelled = self._ok(repo, "create_ticket.py", "--slug", "c", "--title", "x")
+            self._set(repo, cancelled["path"], "status=cancelled")
+            self._commit(repo, "docs: closed tickets")
+            git(repo, "branch", "feature/another")
+
+            expected = ((done["id"], "aico-ticket-close"), (cancelled["id"], "aico-ticket-cancel"))
+            for checkout in (("feature/closing",), ("feature/another",), ("--detach", "feature/closing")):
+                git(repo, "checkout", *checkout)
+                if checkout == ("feature/another",):
+                    git(repo, "merge", "--ff-only", "feature/closing")
+                for ticket_id, skill in expected:
+                    with self.subTest(checkout=checkout, skill=skill):
+                        self.assertEqual(self._next_skill(repo, ticket_id), skill)
+
+            self._merge(repo, "feature/closing")
+            for ticket_id, skill in expected:
+                with self.subTest(checkout="develop", skill=skill):
+                    self.assertEqual(self._next_skill(repo, ticket_id), "none")
+
+            git(repo, "checkout", "-b", "chore/archive")
+            for ticket_id, _ in expected:
+                self._ok(repo, "archive_record.py", "--target", ticket_id)
+            for ticket_id, skill in expected:
+                with self.subTest(checkout="chore/archive", archived=skill):
+                    self.assertEqual(self._next_skill(repo, ticket_id), skill)
+            self._commit(repo, "chore: archive")
+            self._merge(repo, "chore/archive")
+            for ticket_id, skill in expected:
+                with self.subTest(checkout="develop", archived=skill):
+                    self.assertEqual(self._next_skill(repo, ticket_id), "none")
+
+    def test_pr_only_archive_record_rewrites_links_without_index_diff(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._setup_repo(Path(td) / "archive")
+            git(repo, "checkout", "-b", "chore/records")
+            disc = self._ok(repo, "create_discussion.py", "--slug", "d", "--title", "x")
+            tkt = self._ok(repo, "create_ticket.py", "--slug", "t", "--title", "x")
+            self._finish_ticket(repo, tkt["path"])
+            disc_file = repo / disc["path"]
+            tkt_file = repo / tkt["path"]
+            disc_name = disc_file.name
+            self._append(disc_file, f"\n[チケット](../04.tickets/{tkt['id']}/index.md)\n")
+            self._append(tkt_file, f"\n[議事録](../../02.discussions/{disc_name})\n")
+            self._commit(repo, "docs: records")
+            self._merge(repo, "chore/records")
+
+            git(repo, "checkout", "-b", "chore/archive")
+            tree = snapshot_tree(repo)
+            before = {rel: tree[rel] for rel in self.INDEX_FILES}
+            res = self._ok(repo, "archive_record.py", "--target", tkt["id"])
+
+            moved = repo / "management" / "04.tickets" / "archived" / tkt["id"] / "index.md"
+            self.assertTrue(moved.is_file())
+            self.assertFalse(tkt_file.parent.exists())
+            self.assertIn(f"](../04.tickets/archived/{tkt['id']}/index.md)", self._text(disc_file))
+            self.assertIn(f"](../../../02.discussions/{disc_name})", self._text(moved))
+            tree = snapshot_tree(repo)
+            self.assertEqual({rel: tree[rel] for rel in self.INDEX_FILES}, before)
+            for rel in self.INDEX_FILES:
+                self.assertNotIn(rel, res["changed_files"])
+            self._commit(repo, "chore: archive")
+            self._merge(repo, "chore/archive")
+            self._assert_clean_after_merge(repo)
+
+
+class TestDoctorIntegrationPolicy(unittest.TestCase):
+    """doctor.py の integration_policy 別診断の結合テスト (Spec 07 5.1-5.3)."""
+
+    CAT2 = "マニフェスト・ワーカー設定"
+    CAT6 = "記録・frontmatter・状態・相互参照"
+    CAT7 = "一覧鮮度・リンク・Markdown構造"
+    DRIFT = "一覧の鮮度ドリフト: "
+
+    SHARED = (
+        "management/index.md",
+        "management/02.discussions/index.md",
+        "management/03.adr/index.md",
+        "management/04.tickets/index.md",
+        "management/05.runbooks/index.md",
+    )
+
+    REM_POLICY = (
+        "management/aico-manifest.json を修正するか、"
+        "tools/aico init --integration-policy <local-update|pr-only> を実行してください"
+    )
+    REM_MISSING = "tools/aico init --sync-refs を実行するか、対象記録の frontmatter を修正してください"
+    REM_CONFLICT = (
+        "親子関係が競合しているため、対象チケットの parent / children を手動または update_frontmatter.py で"
+        "整合させてください（init --sync-refs では複数親競合を自動解消しません）"
+    )
+    HINT = "（PR / 非統合ブランチでの実行時は tools/aico doctor --mode pr を指定してください）"
+    SWITCH = "作業ブランチまたは管理用ブランチへ切り替えてから "
+    REM_ALL = "tools/aico rebuild_indexes を実行してください"
+    REM_SHARED_WORK = (
+        "tools/aico rebuild_indexes を実行してください（pr-only では一覧 5 ファイルを静的案内文へ揃えます）"
+    )
+    REM_SHARED_SWITCH = (
+        "作業ブランチまたは管理用ブランチへ切り替えてから tools/aico rebuild_indexes を実行してください"
+        "（pr-only では統合ブランチ上での直接実行は禁止されており、一覧 5 ファイルを静的案内文へ揃えます）"
+    )
+
+    OK6_EXEMPT = "すべての記録・frontmatter・3軸状態・参照実在は正常です（pr-only のため双方向一致検査は免除）"
+    OK6_INVALID = "記録・frontmatter・3軸状態・参照実在は正常です（integration_policy 不正のため双方向一致検査をスキップ）"
+    OK6_INVALID_SUPPLEMENT = "双方向一致検査は integration_policy 不正のためスキップしました"
+    OK7_INVALID = "相対リンク・Markdown構造は正常です（integration_policy 不正のため一覧鮮度検査をスキップ）"
+    OK7_INVALID_SUPPLEMENT = "一覧鮮度検査は integration_policy 不正のためスキップしました"
+    OK7_REVIEW_SKIP = (
+        "一覧 5 ファイル（静的案内文）・相対リンク・Markdown構造は正常です"
+        "（review/index.md 鮮度検査のみ pr モード・対象ブランチ未特定のためスキップ）"
+    )
+    OK7_REVIEW_SKIP_SUPPLEMENT = "review/index.md 鮮度検査のみ pr モード・対象ブランチ未特定のためスキップしました"
+
+    MERGE_GROUP = {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "merge_group"}
+
+    # ------------------------------------------------------------------ helpers
+
+    @staticmethod
+    def _create(repo: Path, script: str, *args: str) -> tuple[str, Path]:
+        proc = run_script(repo, script, *args, "--json", clear_ci_env=True)
+        if proc.returncode != 0:
+            raise AssertionError(f"{script} failed:\n{proc.stdout}\n{proc.stderr}")
+        data = parse_json_output(proc)
+        return data["id"], repo / data["path"]
+
+    @staticmethod
+    def _set_policy(repo: Path, *value: Any) -> None:
+        """value を省略するとキーを削除する。"""
+        path = repo / "management" / "aico-manifest.json"
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        manifest.pop("integration_policy", None)
+        if value:
+            manifest["integration_policy"] = value[0]
+        path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+    @staticmethod
+    def _set_fields(path: Path, **fields: str) -> None:
+        lines = path.read_text(encoding="utf-8").split("\n")
+        for key, value in fields.items():
+            idx = next(i for i, line in enumerate(lines) if line.startswith(f"{key}:"))
+            lines[idx] = f"{key}: {value}"
+        path.write_text("\n".join(lines), encoding="utf-8", newline="\n")
+
+    @staticmethod
+    def _corrupt_auto_blocks(*paths: Path) -> None:
+        for path in paths:
+            text = path.read_text(encoding="utf-8")
+            head, sep, tail = text.partition("<!-- AICO:AUTO:BEGIN:")
+            if not sep:
+                raise AssertionError(f"auto block not found: {path}")
+            label, _, rest = tail.partition("-->")
+            path.write_text(f"{head}{sep}{label}-->\n\n手書きの崩れ\n{rest}", encoding="utf-8", newline="\n")
+
+    @classmethod
+    def _base_repo(cls, root: Path) -> Path:
+        """--strict が通る local-update の模擬リポジトリ (develop)。"""
+        repo = setup_installed_repo(root, integration_branch="develop", tools="claude")
+        path = repo / "management" / "aico-manifest.json"
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        for tool in manifest["tools"]:
+            for level in ("high", "middle", "low"):
+                manifest["worker_models"][tool][level]["model"] = f"{tool}-{level}"
+                manifest["worker_models"][tool][level]["effort"] = "medium"
+        path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+        for script in ("sync_agents.py", "rebuild_indexes.py"):
+            proc = run_script(repo, script, clear_ci_env=True)
+            if proc.returncode != 0:
+                raise AssertionError(f"{script} failed:\n{proc.stdout}\n{proc.stderr}")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-m", "chore: clean doctor baseline")
+        return repo
+
+    @classmethod
+    def _relation_records(cls, repo: Path) -> tuple[dict[str, str], dict[str, Path]]:
+        """相互参照が空の議事録 d・ADR a・チケット p1 / p2 / c。"""
+        specs = {
+            "d": ("create_discussion.py", "rel-d"),
+            "a": ("create_adr.py", "rel-a"),
+            "p1": ("create_ticket.py", "rel-p1"),
+            "p2": ("create_ticket.py", "rel-p2"),
+            "c": ("create_ticket.py", "rel-c"),
+        }
+        ids: dict[str, str] = {}
+        paths: dict[str, Path] = {}
+        for key, (script, slug) in specs.items():
+            ids[key], paths[key] = cls._create(repo, script, "--slug", slug, "--title", slug)
+        return ids, paths
+
+    @classmethod
+    def _apply_relations(cls, paths: dict[str, Path], values: dict[str, dict[str, str]]) -> None:
+        """全記録の参照欄を空へ戻してから values を書き込む。"""
+        empty = {
+            "d": {"tickets": "[]", "adrs": "[]"},
+            "a": {"tickets": "[]", "discussions": "[]"},
+            **{k: {"parent": "null", "children": "[]", "discussions": "[]", "adrs": "[]"} for k in ("p1", "p2", "c")},
+        }
+        for key, path in paths.items():
+            cls._set_fields(path, **{**empty[key], **values.get(key, {})})
+
+    @classmethod
+    def _review_repo(cls, root: Path, policy: str) -> tuple[Path, dict[str, str], dict[str, str]]:
+        """チケット t1 / t2 と Runbook 実施記録 r の review/index.md を持ち、全一覧が最新のリポジトリ。
+
+        戻り値は (repo, {キー: 再生成 --target}, {キー: review/index.md の相対パス})。
+        """
+        repo = cls._base_repo(root)
+        targets: dict[str, str] = {}
+        records: dict[str, Path] = {}
+        for key in ("t1", "t2"):
+            targets[key], records[key] = cls._create(repo, "create_ticket.py", "--slug", f"rev-{key}", "--title", key)
+        cls._create(repo, "create_runbook.py", "--slug", "ops", "--title", "ops")
+        record_id, records["r"] = cls._create(
+            repo, "create_runbook_record.py", "--runbook", "ops", "--slug", "run1", "--title", "run1"
+        )
+        targets["r"] = f"ops/{record_id}"
+        template = (repo / "management" / "templates" / "review-index.md").read_bytes()
+        reviews: dict[str, str] = {}
+        for key, record in records.items():
+            review = record.parent / "review" / "index.md"
+            review.parent.mkdir(exist_ok=True)
+            review.write_bytes(template)
+            reviews[key] = review.relative_to(repo).as_posix()
+        cls._set_policy(repo, policy)
+        git(repo, "checkout", "-b", "chore/setup")
+        proc = run_script(
+            repo,
+            "rebuild_indexes.py",
+            *([] if policy == "pr-only" else ["--allow-non-integration"]),
+            clear_ci_env=True,
+        )
+        if proc.returncode != 0:
+            raise AssertionError(f"rebuild_indexes.py failed:\n{proc.stdout}\n{proc.stderr}")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-m", "chore: records")
+        git(repo, "checkout", "develop")
+        git(repo, "merge", "--ff-only", "chore/setup")
+        git(repo, "branch", f"feature/{targets['t1']}")
+        return repo, targets, reviews
+
+    def _doctor(
+        self, repo: Path, *args: str, env: dict[str, str] | None = None
+    ) -> tuple[int, dict[str, Any]]:
+        proc = run_script(repo, "doctor.py", "--json", "--all-checks", *args, env=env, clear_ci_env=True)
+        self.assertNotIn("Traceback", proc.stderr, proc.stdout + proc.stderr)
+        return proc.returncode, parse_json_output(proc)
+
+    def _doctor_text(self, repo: Path, *args: str, env: dict[str, str] | None = None) -> list[str]:
+        proc = run_script(repo, "doctor.py", *args, env=env, clear_ci_env=True)
+        self.assertNotIn("Traceback", proc.stderr, proc.stdout + proc.stderr)
+        # ERROR があるときのテキスト出力は stderr へ出る
+        return (proc.stdout or proc.stderr).splitlines()
+
+    @staticmethod
+    def _items(data: dict[str, Any], category: str, *levels: str) -> list[dict[str, str]]:
+        return [
+            c
+            for c in data["data"]["checks"]
+            if c["category"] == category and (not levels or c["level"] in levels)
+        ]
+
+    def _assert_only_ok(self, data: dict[str, Any], category: str, message: str) -> None:
+        self.assertEqual(
+            [(c["level"], c["message"]) for c in self._items(data, category)],
+            [("OK", message)],
+        )
+
+    def _drifts(self, data: dict[str, Any]) -> dict[str, str]:
+        """{ドリフト対象パス: 修復案内}。WARN 以外の水準で出ていれば失敗。"""
+        found: dict[str, str] = {}
+        for item in self._items(data, self.CAT7):
+            if item["message"].startswith(self.DRIFT):
+                self.assertEqual(item["level"], "WARN", item)
+                found[item["message"][len(self.DRIFT):]] = item["remediation"]
+        return found
+
+    # -------------------------------------------------------------------- tests
+
+    def test_invalid_policy_values_continue_diagnosis(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo, targets, reviews = self._review_repo(Path(td) / "proj", "local-update")
+            ticket = repo / "management" / "04.tickets" / targets["t1"] / "index.md"
+            parent = targets["t2"]
+            # 片方向参照と一覧ドリフトは、不正値時には報告しない
+            self._set_fields(ticket, parent=parent)
+            self._corrupt_auto_blocks(*(repo / p for p in (*self.SHARED, *reviews.values())))
+
+            for value in (None, "", 123, "unknown", []):
+                with self.subTest(value=value):
+                    self._set_policy(repo, value)
+                    before = snapshot_tree(repo)
+                    rc, data = self._doctor(repo)
+                    self.assertEqual(snapshot_tree(repo), before)
+                    self.assertEqual(rc, 1, data)
+                    self.assertEqual(data["data"]["integration_policy"], "invalid")
+                    cat2 = self._items(data, self.CAT2, "ERROR")
+                    self.assertEqual(len(cat2), 1, data)
+                    self.assertIn("integration_policy", cat2[0]["message"])
+                    self.assertEqual(cat2[0]["remediation"], self.REM_POLICY)
+                    self.assertEqual(len(data["errors"]), 1, data["errors"])
+                    self._assert_only_ok(data, self.CAT6, self.OK6_INVALID)
+                    self._assert_only_ok(data, self.CAT7, self.OK7_INVALID)
+
+            with self.subTest("other errors"):
+                missing = "20000101-000000-ticket-no-such"
+                self._set_fields(ticket, children=f"[{missing}]")
+                with ticket.open("a", encoding="utf-8", newline="\n") as fh:
+                    fh.write("\n# 重複見出し\n\n[壊れた参照](./no-such-file.md)\n")
+                self._set_policy(repo, "unknown")
+                before = snapshot_tree(repo)
+                rc, data = self._doctor(repo)
+                lines = self._doctor_text(repo)
+                self.assertEqual(snapshot_tree(repo), before)
+                self.assertEqual(rc, 1, data)
+
+                cat6_errors = self._items(data, self.CAT6, "ERROR")
+                self.assertEqual(len(cat6_errors), 1, cat6_errors)
+                self.assertIn(missing, cat6_errors[0]["message"])
+                self.assertEqual(
+                    [c["message"] for c in self._items(data, self.CAT6, "OK", "WARN")],
+                    [self.OK6_INVALID_SUPPLEMENT],
+                )
+                self.assertTrue(
+                    any("no-such-file.md" in c["message"] for c in self._items(data, self.CAT7, "ERROR")), data
+                )
+                self.assertTrue(self._items(data, self.CAT7, "WARN"), data)
+                self.assertEqual(self._drifts(data), {})
+                self.assertEqual(
+                    [c["message"] for c in self._items(data, self.CAT7, "OK")], [self.OK7_INVALID_SUPPLEMENT]
+                )
+
+                self.assertEqual(lines[2], "統合ポリシー: invalid", lines)
+                self.assertIn(f"[OK] ({self.CAT6}) {self.OK6_INVALID_SUPPLEMENT}", lines)
+                self.assertIn(f"[OK] ({self.CAT7}) {self.OK7_INVALID_SUPPLEMENT}", lines)
+
+    def test_policy_is_reported_in_json_and_text(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._base_repo(Path(td) / "proj")
+            for label, value, expected in (
+                ("local-update", ("local-update",), "local-update"),
+                ("pr-only", ("pr-only",), "pr-only"),
+                ("missing key", (), "local-update"),
+            ):
+                with self.subTest(label):
+                    self._set_policy(repo, *value)
+                    before = snapshot_tree(repo)
+                    _, data = self._doctor(repo)
+                    lines = self._doctor_text(repo)
+                    self.assertEqual(snapshot_tree(repo), before)
+                    self.assertEqual(data["data"]["integration_policy"], expected)
+                    self.assertTrue(lines[1].startswith("診断モード: "), lines)
+                    self.assertEqual(lines[2], f"統合ポリシー: {expected}", lines)
+                    self.assertEqual(self._items(data, self.CAT2, "ERROR"), [])
+
+    def test_pr_only_exempts_bidirectional_check_but_not_existence(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._base_repo(Path(td) / "proj")
+            ids, paths = self._relation_records(repo)
+            self._set_policy(repo, "pr-only")
+
+            with self.subTest("one-sided"):
+                self._apply_relations(
+                    paths,
+                    {
+                        "d": {"tickets": f"[{ids['p1']}]", "adrs": f"[{ids['a']}]"},
+                        "a": {"tickets": f"[{ids['p2']}]"},
+                        "p1": {"children": f"[{ids['p2']}]"},
+                        "p2": {"children": f"[{ids['c']}]", "discussions": f"[{ids['d']}]"},
+                        "c": {"parent": ids["p1"], "adrs": f"[{ids['a']}]"},
+                    },
+                )
+                before = snapshot_tree(repo)
+                _, data = self._doctor(repo)
+                self.assertEqual(snapshot_tree(repo), before)
+                self._assert_only_ok(data, self.CAT6, self.OK6_EXEMPT)
+                lines = self._doctor_text(repo)
+                self.assertIn(f"[OK] ({self.CAT6}) {self.OK6_EXEMPT}", lines)
+
+            missing = "20000101-000000-ticket-no-such"
+            # (記録, 欄, 種別違いの参照先)
+            fields = (
+                ("c", "parent", "d"),
+                ("p1", "children", "a"),
+                ("p2", "discussions", "a"),
+                ("p2", "adrs", "d"),
+                ("d", "tickets", "a"),
+                ("d", "adrs", "p1"),
+                ("a", "discussions", "p1"),
+                ("a", "tickets", "d"),
+            )
+            for label in ("nonexistent", "wrong kind"):
+                with self.subTest(label):
+                    values: dict[str, dict[str, str]] = {}
+                    expected: list[tuple[str, str, str]] = []
+                    for record, field, wrong in fields:
+                        ref = missing if label == "nonexistent" else ids[wrong]
+                        values.setdefault(record, {})[field] = ref if field == "parent" else f"[{ref}]"
+                        expected.append((paths[record].relative_to(repo).as_posix(), field, ref))
+                    self._apply_relations(paths, values)
+                    rc, data = self._doctor(repo)
+                    self.assertEqual(rc, 1, data)
+                    errors = self._items(data, self.CAT6, "ERROR")
+                    self.assertEqual(len(errors), len(expected), errors)
+                    for rel, field, ref in expected:
+                        self.assertTrue(
+                            any(e["message"].startswith(f"{rel}: {field} '{ref}' ") for e in errors),
+                            (rel, field, ref, errors),
+                        )
+                    self.assertEqual(self._items(data, self.CAT6, "OK"), [])
+
+    def test_local_update_reports_missing_back_references(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._base_repo(Path(td) / "proj")
+            ids, paths = self._relation_records(repo)
+            d, a, p1, c = ids["d"], ids["a"], ids["p1"], ids["c"]
+            # (ラベル, 設定する片側, エラー対象の記録, 相手 ID)
+            cases = (
+                ("discussion->ticket", {"d": {"tickets": f"[{p1}]"}}, "d", p1),
+                ("ticket->discussion", {"p1": {"discussions": f"[{d}]"}}, "p1", d),
+                ("discussion->adr", {"d": {"adrs": f"[{a}]"}}, "d", a),
+                ("adr->discussion", {"a": {"discussions": f"[{d}]"}}, "a", d),
+                ("adr->ticket", {"a": {"tickets": f"[{p1}]"}}, "a", p1),
+                ("ticket->adr", {"p1": {"adrs": f"[{a}]"}}, "p1", a),
+                ("parent only", {"c": {"parent": p1}}, "c", p1),
+                ("children only", {"p1": {"children": f"[{c}]"}}, "p1", c),
+                ("children only, empty parent", {"p1": {"children": f"[{c}]"}, "c": {"parent": '""'}}, "p1", c),
+            )
+            for label, values, record, other in cases:
+                with self.subTest(label):
+                    self._apply_relations(paths, values)
+                    rc, data = self._doctor(repo)
+                    self.assertEqual(rc, 1, data)
+                    errors = [e for e in self._items(data, self.CAT6, "ERROR") if "含まれていません" in e["message"]
+                              or "一致しません" in e["message"]]
+                    self.assertEqual(len(errors), 1, errors)
+                    rel = paths[record].relative_to(repo).as_posix()
+                    self.assertTrue(errors[0]["message"].startswith(f"{rel}: "), errors)
+                    self.assertIn(other, errors[0]["message"])
+                    self.assertEqual(errors[0]["remediation"], self.REM_MISSING)
+
+            with self.subTest("two-sided"):
+                self._apply_relations(
+                    paths,
+                    {
+                        "d": {"tickets": f"[{p1}]", "adrs": f"[{a}]"},
+                        "a": {"tickets": f"[{p1}]", "discussions": f"[{d}]"},
+                        "p1": {"discussions": f"[{d}]", "adrs": f"[{a}]", "children": f"[{c}]"},
+                        "c": {"parent": p1},
+                    },
+                )
+                before = snapshot_tree(repo)
+                _, data = self._doctor(repo)
+                self.assertEqual(snapshot_tree(repo), before)
+                self.assertEqual([c_["level"] for c_ in self._items(data, self.CAT6)], ["OK"], data)
+                self.assertNotIn("免除", self._items(data, self.CAT6)[0]["message"])
+                self.assertNotIn("スキップ", self._items(data, self.CAT6)[0]["message"])
+
+    def test_local_update_reports_parent_conflicts(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._base_repo(Path(td) / "proj")
+            ids, paths = self._relation_records(repo)
+            p1, p2, c = ids["p1"], ids["p2"], ids["c"]
+            has_c = {"children": f"[{c}]"}
+            # (ラベル, 設定, エラーになる記録)
+            cases = (
+                ("C.parent is another parent", {"p1": has_c, "c": {"parent": p2}}, {"p1", "c"}),
+                ("C.parent is another listing parent", {"p1": has_c, "p2": has_c, "c": {"parent": p2}}, {"p1"}),
+                ("two parents list C", {"p1": has_c, "p2": has_c}, {"p1", "p2"}),
+                ("parent P1 but listed by P2", {"p2": has_c, "c": {"parent": p1}}, {"c", "p2"}),
+            )
+            for label, values, records in cases:
+                with self.subTest(label):
+                    self._apply_relations(paths, values)
+                    before = snapshot_tree(repo)
+                    rc, data = self._doctor(repo)
+                    self.assertEqual(snapshot_tree(repo), before)
+                    self.assertEqual(rc, 1, data)
+                    errors = self._items(data, self.CAT6, "ERROR")
+                    self.assertEqual(
+                        sorted(e["message"].split(": ", 1)[0] for e in errors),
+                        sorted(paths[r].relative_to(repo).as_posix() for r in records),
+                        errors,
+                    )
+                    self.assertEqual({e["remediation"] for e in errors}, {self.REM_CONFLICT}, errors)
+
+    def test_pr_only_freshness_scope_and_remediations(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo, targets, reviews = self._review_repo(Path(td) / "proj", "pr-only")
+            work = f"feature/{targets['t1']}"
+
+            def review_rem(key: str, *, switch: bool = False, hint: bool = False) -> str:
+                return (
+                    f"{self.SWITCH if switch else ''}tools/aico rebuild_indexes --scope reviews "
+                    f"--target {targets[key]} を実行してください{self.HINT if hint else ''}"
+                )
+
+            def expected(keys: tuple[str, ...], *, switch: bool, hint: bool = False) -> dict[str, str]:
+                shared = self.REM_SHARED_SWITCH if switch else self.REM_SHARED_WORK
+                return {
+                    **{p: shared for p in self.SHARED},
+                    **{reviews[k]: review_rem(k, switch=switch, hint=hint) for k in keys},
+                }
+
+            def check(label: str, want: dict[str, str], *args: str, env: dict[str, str] | None = None) -> None:
+                with self.subTest(label):
+                    before = snapshot_tree(repo)
+                    _, data = self._doctor(repo, *args, env=env)
+                    self.assertEqual(snapshot_tree(repo), before)
+                    self.assertEqual(self._drifts(data), want)
+
+            every = ("t1", "t2", "r")
+            pull_request = {
+                "GITHUB_ACTIONS": "true",
+                "GITHUB_EVENT_NAME": "pull_request",
+                "GITHUB_HEAD_REF": work,
+            }
+
+            # review/index.md だけを崩した状態
+            self._corrupt_auto_blocks(*(repo / p for p in reviews.values()))
+            git(repo, "checkout", "--detach", "HEAD")
+            with self.subTest("review skipped: clean"):
+                _, data = self._doctor(repo, env=self.MERGE_GROUP)
+                self._assert_only_ok(data, self.CAT7, self.OK7_REVIEW_SKIP)
+                lines = self._doctor_text(repo, env=self.MERGE_GROUP)
+                self.assertIn(f"[OK] ({self.CAT7}) {self.OK7_REVIEW_SKIP}", lines)
+
+            # 一覧 5 ファイルも崩す
+            self._corrupt_auto_blocks(*(repo / p for p in self.SHARED))
+
+            git(repo, "checkout", work)
+            check("work branch", expected(("t1",), switch=False))
+            check("work branch --mode pr", expected(("t1",), switch=False), "--mode", "pr")
+            check("work branch --mode integration", expected(every, switch=False), "--mode", "integration")
+
+            git(repo, "checkout", "chore/setup")
+            with self.subTest("management branch is not a skip"):
+                _, data = self._doctor(repo)
+                self.assertEqual(self._drifts(data), expected((), switch=False))
+                self.assertEqual(self._items(data, self.CAT7, "OK"), [])
+
+            git(repo, "checkout", "develop")
+            check("integration branch", expected(every, switch=True))
+            check("integration branch --mode pr", expected((), switch=True), "--mode", "pr")
+
+            git(repo, "checkout", "--detach", "HEAD")
+            check("detached without CI", expected(every, switch=True, hint=True))
+            check("detached --mode integration", expected(every, switch=True), "--mode", "integration")
+            check("detached --mode pr", expected((), switch=True), "--mode", "pr")
+            check("detached pull_request", expected(("t1",), switch=True), env=pull_request)
+            check("detached merge_group", expected((), switch=True), env=self.MERGE_GROUP)
+            with self.subTest("review skipped: with other items"):
+                rc, data = self._doctor(repo, "--strict", env=self.MERGE_GROUP)
+                self.assertEqual(rc, 1, data)
+                self.assertEqual(
+                    [c["message"] for c in self._items(data, self.CAT7, "OK")],
+                    [self.OK7_REVIEW_SKIP_SUPPLEMENT],
+                )
+                lines = self._doctor_text(repo, env=self.MERGE_GROUP)
+                self.assertIn(f"[OK] ({self.CAT7}) {self.OK7_REVIEW_SKIP_SUPPLEMENT}", lines)
+
+    def test_local_update_freshness_remediations_unchanged(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo, targets, reviews = self._review_repo(Path(td) / "proj", "local-update")
+            work = f"feature/{targets['t1']}"
+            self._corrupt_auto_blocks(*(repo / p for p in (*self.SHARED, *reviews.values())))
+            every = (*self.SHARED, *reviews.values())
+
+            git(repo, "checkout", work)
+            with self.subTest("work branch (pr mode)"):
+                before = snapshot_tree(repo)
+                _, data = self._doctor(repo)
+                self.assertEqual(snapshot_tree(repo), before)
+                self.assertEqual(
+                    self._drifts(data),
+                    {
+                        reviews["t1"]: (
+                            f"tools/aico rebuild_indexes --scope reviews --target {targets['t1']} を実行してください"
+                        )
+                    },
+                )
+
+            git(repo, "checkout", "develop")
+            with self.subTest("integration branch"):
+                before = snapshot_tree(repo)
+                _, data = self._doctor(repo)
+                self.assertEqual(snapshot_tree(repo), before)
+                self.assertEqual(self._drifts(data), {p: self.REM_ALL for p in every})
+
+            git(repo, "checkout", "--detach", "HEAD")
+            with self.subTest("ambiguous detached HEAD"):
+                _, data = self._doctor(repo)
+                self.assertEqual(self._drifts(data), {p: self.REM_ALL + self.HINT for p in every})
 
 
 if __name__ == "__main__":

@@ -36,8 +36,21 @@ from _lib.git_utils import (
     is_inside_git_worktree,
     run_git,
 )
-from _lib.indexes import VALID_DOCTOR_MODES, check_index_freshness, resolve_doctor_mode
-from _lib.manifest import OPTIONAL_SKILLS, resolve_context, validate_manifest, validate_pr_template_path
+from _lib.indexes import (
+    VALID_DOCTOR_MODES,
+    DoctorModeResolution,
+    check_index_freshness,
+    resolve_doctor_mode,
+)
+from _lib.manifest import (
+    INTEGRATION_POLICY_REMEDIATION,
+    OPTIONAL_SKILLS,
+    resolve_context,
+    resolve_integration_policy,
+    validate_integration_policy,
+    validate_manifest,
+    validate_pr_template_path,
+)
 from _lib.markdown_links import check_links_in_file, check_markdown_structure
 from _lib.markers import validate_hash_managed_markers, validate_markers
 from _lib.validation import (
@@ -52,6 +65,14 @@ from _lib.validation import (
 H2_RE = re.compile(r"^##\s+(.*?)\s*$")
 UNCHECKED_AC_RE = re.compile(r"^\s*[-*]\s+\[\s\]\s*(.*)$")
 FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
+
+_MISSING_REF_REMEDIATION = (
+    "tools/aico init --sync-refs を実行するか、対象記録の frontmatter を修正してください"
+)
+_PARENT_CONFLICT_REMEDIATION = (
+    "親子関係が競合しているため、対象チケットの parent / children を手動または update_frontmatter.py で"
+    "整合させてください（init --sync-refs では複数親競合を自動解消しません）"
+)
 
 
 def _extract_h2_section(body: str, heading_prefix: str) -> str | None:
@@ -173,12 +194,51 @@ def _is_under_logical_dir(path: Path, directory: Path) -> bool:
         return False
 
 
-def _extract_ticket_id_from_review_index_path(stale_path: str) -> str | None:
-    """Extract parent ticket ID from '<mgmt>/04.tickets/<ticket_id>/review/index.md'."""
+def _extract_review_target_from_path(stale_path: str) -> str | None:
+    """Return the rebuild_indexes --target ID for a review/index.md path, or None if not recognized.
+
+    '<mgmt>/04.tickets/<ticket-id>/review/index.md' -> '<ticket-id>'
+    '<mgmt>/05.runbooks/<runbook>/records/<record-id>/review/index.md' -> '<runbook>/<record-id>'
+    """
     parts = PurePosixPath(stale_path.replace("\\", "/")).parts
-    if len(parts) >= 4 and parts[-4] == "04.tickets" and parts[-2:] == ("review", "index.md"):
+    if parts[-2:] != ("review", "index.md"):
+        return None
+    if len(parts) >= 4 and parts[-4] == "04.tickets":
         return parts[-3]
+    if len(parts) >= 6 and parts[-6] == "05.runbooks" and parts[-4] == "records":
+        return f"{parts[-5]}/{parts[-3]}"
     return None
+
+
+def _stale_index_remediation(
+    stale_path: str,
+    *,
+    policy: str,
+    mode_res: DoctorModeResolution,
+    needs_branch_switch: bool,
+) -> str:
+    """Return the command that refreshes a stale index file in the current branch context."""
+    is_review = stale_path.endswith("/review/index.md")
+    review_target = _extract_review_target_from_path(stale_path) or "<対象ID>"
+    rebuild_review = f"tools/aico rebuild_indexes --scope reviews --target {review_target} を実行してください"
+    mode_hint = (
+        "（PR / 非統合ブランチでの実行時は tools/aico doctor --mode pr を指定してください）"
+        if mode_res.is_ambiguous_detached
+        else ""
+    )
+    if policy == "pr-only":
+        # rebuild_indexes refuses to run on the integration branch or a detached HEAD.
+        switch = "作業ブランチまたは管理用ブランチへ切り替えてから " if needs_branch_switch else ""
+        if is_review:
+            return f"{switch}{rebuild_review}{mode_hint}"
+        reason = "統合ブランチ上での直接実行は禁止されており、" if needs_branch_switch else ""
+        return (
+            f"{switch}tools/aico rebuild_indexes を実行してください"
+            f"（pr-only では{reason}一覧 5 ファイルを静的案内文へ揃えます）"
+        )
+    if mode_res.mode == "pr":
+        return rebuild_review
+    return f"tools/aico rebuild_indexes を実行してください{mode_hint}"
 
 
 def _sync_error_remediation(error: str, mgmt_rel: str) -> str:
@@ -300,15 +360,28 @@ def main() -> int:
         in_git_worktree=in_git_worktree,
     )
 
+    # None = invalid value: Category 2 reports it, and Categories 6 and 7 skip only the checks
+    # whose expected result depends on the policy.
+    try:
+        policy: str | None = resolve_integration_policy(ctx.manifest)
+    except AicoError:
+        policy = None
+
     # =========================================================================
     # Category 2: マニフェスト・ワーカー設定
     # =========================================================================
     cat = "マニフェスト・ワーカー設定"
     cat2_issue = False
     m_errors, m_warnings = validate_manifest(ctx.manifest)
+    policy_errors = validate_integration_policy(ctx.manifest["integration_policy"]) if policy is None else []
     for err in m_errors:
         cat2_issue = True
-        _add_item(checks, cat, "ERROR", err, "management/aico-manifest.json を修正してください")
+        rem = (
+            INTEGRATION_POLICY_REMEDIATION
+            if err in policy_errors
+            else "management/aico-manifest.json を修正してください"
+        )
+        _add_item(checks, cat, "ERROR", err, rem)
     for warn in m_warnings:
         cat2_issue = True
         _add_item(
@@ -928,7 +1001,15 @@ def main() -> int:
                 f"進行中（active）チケット間で branch '{br}' が重複しています: {', '.join(tids)}",
             )
 
-    # Cross-reference existence & bidirectional consistency
+    # Cross-reference existence (always) & bidirectional consistency (local-update only:
+    # pr-only records references on one side by design)
+    check_bidirectional = policy == "local-update"
+    listed_by: dict[str, set[str]] = {}  # child ticket ID -> tickets whose children contain it
+    for rec in all_records:
+        if rec.kind == "ticket":
+            for cid in (rec.data.get("children") or []):
+                listed_by.setdefault(cid, set()).add(rec.record_id)
+
     for rec in all_records:
         rel_p = to_posix_rel(rec.path, ctx.repo_root)
         d = rec.data
@@ -939,52 +1020,57 @@ def main() -> int:
                 if target is None or target.kind != "ticket":
                     cat6_issue = True
                     _add_item(checks, cat, "ERROR", f"{rel_p}: parent '{parent_id}' が実在するチケットではありません")
-                elif rec.record_id not in (target.data.get("children") or []):
+                elif check_bidirectional and rec.record_id not in (target.data.get("children") or []):
                     cat6_issue = True
                     _add_item(
                         checks,
                         cat,
                         "ERROR",
                         f"{rel_p}: parent '{parent_id}' の children に '{rec.record_id}' が含まれていません",
+                        _PARENT_CONFLICT_REMEDIATION if listed_by.get(rec.record_id) else _MISSING_REF_REMEDIATION,
                     )
             for cid in (d.get("children") or []):
                 target = by_id.get(cid)
                 if target is None or target.kind != "ticket":
                     cat6_issue = True
                     _add_item(checks, cat, "ERROR", f"{rel_p}: children '{cid}' が実在するチケットではありません")
-                elif target.data.get("parent") != rec.record_id:
+                elif check_bidirectional and target.data.get("parent") != rec.record_id:
                     cat6_issue = True
+                    has_other_parent = bool(target.data.get("parent")) or listed_by[cid] != {rec.record_id}
                     _add_item(
                         checks,
                         cat,
                         "ERROR",
                         f"{rel_p}: children '{cid}' の parent が '{rec.record_id}' と一致しません",
+                        _PARENT_CONFLICT_REMEDIATION if has_other_parent else _MISSING_REF_REMEDIATION,
                     )
             for did in (d.get("discussions") or []):
                 target = by_id.get(did)
                 if target is None or target.kind != "discussion":
                     cat6_issue = True
                     _add_item(checks, cat, "ERROR", f"{rel_p}: discussions '{did}' が実在する議事録ではありません")
-                elif rec.record_id not in (target.data.get("tickets") or []):
+                elif check_bidirectional and rec.record_id not in (target.data.get("tickets") or []):
                     cat6_issue = True
                     _add_item(
                         checks,
                         cat,
                         "ERROR",
                         f"{rel_p}: 議事録 '{did}' の tickets に '{rec.record_id}' が含まれていません",
+                        _MISSING_REF_REMEDIATION,
                     )
             for aid in (d.get("adrs") or []):
                 target = by_id.get(aid)
                 if target is None or target.kind != "adr":
                     cat6_issue = True
                     _add_item(checks, cat, "ERROR", f"{rel_p}: adrs '{aid}' が実在する ADR ではありません")
-                elif rec.record_id not in (target.data.get("tickets") or []):
+                elif check_bidirectional and rec.record_id not in (target.data.get("tickets") or []):
                     cat6_issue = True
                     _add_item(
                         checks,
                         cat,
                         "ERROR",
                         f"{rel_p}: ADR '{aid}' の tickets に '{rec.record_id}' が含まれていません",
+                        _MISSING_REF_REMEDIATION,
                     )
 
         elif rec.kind == "discussion":
@@ -993,26 +1079,28 @@ def main() -> int:
                 if target is None or target.kind != "ticket":
                     cat6_issue = True
                     _add_item(checks, cat, "ERROR", f"{rel_p}: tickets '{tid}' が実在するチケットではありません")
-                elif rec.record_id not in (target.data.get("discussions") or []):
+                elif check_bidirectional and rec.record_id not in (target.data.get("discussions") or []):
                     cat6_issue = True
                     _add_item(
                         checks,
                         cat,
                         "ERROR",
                         f"{rel_p}: チケット '{tid}' の discussions に '{rec.record_id}' が含まれていません",
+                        _MISSING_REF_REMEDIATION,
                     )
             for aid in (d.get("adrs") or []):
                 target = by_id.get(aid)
                 if target is None or target.kind != "adr":
                     cat6_issue = True
                     _add_item(checks, cat, "ERROR", f"{rel_p}: adrs '{aid}' が実在する ADR ではありません")
-                elif rec.record_id not in (target.data.get("discussions") or []):
+                elif check_bidirectional and rec.record_id not in (target.data.get("discussions") or []):
                     cat6_issue = True
                     _add_item(
                         checks,
                         cat,
                         "ERROR",
                         f"{rel_p}: ADR '{aid}' の discussions に '{rec.record_id}' が含まれていません",
+                        _MISSING_REF_REMEDIATION,
                     )
 
         elif rec.kind == "adr":
@@ -1027,26 +1115,28 @@ def main() -> int:
                 if target is None or target.kind != "discussion":
                     cat6_issue = True
                     _add_item(checks, cat, "ERROR", f"{rel_p}: discussions '{did}' が実在する議事録ではありません")
-                elif rec.record_id not in (target.data.get("adrs") or []):
+                elif check_bidirectional and rec.record_id not in (target.data.get("adrs") or []):
                     cat6_issue = True
                     _add_item(
                         checks,
                         cat,
                         "ERROR",
                         f"{rel_p}: 議事録 '{did}' の adrs に '{rec.record_id}' が含まれていません",
+                        _MISSING_REF_REMEDIATION,
                     )
             for tid in (d.get("tickets") or []):
                 target = by_id.get(tid)
                 if target is None or target.kind != "ticket":
                     cat6_issue = True
                     _add_item(checks, cat, "ERROR", f"{rel_p}: tickets '{tid}' が実在するチケットではありません")
-                elif rec.record_id not in (target.data.get("adrs") or []):
+                elif check_bidirectional and rec.record_id not in (target.data.get("adrs") or []):
                     cat6_issue = True
                     _add_item(
                         checks,
                         cat,
                         "ERROR",
                         f"{rel_p}: チケット '{tid}' の adrs に '{rec.record_id}' が含まれていません",
+                        _MISSING_REF_REMEDIATION,
                     )
 
         elif rec.kind == "runbook_record":
@@ -1055,8 +1145,24 @@ def main() -> int:
                     cat6_issue = True
                     _add_item(checks, cat, "ERROR", f"{rel_p}: followups '{fid}' が実在する記録ではありません")
 
-    if not cat6_issue:
-        _add_item(checks, cat, "OK", "すべての記録・frontmatter・3軸状態・相互参照は正常です")
+    if policy is None:
+        _add_item(
+            checks,
+            cat,
+            "OK",
+            "双方向一致検査は integration_policy 不正のためスキップしました"
+            if cat6_issue
+            else "記録・frontmatter・3軸状態・参照実在は正常です（integration_policy 不正のため双方向一致検査をスキップ）",
+        )
+    elif not cat6_issue:
+        _add_item(
+            checks,
+            cat,
+            "OK",
+            "すべての記録・frontmatter・3軸状態・参照実在は正常です（pr-only のため双方向一致検査は免除）"
+            if policy == "pr-only"
+            else "すべての記録・frontmatter・3軸状態・相互参照は正常です",
+        )
 
     # =========================================================================
     # Category 7: 一覧鮮度・リンク・Markdown構造
@@ -1064,35 +1170,34 @@ def main() -> int:
     cat = "一覧鮮度・リンク・Markdown構造"
     cat7_issue = False
     freshness_skipped = False
-    if not record_load_failed:
+    review_freshness_skipped = False  # pr-only still checks the 5 shared index files
+    if not record_load_failed and policy is not None:
         if mode_res.mode == "pr" and mode_res.target_branch is None:
-            freshness_skipped = True
-        else:
+            freshness_skipped = policy == "local-update"
+            review_freshness_skipped = policy == "pr-only"
+        if not freshness_skipped:
+            needs_branch_switch = current_branch is None or current_branch == integ
             try:
                 stale = check_index_freshness(
                     ctx,
                     current_branch=current_branch,
                     mode=mode_res.mode,
                     target_branch=mode_res.target_branch,
+                    integration_policy=policy,
                 )
                 for s in stale:
                     cat7_issue = True
-                    if mode_res.mode == "pr":
-                        tkt_id = _extract_ticket_id_from_review_index_path(s) or "<チケットID>"
-                        rem = f"tools/aico rebuild_indexes --scope reviews --target {tkt_id} を実行してください"
-                    elif mode_res.is_ambiguous_detached:
-                        rem = (
-                            "tools/aico rebuild_indexes を実行してください"
-                            "（PR / 非統合ブランチでの実行時は tools/aico doctor --mode pr を指定してください）"
-                        )
-                    else:
-                        rem = "tools/aico rebuild_indexes を実行してください"
                     _add_item(
                         checks,
                         cat,
                         "WARN",
                         f"一覧の鮮度ドリフト: {s}",
-                        rem,
+                        _stale_index_remediation(
+                            s,
+                            policy=policy,
+                            mode_res=mode_res,
+                            needs_branch_switch=needs_branch_switch,
+                        ),
                     )
             except Exception as exc:
                 cat7_issue = True
@@ -1118,23 +1223,36 @@ def main() -> int:
             cat7_issue = True
             _add_item(checks, cat, "WARN", f"{rel_md}: {mw}", "Markdown 構造（見出し・コードブロック言語指定）を修正してください")
 
-    if not cat7_issue:
-        if freshness_skipped:
-            _add_item(
-                checks,
-                cat,
-                "OK",
-                "相対リンク・Markdown構造は正常です（一覧鮮度検査は pr モード・対象ブランチ未特定のためスキップ）",
-            )
-        else:
-            _add_item(checks, cat, "OK", "一覧鮮度・相対リンク・Markdown構造は正常です")
+    if policy is None:
+        _add_item(
+            checks,
+            cat,
+            "OK",
+            "一覧鮮度検査は integration_policy 不正のためスキップしました"
+            if cat7_issue
+            else "相対リンク・Markdown構造は正常です（integration_policy 不正のため一覧鮮度検査をスキップ）",
+        )
     elif freshness_skipped:
         _add_item(
             checks,
             cat,
             "OK",
-            "一覧鮮度検査は pr モード・対象ブランチ未特定のためスキップしました",
+            "一覧鮮度検査は pr モード・対象ブランチ未特定のためスキップしました"
+            if cat7_issue
+            else "相対リンク・Markdown構造は正常です（一覧鮮度検査は pr モード・対象ブランチ未特定のためスキップ）",
         )
+    elif review_freshness_skipped:
+        _add_item(
+            checks,
+            cat,
+            "OK",
+            "review/index.md 鮮度検査のみ pr モード・対象ブランチ未特定のためスキップしました"
+            if cat7_issue
+            else "一覧 5 ファイル（静的案内文）・相対リンク・Markdown構造は正常です"
+            "（review/index.md 鮮度検査のみ pr モード・対象ブランチ未特定のためスキップ）",
+        )
+    elif not cat7_issue:
+        _add_item(checks, cat, "OK", "一覧鮮度・相対リンク・Markdown構造は正常です")
 
     # Summarize
     error_msgs = [f"[{c['category']}] {c['message']}" for c in checks if c["level"] == "ERROR"]
@@ -1144,6 +1262,7 @@ def main() -> int:
     lines = [
         f"AIco Doctor 診断結果: OK={ok_count}, WARN={len(warn_msgs)}, ERROR={len(error_msgs)}",
         f"診断モード: {mode_res.mode}",
+        f"統合ポリシー: {policy or 'invalid'}",
     ]
     for c in checks:
         line = f"[{c['level']}] ({c['category']}) {c['message']}"
@@ -1171,6 +1290,7 @@ def main() -> int:
 
     data: dict[str, Any] = {
         "mode": mode_res.mode,
+        "integration_policy": policy or "invalid",
         "strict": args.strict,
         "summary": {"ok": ok_count, "warn": len(warn_msgs), "error": len(error_msgs)},
     }

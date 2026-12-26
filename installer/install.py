@@ -28,6 +28,9 @@ sys.dont_write_bytecode = True
 
 AICO_VERSION = "0.5.1"
 DEFAULT_SOURCE_REPO = "https://github.com/sasaki819/AIco.git"
+# Kept in step with _lib/manifest.py, which this standalone script cannot import
+INTEGRATION_POLICIES = ("local-update", "pr-only")
+DEFAULT_INTEGRATION_POLICY = "local-update"
 MANAGED_BEGIN = "<!-- AICO:BEGIN -->"
 MANAGED_END = "<!-- AICO:END -->"
 HASH_MANAGED_BEGIN_RE = re.compile(r"^[ \t]*# AICO:BEGIN[ \t]*$")
@@ -65,6 +68,30 @@ def _configure_stdio() -> None:
                 stream.reconfigure(encoding="utf-8", errors="replace")
             except Exception:
                 pass
+
+
+def _resolve_integration_policy(manifest: dict[str, Any], owner: str) -> str:
+    """Return integration_policy (a missing key means the default), rejecting any invalid value."""
+    value = manifest.get("integration_policy", DEFAULT_INTEGRATION_POLICY)
+    if not isinstance(value, str) or value not in INTEGRATION_POLICIES:
+        raise InstallError(
+            f"{owner}の integration_policy は {' / '.join(INTEGRATION_POLICIES)} の"
+            f"いずれかである必要があります: {value!r}"
+        )
+    return value
+
+
+def _fill_integration_policy(manifest: dict[str, Any]) -> dict[str, Any]:
+    """Add a missing integration_policy right after integration_branch (or at the end)."""
+    if "integration_policy" in manifest:
+        return manifest
+    filled: dict[str, Any] = {}
+    for key, value in manifest.items():
+        filled[key] = value
+        if key == "integration_branch":
+            filled["integration_policy"] = DEFAULT_INTEGRATION_POLICY
+    filled.setdefault("integration_policy", DEFAULT_INTEGRATION_POLICY)
+    return filled
 
 
 def _to_posix_rel(path: Path, base: Path) -> str:
@@ -656,8 +683,9 @@ def _perform_install(
     else:
         existing_ga_text = ""
 
-    # Pre-validate optional-skills templates BEFORE any write (fail-closed)
+    # Pre-validate the template manifest and optional-skills templates BEFORE any write (fail-closed)
     tpl_manifest = json.loads((mgmt_src / "aico-manifest.json").read_text(encoding="utf-8"))
+    _resolve_integration_policy(tpl_manifest, "テンプレート")
     tpl_opt_skills = tpl_manifest.get("optional_skills")
     if tpl_opt_skills is None:
         manifest_opt_names: list[str] = []
@@ -688,7 +716,7 @@ def _perform_install(
             continue
         dst_file = mgmt_dst / rel
         if rel.as_posix() == "aico-manifest.json":
-            manifest_data = json.loads(src_file.read_text(encoding="utf-8"))
+            manifest_data = _fill_integration_policy(json.loads(src_file.read_text(encoding="utf-8")))
             manifest_data["management_root"] = management_root
             manifest_data["source_repository"] = recorded_source_repo
             content = json.dumps(manifest_data, ensure_ascii=False, indent=2) + "\n"

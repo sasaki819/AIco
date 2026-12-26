@@ -27,6 +27,7 @@ from _lib.validation import (
     SCHEMA_KEYS,
     count_unresolved_findings,
     detect_record_kind,
+    require_non_integration_in_pr_only,
     resolve_target,
     sync_bidirectional_ref,
     validate_record_frontmatter,
@@ -84,6 +85,7 @@ def main() -> int:
         raise AicoUsageError("--set / --set-null / --add / --remove / --supersedes のいずれかを指定してください")
 
     ctx = resolve_context(__file__, args.root)
+    require_non_integration_in_pr_only(ctx)
     file_path = _resolve_file_path(args.file, ctx.repo_root)
     if not file_path.is_file():
         raise AicoError(f"対象ファイルが存在しません: {args.file}")

@@ -77,7 +77,7 @@ def add_common_args(
         parser.add_argument(
             "--allow-non-integration",
             action="store_true",
-            help="統合ブランチ以外での実行ガードを明示的に解除する",
+            help="統合ブランチ以外での実行ガードを明示的に解除する（integration_policy: local-update 時のみ有効）",
         )
 
 

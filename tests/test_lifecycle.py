@@ -16,6 +16,7 @@ from typing import Any
 from tests.helpers import (
     INSTALLER_DIR,
     REPO_ROOT,
+    SCRIPTS_LIB_ROOT,
     create_symlink_or_skip,
     find_git_bash,
     git,
@@ -2673,6 +2674,737 @@ def verify(ctx):
             self.assertEqual(p_err.returncode, 1)
             self.assertEqual((repo / "AGENTS.md").read_text(encoding="utf-8"), agents_before)
             self.assertTrue((repo / ".gitattributes").is_symlink())
+
+
+# Drives init.py with a fake TTY stdin (no pty, so it also runs on Windows).
+_TTY_DRIVER = """
+import io, runpy, sys
+
+class TtyInput(io.StringIO):
+    def isatty(self):
+        return True
+
+script = sys.argv[1]
+sys.stdin = TtyInput(sys.stdin.read())
+sys.argv = [script, *sys.argv[2:]]
+runpy.run_path(script, run_name="__main__")
+"""
+
+# Runs a script with the nth writing (non-dry-run) call of one library function failing.
+_FAIL_DRIVER = """
+import importlib, runpy, sys
+from pathlib import Path
+
+script, owner, name, nth = sys.argv[1:5]
+sys.path.insert(0, str(Path(script).parent))
+module = importlib.import_module(owner)
+original, writes = getattr(module, name), 0
+
+def failing(*args, **kwargs):
+    global writes
+    if not kwargs.get("dry_run"):
+        writes += 1
+        if writes == int(nth):
+            raise OSError("injected failure")
+    return original(*args, **kwargs)
+
+setattr(module, name, failing)
+sys.argv = [script, *sys.argv[5:]]
+runpy.run_path(script, run_name="__main__")
+"""
+
+
+class TestIntegrationPolicyLifecycle(unittest.TestCase):
+    """integration_policy (local-update / pr-only) across install, init, update and upgrade."""
+
+    MANIFEST = "management/aico-manifest.json"
+    INDEXES = (
+        "management/index.md",
+        "management/02.discussions/index.md",
+        "management/03.adr/index.md",
+        "management/04.tickets/index.md",
+        "management/05.runbooks/index.md",
+    )
+    PR_ONLY_NOTICE = "PR 型運用（`integration_policy: pr-only`）のため"
+    INVALID_VALUES: tuple[Any, ...] = (None, "", 1, "bogus")
+    DATA_KEYS = (
+        "dry_run",
+        "integration_branch",
+        "integration_policy",
+        "tools",
+        "optional_skills",
+        "source_repository",
+        "pr_template",
+        "pr_template_action",
+        "synced_ref_files",
+        "doctor",
+    )
+
+    # ----- helpers -----
+
+    def _repo(self, base: Path) -> Path:
+        return setup_installed_repo(base / "repo", tools="claude")
+
+    def _init(self, repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+        return run_script(repo, "init.py", *args, clear_ci_env=True)
+
+    def _init_tty(self, repo: Path, answers: list[str], *args: str) -> subprocess.CompletedProcess[str]:
+        script = repo / "management" / "scripts" / "init.py"
+        return run_cmd(
+            [sys.executable, "-c", _TTY_DRIVER, str(script), *args],
+            repo,
+            stdin_text="".join(f"{a}\n" for a in answers),
+            clear_ci_env=True,
+        )
+
+    def _assert_rc(self, proc: subprocess.CompletedProcess[str], rc: int = 0) -> None:
+        self.assertEqual(proc.returncode, rc, proc.stdout + proc.stderr)
+
+    def _manifest(self, repo: Path) -> dict[str, Any]:
+        return json.loads((repo / self.MANIFEST).read_text(encoding="utf-8"))
+
+    def _write_json(self, path: Path, data: dict[str, Any]) -> None:
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+    def _set_policy(self, repo: Path, value: Any) -> None:
+        data = self._manifest(repo)
+        data["integration_policy"] = value
+        self._write_json(repo / self.MANIFEST, data)
+
+    def _drop_policy(self, repo: Path) -> list[str]:
+        """Make a pre-integration_policy manifest and return the key order expected after filling."""
+        data = self._manifest(repo)
+        del data["integration_policy"]
+        self._write_json(repo / self.MANIFEST, data)
+        keys = list(data)
+        keys.insert(keys.index("integration_branch") + 1, "integration_policy")
+        return keys
+
+    def _commit(self, repo: Path, message: str) -> None:
+        git(repo, "add", "-A")
+        git(repo, "commit", "--allow-empty", "-m", message)
+
+    def _switch_to_pr_only(self, repo: Path) -> None:
+        git(repo, "checkout", "-b", "chore/mgmt")
+        self._assert_rc(self._init(repo, "--integration-policy", "pr-only"))
+        self._commit(repo, "chore: switch to pr-only")
+
+    def _create(self, repo: Path, script: str, slug: str, *args: str) -> tuple[str, str]:
+        proc = run_script(repo, script, "--slug", slug, "--title", slug, *args, "--json")
+        self._assert_rc(proc)
+        payload = parse_json_output(proc)
+        return payload["id"], payload["path"]
+
+    def _refs(self, repo: Path, rel: str, key: str) -> Any:
+        if str(SCRIPTS_LIB_ROOT) not in sys.path:
+            sys.path.insert(0, str(SCRIPTS_LIB_ROOT))
+        from _lib.frontmatter import parse_frontmatter
+
+        data, _ = parse_frontmatter((repo / rel).read_text(encoding="utf-8"))
+        assert data is not None
+        return data.get(key)
+
+    def _set_refs(self, repo: Path, rel: str, key: str, value: Any) -> None:
+        """Rewrite one frontmatter key directly, bypassing the two-way sync of the scripts."""
+        if str(SCRIPTS_LIB_ROOT) not in sys.path:
+            sys.path.insert(0, str(SCRIPTS_LIB_ROOT))
+        from _lib.frontmatter import dump_frontmatter, parse_frontmatter
+
+        path = repo / rel
+        data, body = parse_frontmatter(path.read_text(encoding="utf-8"))
+        assert data is not None
+        data[key] = value
+        path.write_text(dump_frontmatter(data, body, list(data)), encoding="utf-8", newline="\n")
+
+    def _create_one_sided_records(self, repo: Path) -> dict[str, tuple[str, str]]:
+        """Create records under pr-only (working branch), covering all 4 pairs; one is archived."""
+        rec: dict[str, tuple[str, str]] = {}
+        rec["disc"] = self._create(repo, "create_discussion.py", "disc")
+        old_id, old_path = self._create(repo, "create_discussion.py", "old-disc")
+        self._assert_rc(run_script(repo, "update_frontmatter.py", "--file", old_path, "--set", "status=done"))
+        self._assert_rc(run_script(repo, "archive_record.py", "--target", old_id))
+        rec["archived"] = (old_id, f"management/02.discussions/archived/{Path(old_path).name}")
+        disc_id = rec["disc"][0]
+        rec["adr"] = self._create(repo, "create_adr.py", "adr", "--discussion", disc_id)
+        rec["parent"] = self._create(repo, "create_ticket.py", "parent", "--discussion", old_id)
+        rec["child"] = self._create(
+            repo,
+            "create_ticket.py",
+            "child",
+            "--parent",
+            rec["parent"][0],
+            "--discussion",
+            disc_id,
+            "--adr",
+            rec["adr"][0],
+        )
+        rec["adr2"] = self._create(repo, "create_adr.py", "adr2", "--ticket", rec["parent"][0])
+        # Precondition: nothing was written back to the older records
+        self.assertEqual(self._refs(repo, rec["parent"][1], "children"), [])
+        self.assertEqual(self._refs(repo, rec["disc"][1], "tickets"), [])
+        self.assertEqual(self._refs(repo, rec["archived"][1], "tickets"), [])
+        return rec
+
+    def _assert_completed(self, repo: Path, rec: dict[str, tuple[str, str]]) -> None:
+        for name, key, others in (
+            ("disc", "tickets", ["child"]),
+            ("disc", "adrs", ["adr"]),
+            ("archived", "tickets", ["parent"]),
+            ("adr", "tickets", ["child"]),
+            ("parent", "children", ["child"]),
+            ("parent", "adrs", ["adr2"]),
+        ):
+            with self.subTest(record=name, key=key):
+                self.assertEqual(self._refs(repo, rec[name][1], key), [rec[o][0] for o in others])
+
+    def _assert_dynamic_indexes(self, repo: Path, rec: dict[str, tuple[str, str]]) -> None:
+        for rel in self.INDEXES:
+            self.assertNotIn(self.PR_ONLY_NOTICE, (repo / rel).read_text(encoding="utf-8"), rel)
+        for rel, name in zip(self.INDEXES[1:4], ("disc", "adr", "child")):
+            self.assertIn(rec[name][0], (repo / rel).read_text(encoding="utf-8"), rel)
+
+    def _assert_no_doctor_errors(self, repo: Path) -> None:
+        proc = run_script(repo, "doctor.py", "--json", clear_ci_env=True)
+        self._assert_rc(proc)
+        self.assertEqual(parse_json_output(proc)["data"]["summary"]["error"], 0, proc.stdout)
+
+    def _assert_indexes_are_notices(self, repo: Path) -> None:
+        for rel in self.INDEXES:
+            self.assertIn(self.PR_ONLY_NOTICE, (repo / rel).read_text(encoding="utf-8"), rel)
+
+    def _next_version_source(self, base: Path) -> tuple[Path, str]:
+        cur = json.loads((REPO_ROOT / "template" / self.MANIFEST).read_text(encoding="utf-8"))["aico_version"]
+        major, minor, patch = (int(x) for x in cur.split("."))
+        ver = f"{major}.{minor}.{patch + 1}"
+        return make_source_copy(base / "src_next", version=ver), ver
+
+    def _upgrade(self, repo: Path, src: Path, *args: str) -> subprocess.CompletedProcess[str]:
+        """Run the target version's installer/upgrade.py directly (the emergency route)."""
+        return run_cmd(
+            [sys.executable, str(src / "installer" / "upgrade.py"), "--source", str(src), "--json", *args],
+            repo,
+            clear_ci_env=True,
+        )
+
+    def _update(self, repo: Path, src: Path, *args: str) -> subprocess.CompletedProcess[str]:
+        return run_script(repo, "update.py", "--source", str(src), "--json", *args, clear_ci_env=True)
+
+    def _assert_rejected(self, repo: Path, run: Any, expected: str) -> None:
+        snap = snapshot_tree(repo)
+        proc = run()
+        self._assert_rc(proc, 1)
+        self.assertIn(expected, proc.stdout + proc.stderr)
+        self.assertEqual(snapshot_tree(repo), snap)
+
+    # ----- install.py -----
+
+    def test_install_places_fills_and_validates_integration_policy(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            src = make_source_copy(base / "src", version="0.1.0")
+            src_manifest = src / "template" / "management" / "aico-manifest.json"
+            original = json.loads(src_manifest.read_text(encoding="utf-8"))
+
+            def install(repo: Path) -> subprocess.CompletedProcess[str]:
+                return run_cmd(
+                    [sys.executable, str(src / "installer" / "install.py"), "--source", str(src)],
+                    repo,
+                )
+
+            for label, dropped in (
+                ("as-is", ()),
+                ("no-policy", ("integration_policy",)),
+                ("no-policy-no-branch", ("integration_policy", "integration_branch")),
+            ):
+                with self.subTest(label):
+                    self._write_json(src_manifest, {k: v for k, v in original.items() if k not in dropped})
+                    repo = init_git_repo(base / label)
+                    self._assert_rc(install(repo))
+                    placed = self._manifest(repo)
+                    keys = list(placed)
+                    self.assertEqual(placed["integration_policy"], "local-update")
+                    if "integration_branch" in placed:
+                        self.assertEqual(keys[keys.index("integration_branch") + 1], "integration_policy")
+                    else:
+                        self.assertEqual(keys[-1], "integration_policy")
+
+            repo = init_git_repo(base / "invalid")
+            paths = sorted(p.relative_to(repo).as_posix() for p in repo.rglob("*") if ".git" not in p.parts)
+            snap = snapshot_tree(repo)
+            for value in self.INVALID_VALUES:
+                with self.subTest(value=value):
+                    self._write_json(src_manifest, {**original, "integration_policy": value})
+                    proc = install(repo)
+                    self._assert_rc(proc, 1)
+                    self.assertIn("integration_policy", proc.stdout + proc.stderr)
+                    self.assertEqual(snapshot_tree(repo), snap)
+                    self.assertEqual(
+                        sorted(p.relative_to(repo).as_posix() for p in repo.rglob("*") if ".git" not in p.parts),
+                        paths,
+                    )
+
+    # ----- init.py -----
+
+    def test_init_switch_to_pr_only_needs_working_branch(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = self._repo(base)
+            switch = ("--integration-policy", "pr-only")
+            no_git = base / "no_git"
+            shutil.copytree(repo, no_git, ignore=shutil.ignore_patterns(".git"))
+
+            def rejected(target: Path, label: str, expected: str) -> None:
+                for extra in ((), ("--dry-run",)):
+                    with self.subTest(label, extra=extra):
+                        self._assert_rejected(target, lambda: self._init(target, *switch, *extra), expected)
+
+            rejected(repo, "integration-branch", "pr-only")
+            git(repo, "checkout", "--detach")
+            rejected(repo, "detached", "pr-only")
+            rejected(no_git, "non-git", "Git")
+
+            git(repo, "checkout", "-b", "chore/mgmt")
+            before = snapshot_tree(repo)
+            self._assert_rc(self._init(repo, *switch))
+            after = snapshot_tree(repo)
+            self.assertEqual(set(after), set(before))
+            self.assertEqual(
+                {rel for rel in after if after[rel] != before[rel]},
+                {self.MANIFEST, *self.INDEXES},
+            )
+            self.assertEqual(self._manifest(repo)["integration_policy"], "pr-only")
+            self._assert_indexes_are_notices(repo)
+
+    def test_init_switch_back_completes_refs_on_any_branch(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = self._repo(base)
+            self._switch_to_pr_only(repo)
+            rec = self._create_one_sided_records(repo)
+            self._commit(repo, "docs: one-sided records")
+            git(repo, "checkout", "develop")
+            git(repo, "merge", "--ff-only", "chore/mgmt")
+            working = base / "working"
+            shutil.copytree(repo, working)
+            git(working, "checkout", "chore/mgmt")
+            expected = sorted(rec[n][1] for n in ("disc", "archived", "adr", "parent"))
+
+            for label, target in (("integration-branch", repo), ("working-branch", working)):
+                with self.subTest(label):
+                    args = ("--integration-policy", "local-update", "--json")
+                    snap = snapshot_tree(target)
+                    dry = self._init(target, *args, "--dry-run")
+                    self._assert_rc(dry)
+                    self.assertEqual(parse_json_output(dry)["data"]["synced_ref_files"], expected)
+                    self.assertEqual(snapshot_tree(target), snap)
+
+                    proc = self._init(target, *args)
+                    self._assert_rc(proc)
+                    self.assertEqual(parse_json_output(proc)["data"]["synced_ref_files"], expected)
+                    self.assertEqual(self._manifest(target)["integration_policy"], "local-update")
+                    self._assert_completed(target, rec)
+                    self._assert_dynamic_indexes(target, rec)
+                    self._assert_no_doctor_errors(target)
+
+    def test_init_interrupted_switch_back_resumes_on_rerun(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            origin = self._repo(base)
+            self._switch_to_pr_only(origin)
+            rec = self._create_one_sided_records(origin)
+            self._commit(origin, "docs: one-sided records")
+            args = ("--integration-policy", "local-update")
+
+            # (failing call, which of its writes fails, policy then left in the manifest), in write order
+            for i, (owner, name, nth, left) in enumerate(
+                (
+                    ("_lib.references", "write_text_atomic", 2, "pr-only"),
+                    ("_lib.manifest", "save_manifest", 1, "pr-only"),
+                    ("_lib.agents_sync", "apply_sync", 1, "local-update"),
+                    ("_lib.indexes", "rebuild_indexes", 1, "local-update"),
+                )
+            ):
+                with self.subTest(failing=name):
+                    repo = base / f"case{i}"
+                    shutil.copytree(origin, repo)
+                    script = repo / "management" / "scripts" / "init.py"
+                    failed = run_cmd(
+                        [sys.executable, "-c", _FAIL_DRIVER, str(script), owner, name, str(nth), *args],
+                        repo,
+                        clear_ci_env=True,
+                    )
+                    self._assert_rc(failed, 1)
+                    self.assertIn("injected failure", failed.stderr)
+                    self.assertEqual(self._manifest(repo)["integration_policy"], left)
+
+                    self._assert_rc(self._init(repo, *args))
+                    self.assertEqual(self._manifest(repo)["integration_policy"], "local-update")
+                    self._assert_completed(repo, rec)
+                    self._assert_dynamic_indexes(repo, rec)
+                    self._assert_no_doctor_errors(repo)
+
+    def test_init_switch_back_with_ref_conflicts_changes_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._repo(Path(td))
+            self._switch_to_pr_only(repo)
+            disc_id, _ = self._create(repo, "create_discussion.py", "disc")
+            p1_id, _ = self._create(repo, "create_ticket.py", "parent-one")
+            _, p2 = self._create(repo, "create_ticket.py", "parent-two")
+            child_id, child = self._create(
+                repo, "create_ticket.py", "child", "--parent", p1_id, "--discussion", disc_id
+            )
+            missing = "20000101-000000-discussion-missing"
+
+            for label, rel, key, value, expected in (
+                ("unknown-id", child, "discussions", [disc_id, missing], missing),
+                ("two-parents", p2, "children", [child_id], child_id),
+            ):
+                original = (repo / rel).read_bytes()
+                self._set_refs(repo, rel, key, value)
+                for extra in ((), ("--dry-run",)):
+                    with self.subTest(label, extra=extra):
+                        self._assert_rejected(
+                            repo,
+                            lambda: self._init(repo, "--integration-policy", "local-update", *extra),
+                            expected,
+                        )
+                (repo / rel).write_bytes(original)
+
+    def test_init_sync_refs_completes_once_and_is_rejected_with_pr_only(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._repo(Path(td))
+            disc_id, disc = self._create(repo, "create_discussion.py", "disc")
+            adr_id, adr = self._create(repo, "create_adr.py", "adr", "--discussion", disc_id)
+            parent_id, parent = self._create(repo, "create_ticket.py", "parent")
+            child_id, _ = self._create(
+                repo,
+                "create_ticket.py",
+                "child",
+                "--parent",
+                parent_id,
+                "--discussion",
+                disc_id,
+                "--adr",
+                adr_id,
+            )
+            lost = ((disc, "tickets"), (parent, "children"), (adr, "tickets"))
+            for rel, key in lost:
+                self._set_refs(repo, rel, key, [])
+            expected = sorted(rel for rel, _ in lost)
+
+            snap = snapshot_tree(repo)
+            dry = self._init(repo, "--sync-refs", "--dry-run", "--json")
+            self._assert_rc(dry)
+            self.assertEqual(parse_json_output(dry)["data"]["synced_ref_files"], expected)
+            self.assertEqual(snapshot_tree(repo), snap)
+
+            first = self._init(repo, "--sync-refs", "--json")
+            self._assert_rc(first)
+            self.assertEqual(parse_json_output(first)["data"]["synced_ref_files"], expected)
+            for rel, key in lost:
+                self.assertEqual(self._refs(repo, rel, key), [child_id], rel)
+            second = self._init(repo, "--sync-refs", "--json")
+            self._assert_rc(second)
+            self.assertEqual(parse_json_output(second)["data"]["synced_ref_files"], [])
+
+            for value in ("bogus", ""):
+                with self.subTest("argparse", value=value):
+                    snap = snapshot_tree(repo)
+                    self._assert_rc(self._init(repo, "--integration-policy", value), 2)
+                    self.assertEqual(snapshot_tree(repo), snap)
+
+            self._commit(repo, "docs: records")
+            git(repo, "checkout", "-b", "chore/mgmt")
+            both = ("--sync-refs", "--integration-policy", "pr-only")
+            with self.subTest("switching to pr-only"):
+                self._assert_rejected(repo, lambda: self._init(repo, *both), "--sync-refs")
+            self._assert_rc(self._init(repo, "--integration-policy", "pr-only"))
+            for args in (both, ("--sync-refs",), ("--sync-refs", "--dry-run")):
+                with self.subTest("staying on pr-only", args=args):
+                    self._assert_rejected(repo, lambda: self._init(repo, *args), "--sync-refs")
+
+    def test_init_setting_flags_alone_do_not_start_wizard_on_tty(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._repo(Path(td))
+            wizard = "初期設定ウィザード"
+            control = self._init_tty(repo, [""] * 7)
+            self._assert_rc(control)
+            self.assertIn(wizard, control.stdout)
+
+            for args in (("--sync-refs",), ("--integration-policy", "local-update")):
+                with self.subTest(args=args):
+                    proc = self._init_tty(repo, ["bogus"] * 7, *args)
+                    self._assert_rc(proc)
+                    self.assertNotIn(wizard, proc.stdout)
+
+    def test_init_wizard_switches_keeps_and_repairs_policy(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._repo(Path(td))
+            git(repo, "checkout", "-b", "chore/mgmt")
+
+            def wizard(policy: str) -> subprocess.CompletedProcess[str]:
+                # integration_branch, policy, tools, source, pr_template, worker_models?, optional_skills?
+                return self._init_tty(repo, ["", policy, "", "", "", "N", "N"])
+
+            def prompt_default(proc: subprocess.CompletedProcess[str], value: str) -> None:
+                self.assertRegex(proc.stdout, rf"integration_policy: [^\n]*\) \[{value}\]: ")
+
+            with self.subTest("to pr-only"):
+                proc = wizard("pr-only")
+                self._assert_rc(proc)
+                prompt_default(proc, "local-update")
+                self.assertEqual(self._manifest(repo)["integration_policy"], "pr-only")
+                self._assert_indexes_are_notices(repo)
+
+            with self.subTest("keep the default"):
+                snap = snapshot_tree(repo)
+                proc = wizard("")
+                self._assert_rc(proc)
+                prompt_default(proc, "pr-only")
+                self.assertEqual(snapshot_tree(repo), snap)
+
+            rec = self._create_one_sided_records(repo)
+            with self.subTest("invalid answer"):
+                self._assert_rejected(repo, lambda: wizard("bogus"), "integration_policy")
+
+            with self.subTest("back to local-update"):
+                self._assert_rc(wizard("local-update"))
+                self.assertEqual(self._manifest(repo)["integration_policy"], "local-update")
+                self._assert_completed(repo, rec)
+                self._assert_dynamic_indexes(repo, rec)
+
+            # Repairing an invalid value must not complete refs automatically
+            disc = rec["disc"][1]
+            self._set_refs(repo, disc, "tickets", [])
+            for answer, result in (("", "local-update"), ("pr-only", "pr-only")):
+                with self.subTest("repair", answer=answer):
+                    self._set_policy(repo, "bogus")
+                    proc = wizard(answer)
+                    # doctor reports the one-sided ref under local-update, hence a non-zero exit there
+                    self._assert_rc(proc, 1 if result == "local-update" else 0)
+                    if result == "local-update":
+                        self.assertIn("tools/aico init --sync-refs", proc.stderr)
+                    prompt_default(proc, "local-update")
+                    self.assertEqual(self._manifest(repo)["integration_policy"], result)
+                    self.assertEqual(self._refs(repo, disc, "tickets"), [])
+
+    def test_init_invalid_and_missing_policy_without_prompt(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._repo(Path(td))
+            disc_id, disc = self._create(repo, "create_discussion.py", "disc")
+            ticket_id, _ = self._create(repo, "create_ticket.py", "ticket", "--discussion", disc_id)
+
+            for value in self.INVALID_VALUES:
+                self._set_policy(repo, value)
+                for extra in ((), ("--dry-run",)):
+                    with self.subTest(value=value, extra=extra):
+                        self._assert_rejected(
+                            repo,
+                            lambda: self._init(repo, "--tools", "claude", *extra),
+                            "integration_policy",
+                        )
+
+            self._set_refs(repo, disc, "tickets", [])
+            one_sided = (repo / disc).read_bytes()
+            git(repo, "checkout", "-b", "chore/mgmt")
+            for policy in ("local-update", "pr-only"):
+                with self.subTest("repair", policy=policy):
+                    self._set_policy(repo, "bogus")
+                    proc = self._init(repo, "--integration-policy", policy, "--json")
+                    # doctor reports the one-sided ref under local-update, hence a non-zero exit there
+                    self._assert_rc(proc, 1 if policy == "local-update" else 0)
+                    payload = parse_json_output(proc)
+                    self.assertEqual(payload["data"]["synced_ref_files"], [])
+                    if policy == "local-update":
+                        self.assertIn("tools/aico init --sync-refs", "\n".join(payload["errors"]))
+                    self.assertEqual(self._manifest(repo)["integration_policy"], policy)
+                    self.assertEqual((repo / disc).read_bytes(), one_sided)
+
+            with self.subTest("missing key"):
+                self._set_policy(repo, "local-update")
+                self._set_refs(repo, disc, "tickets", [ticket_id])
+                expected_keys = self._drop_policy(repo)
+                self._assert_rc(self._init(repo, "--tools", "claude"))
+                filled = self._manifest(repo)
+                self.assertEqual(filled["integration_policy"], "local-update")
+                self.assertEqual(list(filled), expected_keys)
+
+    def test_init_invalid_policy_error_shows_how_to_repair(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._repo(Path(td))
+            self._set_policy(repo, "bogus")
+            self._assert_rejected(repo, lambda: self._init(repo, "--tools", "claude"), "--integration-policy")
+
+    def test_init_json_data_contract_including_doctor_error(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._repo(Path(td))
+            disc_id, disc = self._create(repo, "create_discussion.py", "disc")
+            self._create(repo, "create_ticket.py", "ticket", "--discussion", disc_id)
+
+            def check(proc: subprocess.CompletedProcess[str], synced: list[str], *, dry_run: bool) -> dict[str, Any]:
+                payload = parse_json_output(proc)
+                data = payload["data"]
+                self.assertEqual(set(self.DATA_KEYS) - set(data), set(), proc.stdout)
+                self.assertEqual(data["dry_run"], dry_run)
+                self.assertEqual(data["integration_policy"], "local-update")
+                self.assertEqual(data["synced_ref_files"], synced)
+                self.assertLessEqual(set(synced), set(payload["changed_files"]))
+                self.assertEqual(len(payload["changed_files"]), len(set(payload["changed_files"])))
+                return payload
+
+            with self.subTest("nothing to sync"):
+                proc = self._init(repo, "--tools", "claude", "--json")
+                self._assert_rc(proc)
+                check(proc, [], dry_run=False)
+
+            self._set_refs(repo, disc, "tickets", [])
+            with self.subTest("dry-run"):
+                proc = self._init(repo, "--sync-refs", "--dry-run", "--json")
+                self._assert_rc(proc)
+                check(proc, [disc], dry_run=True)
+
+            with self.subTest("normal"):
+                proc = self._init(repo, "--sync-refs", "--json")
+                self._assert_rc(proc)
+                check(proc, [disc], dry_run=False)
+
+            with self.subTest("doctor error"):
+                _, broken = self._create(repo, "create_discussion.py", "broken")
+                self._set_refs(repo, broken, "status", "no-such-status")
+                self._set_refs(repo, disc, "tickets", [])
+                proc = self._init(repo, "--sync-refs", "--json")
+                self._assert_rc(proc, 1)
+                payload = check(proc, [disc], dry_run=False)
+                self.assertEqual(payload["status"], "error")
+                self.assertGreater(payload["data"]["doctor"]["error"], 0)
+
+    # ----- update.py / upgrade.py -----
+
+    def test_update_pr_only_project_keeps_settings_and_guards_branches(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            src, next_ver = self._next_version_source(base)
+            repo = self._repo(base)
+            self._switch_to_pr_only(repo)
+            self._assert_rc(
+                self._init(
+                    repo,
+                    "--disable-skills",
+                    "aico-archive",
+                    "--pr-template",
+                    "docs/pr.md",
+                    "--source",
+                    "https://example.invalid/aico.git",
+                )
+            )
+            data = self._manifest(repo)
+            data["worker_models"]["claude"]["high"] = {"model": "model-x", "effort": "high"}
+            self._write_json(repo / self.MANIFEST, data)
+            self._assert_rc(run_script(repo, "sync_agents.py"))
+            self._commit(repo, "chore: project settings")
+            git(repo, "checkout", "develop")
+            git(repo, "merge", "--ff-only", "chore/mgmt")
+
+            def check_only(label: str) -> None:
+                with self.subTest("--check", branch=label):
+                    snap = snapshot_tree(repo)
+                    proc = self._update(repo, src, "--check")
+                    self._assert_rc(proc)
+                    self.assertTrue(parse_json_output(proc)["data"]["update_available"])
+                    self.assertEqual(snapshot_tree(repo), snap)
+
+            def rejected(label: str) -> None:
+                for name, run in (("update", self._update), ("upgrade", self._upgrade)):
+                    for extra in ((), ("--dry-run",)):
+                        with self.subTest(label, script=name, extra=extra):
+                            self._assert_rejected(repo, lambda: run(repo, src, *extra), "pr-only")
+
+            check_only("integration")
+            rejected("integration-branch")
+            git(repo, "checkout", "--detach")
+            rejected("detached")
+
+            git(repo, "checkout", "-b", "chore/update")
+            check_only("working")
+            before = self._manifest(repo)
+            snap = snapshot_tree(repo)
+            self._assert_rc(self._update(repo, src))
+            after = self._manifest(repo)
+            self.assertEqual(after, {**before, "aico_version": next_ver})
+            self.assertEqual(list(after), list(before))
+            updated = snapshot_tree(repo)
+            for rel in self.INDEXES:
+                self.assertEqual(updated[rel], snap[rel], rel)
+            self._assert_indexes_are_notices(repo)
+
+    def test_upgrade_local_update_guards_and_fills_legacy_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            src, next_ver = self._next_version_source(base)
+            repo = self._repo(base)
+
+            def rejected(label: str) -> None:
+                for extra in ((), ("--dry-run",)):
+                    with self.subTest(label, extra=extra):
+                        self._assert_rejected(repo, lambda: self._upgrade(repo, src, *extra), "統合ブランチ")
+
+            git(repo, "checkout", "-b", "feature/wip")
+            rejected("working-branch")
+            git(repo, "checkout", "--detach")
+            rejected("detached")
+
+            git(repo, "checkout", "develop")
+            expected_keys = self._drop_policy(repo)
+            self._commit(repo, "chore: legacy manifest")
+            before = self._manifest(repo)
+            self._assert_rc(self._upgrade(repo, src))
+            after = self._manifest(repo)
+            self.assertEqual(list(after), expected_keys)
+            self.assertEqual(after, {**before, "integration_policy": "local-update", "aico_version": next_ver})
+
+    def test_upgrade_rejects_invalid_policy_on_either_side(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            src, _ = self._next_version_source(base)
+            src_manifest = src / "template" / "management" / "aico-manifest.json"
+            src_original = json.loads(src_manifest.read_text(encoding="utf-8"))
+            repo = self._repo(base)
+
+            for value in self.INVALID_VALUES:
+                with self.subTest("installed side", value=value):
+                    self._set_policy(repo, value)
+                    self._commit(repo, "chore: invalid policy")
+                    self._assert_rejected(repo, lambda: self._upgrade(repo, src), "導入先の integration_policy")
+
+            self._set_policy(repo, "local-update")
+            self._commit(repo, "chore: restore policy")
+            for value in self.INVALID_VALUES:
+                with self.subTest("source side", value=value):
+                    self._write_json(src_manifest, {**src_original, "integration_policy": value})
+                    self._assert_rejected(repo, lambda: self._upgrade(repo, src), "配布元の integration_policy")
+
+    def test_upgrade_rejects_unusable_integration_branch(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            src, _ = self._next_version_source(base)
+            repo = self._repo(base)
+
+            def rejected(policy: str, value: Any) -> None:
+                self._write_json(
+                    repo / self.MANIFEST,
+                    {**self._manifest(repo), "integration_policy": policy, "integration_branch": value},
+                )
+                self._commit(repo, "chore: unusable integration_branch")
+                with self.subTest(policy=policy, value=value):
+                    self._assert_rejected(
+                        repo, lambda: self._upgrade(repo, src), "導入先の integration_branch"
+                    )
+
+            for policy in ("pr-only", "local-update"):
+                for value in ("", "  ", None, 5, ["develop"]):
+                    rejected(policy, value)
+            git(repo, "checkout", "-b", "chore/mgmt")
+            rejected("pr-only", None)
 
 
 if __name__ == "__main__":

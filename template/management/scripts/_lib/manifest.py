@@ -24,6 +24,12 @@ OPTIONAL_SKILLS: tuple[str, ...] = (
     "aico-archive",
     "aico-feedback",
 )
+INTEGRATION_POLICIES: tuple[str, ...] = ("local-update", "pr-only")
+DEFAULT_INTEGRATION_POLICY = "local-update"
+INTEGRATION_POLICY_REMEDIATION = (
+    "management/aico-manifest.json を修正するか、"
+    "tools/aico init --integration-policy <local-update|pr-only> を実行してください"
+)
 REQUIRED_MANIFEST_KEYS = (
     "schema_version",
     "aico_version",
@@ -234,6 +240,43 @@ def resolve_optional_skills(
     return resolved
 
 
+def validate_integration_policy(value: Any) -> list[str]:
+    """Validate an explicitly written integration_policy value. Returns list of error messages."""
+    if isinstance(value, str) and value in INTEGRATION_POLICIES:
+        return []
+    return [
+        f"integration_policy は {' / '.join(INTEGRATION_POLICIES)} のいずれかである必要があります: {value!r}"
+    ]
+
+
+def resolve_integration_policy(manifest: dict[str, Any], *, strict: bool = True) -> str:
+    """Return the effective integration_policy (a missing key means the default, local-update)."""
+    if "integration_policy" not in manifest:
+        return DEFAULT_INTEGRATION_POLICY
+    value = manifest["integration_policy"]
+    errs = validate_integration_policy(value)
+    if not errs:
+        return value
+    if strict:
+        raise AicoError(f"{errs[0]}（{INTEGRATION_POLICY_REMEDIATION}）")
+    return DEFAULT_INTEGRATION_POLICY
+
+
+def with_integration_policy(data: dict[str, Any], policy: str) -> dict[str, Any]:
+    """Return a copy with integration_policy set, keeping key order.
+
+    A missing key is inserted right after integration_branch (or appended when that is absent).
+    """
+    if "integration_policy" in data or "integration_branch" not in data:
+        return {**data, "integration_policy": policy}
+    updated: dict[str, Any] = {}
+    for key, value in data.items():
+        updated[key] = value
+        if key == "integration_branch":
+            updated["integration_policy"] = policy
+    return updated
+
+
 def validate_manifest(data: dict[str, Any]) -> tuple[list[str], list[str]]:
     """Validate manifest schema. Returns (errors, warnings)."""
     errors: list[str] = []
@@ -267,6 +310,9 @@ def validate_manifest(data: dict[str, Any]) -> tuple[list[str], list[str]]:
         ib = data["integration_branch"]
         if not isinstance(ib, str) or not ib.strip():
             errors.append(f"integration_branch は非空の文字列である必要があります: {ib!r}")
+
+    if "integration_policy" in data:
+        errors.extend(validate_integration_policy(data["integration_policy"]))
 
     if "pr_template" in data:
         pt = data["pr_template"]

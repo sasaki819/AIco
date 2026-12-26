@@ -19,7 +19,7 @@ if str(SCRIPT_DIR) not in sys.path:
 from _lib.cli import add_common_args, emit_result, run_cli, to_posix_rel
 from _lib.frontmatter import dump_frontmatter, format_yaml_list, format_yaml_scalar
 from _lib.fs import ensure_not_exists, write_text_atomic
-from _lib.manifest import resolve_context
+from _lib.manifest import resolve_context, resolve_integration_policy
 from _lib.naming import argparse_slug, argparse_title, format_id_datetime, format_timestamp, now_local
 from _lib.templates import render_template
 from _lib.validation import (
@@ -47,7 +47,7 @@ def main() -> int:
     args = parser.parse_args()
 
     ctx = resolve_context(__file__, args.root)
-    require_integration_branch(ctx, allow_non_integration=args.allow_non_integration)
+    current_branch = require_integration_branch(ctx, allow_non_integration=args.allow_non_integration)
 
     dt = now_local()
     rec_id = f"{format_id_datetime(dt)}-ticket-{args.slug}"
@@ -155,15 +155,30 @@ def main() -> int:
 
     rel_index = to_posix_rel(ticket_dir / "index.md", ctx.repo_root)
     prefix = "[DRY-RUN] 作成予定" if args.dry_run else "作成完了"
+    text = f"{prefix}: {rel_index} (id={rec_id}, branch={branch})"
+    policy = resolve_integration_policy(ctx.manifest)
+    branch_matches_current = current_branch is not None and branch == current_branch
+    if policy == "pr-only" and not branch_matches_current:
+        text += (
+            "\n作成済みの本チケットを現在ブランチの 1 PR 完結とする場合は、"
+            f"`update_frontmatter.py --file {rel_index} --set branch={current_branch}` で更新してください"
+            f"（次回以降は起票時に `--branch {current_branch}` を指定できます）。"
+            "起票のみの先行マージとする場合はこのまま進めてください。"
+        )
     return emit_result(
         as_json=args.as_json,
         pretty=args.pretty,
         status="ok",
-        text=f"{prefix}: {rel_index} (id={rec_id}, branch={branch})",
+        text=text,
         record_id=rec_id,
         path=rel_index,
         changed_files=changed,
-        data={"dry_run": args.dry_run, "branch": branch},
+        data={
+            "dry_run": args.dry_run,
+            "branch": branch,
+            "integration_policy": policy,
+            "branch_matches_current": branch_matches_current,
+        },
     )
 
 

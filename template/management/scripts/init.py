@@ -39,16 +39,24 @@ from _lib.git_utils import (
 from _lib.indexes import rebuild_indexes
 from _lib.manifest import (
     ALLOWED_TOOLS,
+    DEFAULT_INTEGRATION_POLICY,
     EFFORT_SUPPORTED_TOOLS,
+    INTEGRATION_POLICIES,
     OPTIONAL_SKILLS,
     WORKER_LEVELS,
     AicoContext,
     resolve_context,
+    resolve_integration_policy,
     resolve_optional_skills,
     save_manifest,
+    validate_integration_policy,
     validate_manifest,
     validate_pr_template_path,
+    with_integration_policy,
 )
+from _lib.naming import format_timestamp, now_local
+from _lib.references import sync_all_bidirectional_refs
+from _lib.validation import require_non_integration_in_pr_only
 
 
 def _parse_tools_csv(raw: str) -> list[str]:
@@ -87,7 +95,7 @@ def _prompt(label: str, default: str) -> str:
     return ans if ans != "" else default
 
 
-def _run_interactive_wizard(ctx: AicoContext) -> dict[str, Any]:
+def _run_interactive_wizard(ctx: AicoContext, old_policy: str | None) -> dict[str, Any]:
     manifest = json.loads(json.dumps(ctx.manifest))
 
     cur_integ = str(manifest.get("integration_branch", ""))
@@ -101,6 +109,19 @@ def _run_interactive_wizard(ctx: AicoContext) -> dict[str, Any]:
     print("（そのまま Enter を押すと [ ] 内の既定値が適用されます）")
     integ = _prompt("統合ブランチ名 (integration_branch、例: main / develop)", default_integ)
     manifest["integration_branch"] = integ
+
+    print(
+        "※統合ポリシー: local-update は統合ブランチを直接更新します（直接コミット・ローカルマージ）。\n"
+        "  pr-only は統合ブランチへの反映を PR / MR のみに限定します（保護ブランチ向け。設定は統合ブランチ以外で実行してください）。"
+    )
+    policy = _prompt(
+        f"統合ポリシー (integration_policy: {' / '.join(INTEGRATION_POLICIES)})",
+        old_policy or DEFAULT_INTEGRATION_POLICY,
+    )
+    policy_errors = validate_integration_policy(policy)
+    if policy_errors:
+        raise AicoError(policy_errors[0])
+    manifest = with_integration_policy(manifest, policy)
 
     cur_tools = manifest.get("tools", list(ALLOWED_TOOLS))
     default_tools = ",".join(cur_tools) if isinstance(cur_tools, list) and cur_tools else ",".join(ALLOWED_TOOLS)
@@ -187,6 +208,17 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="AIco の導入先固有設定を更新し、同期・一覧再生成・診断を実行する")
     parser.add_argument("--integration-branch", default=None, help="統合ブランチ名")
     parser.add_argument(
+        "--integration-policy",
+        choices=INTEGRATION_POLICIES,
+        default=None,
+        help="統合ポリシー（local-update: 統合ブランチを直接更新 / pr-only: PR・MR 経由のみ）",
+    )
+    parser.add_argument(
+        "--sync-refs",
+        action="store_true",
+        help="片側だけに記録された双方向参照を全記録（アーカイブ含む）で一括補完する（local-update 時のみ）",
+    )
+    parser.add_argument(
         "--tools",
         default=None,
         help=f"有効化する AI ツール一覧（カンマ区切り: {','.join(ALLOWED_TOOLS)}）",
@@ -225,10 +257,11 @@ def main() -> int:
             f"カレントディレクトリ ({cwd}) が管理対象リポジトリルート ({ctx.repo_root}) と一致しません"
         )
 
-    has_setting_args = any(
+    has_setting_args = args.sync_refs or any(
         x is not None
         for x in (
             args.integration_branch,
+            args.integration_policy,
             args.tools,
             args.source,
             args.pr_template,
@@ -244,8 +277,14 @@ def main() -> int:
         and not args.dry_run
     )
 
+    # An invalid current value must not block repairing it with a valid one.
+    try:
+        old_policy: str | None = resolve_integration_policy(ctx.manifest)
+    except AicoError:
+        old_policy = None
+
     if interactive:
-        new_manifest = _run_interactive_wizard(ctx)
+        new_manifest = _run_interactive_wizard(ctx, old_policy)
     else:
         new_manifest = json.loads(json.dumps(ctx.manifest))
         if args.integration_branch is not None:
@@ -256,6 +295,11 @@ def main() -> int:
                 detected = detect_default_integration_branch(ctx.repo_root)
                 if detected:
                     new_manifest["integration_branch"] = detected
+
+        if args.integration_policy is not None:
+            new_manifest = with_integration_policy(new_manifest, args.integration_policy)
+        elif "integration_policy" not in new_manifest:
+            new_manifest = with_integration_policy(new_manifest, DEFAULT_INTEGRATION_POLICY)
 
         if args.tools is not None:
             new_manifest["tools"] = _parse_tools_csv(args.tools)
@@ -291,6 +335,7 @@ def main() -> int:
         new_manifest["optional_skills"] = opt_map
 
     # Validate manifest and integration branch existence
+    new_policy = resolve_integration_policy(new_manifest)  # first, for its repair guidance
     m_errors, m_warnings = validate_manifest(new_manifest)
     if m_errors:
         raise AicoError("マニフェスト設定エラー:\n- " + "\n- ".join(m_errors))
@@ -331,8 +376,26 @@ def main() -> int:
         manifest=new_manifest,
     )
 
-    # Pre-validate sync preconditions BEFORE writing aico-manifest.json or pr_template
+    # The policy being written decides: moving to (or staying on) pr-only needs a working branch.
+    require_non_integration_in_pr_only(new_ctx)
+
+    if new_policy == "pr-only" and args.sync_refs:
+        raise AicoError(
+            "--sync-refs は integration_policy: local-update でのみ使用できます（pr-only では参照を片側だけに記録します）"
+        )
+
+    # Pre-validate references and sync preconditions BEFORE writing aico-manifest.json or pr_template
+    ts = format_timestamp(now_local())
+    needs_ref_sync = new_policy == "local-update" and (old_policy == "pr-only" or args.sync_refs)
+    if needs_ref_sync:
+        sync_all_bidirectional_refs(new_ctx, timestamp=ts, dry_run=True)
     sync_plan = plan_sync(new_ctx, only="all")
+
+    # References first: until they are complete the manifest still says pr-only,
+    # so rerunning the same command resumes an interrupted switch.
+    synced_ref_files: list[str] = []
+    if needs_ref_sync:
+        synced_ref_files = sync_all_bidirectional_refs(new_ctx, timestamp=ts, dry_run=args.dry_run)
 
     changed: list[str] = []
     if save_manifest(ctx.manifest_path, new_manifest, dry_run=args.dry_run):
@@ -350,7 +413,7 @@ def main() -> int:
             changed.append(rel)
 
     rebuilt = rebuild_indexes(new_ctx, scope="all", dry_run=args.dry_run)
-    for rel in rebuilt:
+    for rel in synced_ref_files + rebuilt:
         if rel not in changed:
             changed.append(rel)
 
@@ -365,10 +428,24 @@ def main() -> int:
             for w in doc_payload.get("warnings", []):
                 if w not in warnings:
                     warnings.append(w)
+            remediations = doc_payload.get("data", {}).get("remediations", {})
             for e in doc_payload.get("errors", []):
-                errors.append(e)
+                errors.append(f"{e} -> {remediations[e]}" if e in remediations else e)
         elif doc_rc != 0:
             errors.append(f"doctor.py の実行に失敗しました: {doc_raw.strip()}")
+
+    data: dict[str, Any] = {
+        "dry_run": args.dry_run,
+        "integration_branch": integ,
+        "integration_policy": new_policy,
+        "tools": new_manifest["tools"],
+        "optional_skills": new_manifest["optional_skills"],
+        "source_repository": new_manifest["source_repository"],
+        "pr_template": pr_tpl_rel,
+        "pr_template_action": pr_template_action,
+        "synced_ref_files": synced_ref_files,
+        "doctor": doctor_summary,
+    }
 
     if errors:
         text = "初期設定後の診断でエラーを検出しました:\n- " + "\n- ".join(errors)
@@ -381,16 +458,7 @@ def main() -> int:
             changed_files=changed,
             warnings=warnings,
             errors=errors,
-            data={
-                "dry_run": args.dry_run,
-                "integration_branch": integ,
-                "tools": new_manifest["tools"],
-                "optional_skills": new_manifest["optional_skills"],
-                "source_repository": new_manifest["source_repository"],
-                "pr_template": pr_tpl_rel,
-                "pr_template_action": pr_template_action,
-                "doctor": doctor_summary,
-            },
+            data=data,
             exit_code=EXIT_ERROR,
         )
 
@@ -399,12 +467,15 @@ def main() -> int:
     disabled_opts = [k for k in OPTIONAL_SKILLS if not new_manifest["optional_skills"].get(k, True)]
     opt_disp = "all-enabled" if not disabled_opts else f"disabled={','.join(disabled_opts)}"
     lines = [
-        f"{prefix}: integration_branch={integ}, tools={','.join(new_manifest['tools'])}, "
+        f"{prefix}: integration_branch={integ}, integration_policy={new_policy}, "
+        f"tools={','.join(new_manifest['tools'])}, "
         f"optional_skills={opt_disp}, "
         f"source_repository={new_manifest['source_repository'] or '(未設定)'}, "
         f"pr_template={pr_tpl_disp}",
         f"変更ファイル数: {len(changed)}",
     ]
+    if needs_ref_sync:
+        lines.append(f"双方向参照の補完{'予定' if args.dry_run else ''}: {len(synced_ref_files)}件")
     if doctor_summary is not None:
         lines.append(
             f"doctor 診断結果: OK={doctor_summary.get('ok', 0)}, "
@@ -439,16 +510,7 @@ def main() -> int:
         path=to_posix_rel(ctx.manifest_path, ctx.repo_root),
         changed_files=changed,
         warnings=warnings,
-        data={
-            "dry_run": args.dry_run,
-            "integration_branch": integ,
-            "tools": new_manifest["tools"],
-            "optional_skills": new_manifest["optional_skills"],
-            "source_repository": new_manifest["source_repository"],
-            "pr_template": pr_tpl_rel,
-            "pr_template_action": pr_template_action,
-            "doctor": doctor_summary,
-        },
+        data=data,
         exit_code=EXIT_OK,
         emit_warnings_in_text=False,
     )

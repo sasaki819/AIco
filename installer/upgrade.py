@@ -31,6 +31,9 @@ sys.dont_write_bytecode = True
 
 AICO_VERSION = "0.5.1"
 DEFAULT_SOURCE_REPO = "https://github.com/sasaki819/AIco.git"
+# Kept in step with _lib/manifest.py, which this standalone script cannot import
+INTEGRATION_POLICIES = ("local-update", "pr-only")
+DEFAULT_INTEGRATION_POLICY = "local-update"
 MANAGED_BEGIN = "<!-- AICO:BEGIN -->"
 MANAGED_END = "<!-- AICO:END -->"
 MANAGED_BEGIN_RE = re.compile(r"^[ \t]*<!-- AICO:BEGIN -->[ \t]*$")
@@ -410,6 +413,30 @@ def _emit(
     return exit_code
 
 
+def _resolve_integration_policy(manifest: dict[str, Any], owner: str) -> str:
+    """Return integration_policy (a missing key means the default), rejecting any invalid value."""
+    value = manifest.get("integration_policy", DEFAULT_INTEGRATION_POLICY)
+    if not isinstance(value, str) or value not in INTEGRATION_POLICIES:
+        raise UpgradeError(
+            f"{owner}の integration_policy は {' / '.join(INTEGRATION_POLICIES)} の"
+            f"いずれかである必要があります: {value!r}"
+        )
+    return value
+
+
+def _fill_integration_policy(manifest: dict[str, Any]) -> dict[str, Any]:
+    """Add a missing integration_policy right after integration_branch (or at the end)."""
+    if "integration_policy" in manifest:
+        return manifest
+    filled: dict[str, Any] = {}
+    for key, value in manifest.items():
+        filled[key] = value
+        if key == "integration_branch":
+            filled["integration_policy"] = DEFAULT_INTEGRATION_POLICY
+    filled.setdefault("integration_policy", DEFAULT_INTEGRATION_POLICY)
+    return filled
+
+
 def _run_git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["git", *args],
@@ -420,6 +447,30 @@ def _run_git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
         errors="replace",
         check=False,
     )
+
+
+def _require_upgrade_branch(repo_root: Path, raw_branch: Any, policy: str) -> None:
+    """Reject the wrong branch: local-update needs integration_branch, pr-only needs any other one."""
+    integration_branch = raw_branch.strip() if isinstance(raw_branch, str) else ""
+    if not integration_branch:
+        raise UpgradeError(
+            f"導入先の integration_branch が未設定または不正なためブランチを判定できません: {raw_branch!r}"
+        )
+    # symbolic-ref fails on a detached HEAD, whereas rev-parse --abbrev-ref returns the string "HEAD".
+    proc = _run_git(["symbolic-ref", "--quiet", "--short", "HEAD"], repo_root)
+    current = proc.stdout.strip() if proc.returncode == 0 else ""
+    if policy == "pr-only":
+        if current in ("", integration_branch):
+            raise UpgradeError(
+                f"PR 型運用（integration_policy: pr-only）では統合ブランチ '{integration_branch}' 上および "
+                "detached HEAD（または非 Git 環境）での実行は禁止されています。"
+                "作業ブランチまたは管理用ブランチへ切り替えてから実行してください"
+            )
+    elif current != integration_branch:
+        raise UpgradeError(
+            f"アップデートは統合ブランチ '{integration_branch}' 上でのみ実行できます"
+            f"（現在: '{current or 'detached HEAD'}'）"
+        )
 
 
 def _write_bytes_atomic(path: Path, content: bytes, *, dry_run: bool, executable: bool = False) -> bool:
@@ -1134,14 +1185,10 @@ def _run_upgrade(
                     f"導入先の optional_skills['{k}'] は真偽値（bool）である必要があります: {v!r}"
                 )
 
-    # Branch guard
-    integ = str(cur_manifest.get("integration_branch", "")).strip()
-    br_proc = _run_git(["rev-parse", "--abbrev-ref", "HEAD"], repo_root)
-    current_branch = br_proc.stdout.strip() if br_proc.returncode == 0 else ""
-    if current_branch != integ:
-        raise UpgradeError(
-            f"アップデートは統合ブランチ '{integ}' 上でのみ実行できます（現在: '{current_branch or '不明'}'）"
-        )
+    policy = _resolve_integration_policy(cur_manifest, "導入先")
+    _resolve_integration_policy(tpl_manifest, "配布元")
+
+    _require_upgrade_branch(repo_root, cur_manifest.get("integration_branch"), policy)
 
     mgmt_root_rel = str(cur_manifest.get("management_root", "management")).strip()
     mgmt_root = (repo_root / mgmt_root_rel).resolve()
@@ -1373,8 +1420,8 @@ def _run_upgrade(
                         changed.append(rel)
             _eval_migration_hook(mig_name, "verify", mod.verify, mctx)
 
-    # Step 4: Update manifest version (preserving project-specific settings & filling missing optional_skills) + sync_agents + rebuild_indexes
-    updated_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    # Step 4: Update manifest version (preserving project-specific settings & filling missing integration_policy / optional_skills) + sync_agents + rebuild_indexes
+    updated_manifest = _fill_integration_policy(json.loads(manifest_path.read_text(encoding="utf-8")))
     updated_manifest["aico_version"] = target_ver
     updated_manifest["schema_version"] = target_schema
     if isinstance(tpl_opt_cfg, dict):

@@ -11,7 +11,7 @@ from typing import Any, Literal
 
 from .cli import AicoError, to_posix_rel
 from .fs import read_text_utf8, write_text_atomic
-from .manifest import AicoContext
+from .manifest import INTEGRATION_POLICIES, AicoContext, resolve_integration_policy
 from .markers import replace_auto_block
 from .naming import RUNBOOK_FINDING_ID_RE, TICKET_FINDING_ID_RE
 from .validation import (
@@ -27,6 +27,27 @@ from .validation import (
 
 EMPTY_MESSAGE = "該当する記録はない。"
 VALID_DOCTOR_MODES: tuple[str, ...] = ("auto", "pr", "integration")
+
+# Fixed notices for the 5 shared index files under pr-only (Spec 02 4.2). They never depend on
+# records, so parallel PRs cannot conflict on them. The trailing two spaces are Markdown breaks.
+PR_ONLY_DASHBOARD_SUMMARY = """\
+PR 型運用（`integration_policy: pr-only`）のため、本ファイルでの自動集計は停止している。  
+最新の一覧は各区分ディレクトリ配下の記録原本、またはダッシュボード出力（HTML / JSON）を参照すること。
+
+| 区分 | 一覧 |
+| :--- | :--- |
+| 議事録 | [02.discussions/index.md](02.discussions/index.md) |
+| ADR | [03.adr/index.md](03.adr/index.md) |
+| チケット | [04.tickets/index.md](04.tickets/index.md) |
+| Runbook | [05.runbooks/index.md](05.runbooks/index.md) |"""
+
+PR_ONLY_DASHBOARD_ACTIVE_TICKETS = """\
+PR 型運用（`integration_policy: pr-only`）のため、進行中チケットの自動集計は停止している。  
+最新状況は `04.tickets/` 配下の記録原本、ダッシュボード出力（HTML / JSON）、または Git サーバーの PR / MR 一覧を参照すること。"""
+
+PR_ONLY_SECTION_LIST = """\
+PR 型運用（`integration_policy: pr-only`）のため、本ファイルでの自動集計は停止している。  
+最新の一覧は本ディレクトリ配下の記録原本、またはダッシュボード出力（HTML / JSON）を参照すること。"""
 
 
 @dataclass(frozen=True)
@@ -413,14 +434,38 @@ def _update_index_file(
     return write_text_atomic(file_path, updated, dry_run=dry_run)
 
 
+# (scope, section directory, renderer used under local-update)
+_SECTION_INDEXES = (
+    ("discussions", "02.discussions", render_discussions_list),
+    ("adr", "03.adr", render_adrs_list),
+    ("tickets", "04.tickets", render_tickets_list),
+    ("runbooks", "05.runbooks", render_runbooks_list),
+)
+# Scopes of the 5 index files shared by all records (everything except review/index.md)
+SHARED_INDEX_SCOPES: tuple[str, ...] = ("dashboard", *(row[0] for row in _SECTION_INDEXES))
+
+
+def _effective_policy(ctx: AicoContext, integration_policy: str | None) -> str:
+    if integration_policy is None:
+        return resolve_integration_policy(ctx.manifest)
+    if integration_policy not in INTEGRATION_POLICIES:
+        raise ValueError(f"Unsupported integration_policy: {integration_policy!r}")
+    return integration_policy
+
+
 def rebuild_indexes(
     ctx: AicoContext,
     *,
     scope: str = "all",
     target: str | None = None,
     dry_run: bool = False,
+    integration_policy: str | None = None,
 ) -> list[str]:
-    """Rebuild requested auto-generated index files. Returns list of changed repo-relative paths."""
+    """Rebuild requested auto-generated index files. Returns list of changed repo-relative paths.
+
+    Under pr-only the 5 shared index files get fixed notices; review/index.md stays dynamic.
+    """
+    pr_only = _effective_policy(ctx, integration_policy) == "pr-only"
     mgmt = ctx.management_root
     records = collect_records(mgmt, include_archived=False)
     changed: list[str] = []
@@ -431,33 +476,22 @@ def rebuild_indexes(
 
     if scope in ("all", "dashboard"):
         dash = mgmt / "index.md"
+        summary = PR_ONLY_DASHBOARD_SUMMARY if pr_only else render_dashboard_summary(records)
+        active = PR_ONLY_DASHBOARD_ACTIVE_TICKETS if pr_only else render_active_tickets(records)
         _rec(
             dash,
             _update_index_file(
                 dash,
-                [
-                    ("summary", render_dashboard_summary(records)),
-                    ("active-tickets", render_active_tickets(records)),
-                ],
+                [("summary", summary), ("active-tickets", active)],
                 dry_run=dry_run,
             ),
         )
 
-    if scope in ("all", "discussions"):
-        p = mgmt / "02.discussions" / "index.md"
-        _rec(p, _update_index_file(p, [("list", render_discussions_list(records))], dry_run=dry_run))
-
-    if scope in ("all", "adr"):
-        p = mgmt / "03.adr" / "index.md"
-        _rec(p, _update_index_file(p, [("list", render_adrs_list(records))], dry_run=dry_run))
-
-    if scope in ("all", "tickets"):
-        p = mgmt / "04.tickets" / "index.md"
-        _rec(p, _update_index_file(p, [("list", render_tickets_list(records))], dry_run=dry_run))
-
-    if scope in ("all", "runbooks"):
-        p = mgmt / "05.runbooks" / "index.md"
-        _rec(p, _update_index_file(p, [("list", render_runbooks_list(records))], dry_run=dry_run))
+    for section_scope, section_dir, render_list in _SECTION_INDEXES:
+        if scope in ("all", section_scope):
+            p = mgmt / section_dir / "index.md"
+            listing = PR_ONLY_SECTION_LIST if pr_only else render_list(records)
+            _rec(p, _update_index_file(p, [("list", listing)], dry_run=dry_run))
 
     if scope in ("all", "reviews"):
         if target:
@@ -509,8 +543,14 @@ def check_index_freshness(
     current_branch: str | None,
     mode: str | None = None,
     target_branch: str | None = None,
+    integration_policy: str | None = None,
 ) -> list[str]:
-    """Return list of stale index files (Spec 07 Section 5)."""
+    """Return list of stale index files (Spec 07 5.3).
+
+    Under pr-only the 5 shared index files are always checked against their fixed notices,
+    even in pr mode; only the review/index.md check depends on target_branch.
+    """
+    policy = _effective_policy(ctx, integration_policy)
     if mode is None:
         resolution = resolve_doctor_mode(
             ctx.manifest.get("integration_branch"),
@@ -528,27 +568,43 @@ def check_index_freshness(
         resolved_target = _clean_str(target_branch)
 
     if resolved_mode == "integration":
-        return rebuild_indexes(ctx, scope="all", dry_run=True)
+        return rebuild_indexes(ctx, scope="all", dry_run=True, integration_policy=policy)
 
+    stale: list[str] = []
+    if policy == "pr-only":
+        for scope in SHARED_INDEX_SCOPES:
+            stale.extend(
+                rebuild_indexes(ctx, scope=scope, dry_run=True, integration_policy=policy)
+            )
     if not resolved_target:
-        return []
+        return stale
 
     records = collect_records(ctx.management_root, include_archived=False)
     matching = [
         r for r in records if r.kind == "ticket" and r.data.get("branch") == resolved_target
     ]
-    stale: list[str] = []
     for t in matching:
         rev_idx = t.container_path / "review" / "index.md"
         if rev_idx.is_file():
             stale.extend(
-                rebuild_indexes(ctx, scope="reviews", target=t.record_id, dry_run=True)
+                rebuild_indexes(
+                    ctx,
+                    scope="reviews",
+                    target=t.record_id,
+                    dry_run=True,
+                    integration_policy=policy,
+                )
             )
     return stale
 
 
 def check_ticket_reflected_in_indexes(ctx: AicoContext, ticket: RecordInfo) -> bool:
-    """Check if ticket's final status is already reflected in 04.tickets/index.md & management/index.md."""
+    """Check if ticket's final status is already reflected in 04.tickets/index.md & management/index.md.
+
+    Always True under pr-only, where the shared index files never list individual tickets.
+    """
+    if resolve_integration_policy(ctx.manifest) == "pr-only":
+        return True
     stale_tkt = rebuild_indexes(ctx, scope="tickets", dry_run=True)
     stale_dash = rebuild_indexes(ctx, scope="dashboard", dry_run=True)
     return not stale_tkt and not stale_dash

@@ -19,6 +19,7 @@ if str(SCRIPT_DIR) not in sys.path:
 from _lib.agents_sync import apply_sync, check_sync_drift
 from _lib.cli import EXIT_ERROR, EXIT_OK, add_common_args, emit_result, run_cli
 from _lib.manifest import resolve_context
+from _lib.validation import require_non_integration_in_pr_only
 
 
 def main() -> int:
@@ -63,6 +64,7 @@ def main() -> int:
             exit_code=EXIT_OK,
         )
 
+    require_non_integration_in_pr_only(ctx)
     changed, deleted, warnings = apply_sync(ctx, only=args.only, dry_run=args.dry_run)
     all_changed = changed + deleted
     if args.dry_run:

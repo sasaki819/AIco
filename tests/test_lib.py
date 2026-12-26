@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import ast
+import dataclasses
 import io
 import json
 import os
+import re
+import shutil
 import sys
 import tempfile
 import tomllib
@@ -12,7 +16,17 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tests.helpers import SCRIPTS_LIB_ROOT, create_symlink_or_skip, run_script, setup_installed_repo
+from tests.helpers import (
+    REPO_ROOT,
+    SCRIPTS_LIB_ROOT,
+    TEMPLATE_DIR,
+    create_symlink_or_skip,
+    git,
+    init_git_repo,
+    run_script,
+    setup_installed_repo,
+    snapshot_tree,
+)
 
 if str(SCRIPTS_LIB_ROOT) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_LIB_ROOT))
@@ -28,6 +42,7 @@ from _lib import (  # noqa: E402
     markdown_links,
     markers,
     naming,
+    references,
     validation,
 )
 from _lib.cli import AicoError  # noqa: E402
@@ -1499,6 +1514,956 @@ class TestDoctorModeResolutionAndFreshness(unittest.TestCase):
 
             with self.assertRaises(ValueError):
                 indexes.check_index_freshness(ctx, current_branch=None, mode="invalid")
+
+
+_TS = "2026-01-01 00:00:00"
+_SYNC_TS = "2030-01-01 00:00:00"
+_INVALID_POLICIES = (None, "", " ", "unknown", "PR-ONLY", 123, True, [], {})
+_SHARED_INDEXES = [
+    "management/index.md",
+    "management/02.discussions/index.md",
+    "management/03.adr/index.md",
+    "management/04.tickets/index.md",
+    "management/05.runbooks/index.md",
+]
+
+
+def _disc(n: int) -> str:
+    return f"20260101-0000{n:02d}-discussion-d{n}"
+
+
+def _adr(n: int) -> str:
+    return f"20260101-0000{n:02d}-adr-a{n}"
+
+
+def _tkt(n: int) -> str:
+    return f"20260101-0000{n:02d}-ticket-t{n}"
+
+
+def _rbr(n: int) -> str:
+    return f"20260101-0000{n:02d}-record-r{n}"
+
+
+def _make_ctx(root: Path, **manifest_data: object) -> manifest.AicoContext:
+    mgmt = root.resolve() / "management"
+    mgmt.mkdir(parents=True, exist_ok=True)
+    return manifest.AicoContext(
+        repo_root=root.resolve(),
+        management_root=mgmt,
+        manifest_path=mgmt / "aico-manifest.json",
+        manifest={"integration_branch": "develop", **manifest_data},
+    )
+
+
+def _record_data(kind: str, record_id: str, **fields: object) -> dict:
+    """Minimal frontmatter for one record, overridable by fields."""
+    data: dict = {"id": record_id, "title": record_id}
+    if kind != "runbook":
+        data["status"] = "accepted" if kind == "adr" else "in-progress"
+    data.update(created=_TS, updated=_TS)
+    if kind == "ticket":
+        data.update(phase="planning", phase_status="working", branch=f"feature/{record_id}")
+    data.update(fields)
+    return data
+
+
+def _write_record(
+    mgmt: Path,
+    kind: str,
+    record_id: str,
+    *,
+    archived: bool = False,
+    runbook: str = "",
+    **fields: object,
+) -> Path:
+    """Write one record where collect_records() looks for it."""
+    sub = ("archived",) if archived else ()
+    if kind in ("discussion", "adr"):
+        section = "02.discussions" if kind == "discussion" else "03.adr"
+        path = mgmt.joinpath(section, *sub, f"{record_id}.md")
+    elif kind == "ticket":
+        path = mgmt.joinpath("04.tickets", *sub, record_id, "index.md")
+    elif kind == "runbook":
+        path = mgmt.joinpath("05.runbooks", *sub, record_id, "runbook.md")
+    else:
+        path = mgmt.joinpath("05.runbooks", runbook, "records", *sub, record_id, "index.md")
+        fields = {"runbook": runbook, **fields}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = _record_data(kind, record_id, **fields)
+    path.write_text(
+        frontmatter.dump_frontmatter(data, f"\n# {record_id}\n"), encoding="utf-8", newline="\n"
+    )
+    return path
+
+
+class TestIntegrationPolicyManifest(unittest.TestCase):
+    def _template_manifest(self) -> dict:
+        path = TEMPLATE_DIR / "management" / "aico-manifest.json"
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def test_resolve_integration_policy_default_and_allowed_values(self) -> None:
+        for strict in (True, False):
+            self.assertEqual(manifest.resolve_integration_policy({}, strict=strict), "local-update")
+            for value in ("local-update", "pr-only"):
+                self.assertEqual(
+                    manifest.resolve_integration_policy({"integration_policy": value}, strict=strict),
+                    value,
+                )
+
+    def test_resolve_integration_policy_invalid_values(self) -> None:
+        for value in _INVALID_POLICIES:
+            with self.subTest(value=value):
+                data = {"integration_policy": value}
+                with self.assertRaises(AicoError) as cm:
+                    manifest.resolve_integration_policy(data)
+                message = str(cm.exception)
+                for expected in (
+                    "local-update",
+                    "pr-only",
+                    "management/aico-manifest.json を修正する",
+                    "tools/aico init --integration-policy <local-update|pr-only>",
+                ):
+                    self.assertIn(expected, message)
+                self.assertEqual(
+                    manifest.resolve_integration_policy(data, strict=False), "local-update"
+                )
+
+    def test_validate_integration_policy_and_manifest(self) -> None:
+        base = self._template_manifest()
+        base.pop("integration_policy", None)
+        self.assertEqual(manifest.validate_manifest(base)[0], [])
+        for value in ("local-update", "pr-only"):
+            self.assertEqual(manifest.validate_integration_policy(value), [])
+            self.assertEqual(
+                manifest.validate_manifest({**base, "integration_policy": value})[0], []
+            )
+        for value in _INVALID_POLICIES:
+            with self.subTest(value=value):
+                errs = manifest.validate_integration_policy(value)
+                self.assertEqual(len(errs), 1, errs)
+                self.assertIn("integration_policy", errs[0])
+                errors, _ = manifest.validate_manifest({**base, "integration_policy": value})
+                self.assertEqual(errors, errs)
+
+    def test_with_integration_policy_key_order_and_no_mutation(self) -> None:
+        cases = (
+            (
+                "insert_after_branch",
+                {"a": 1, "integration_branch": "develop", "z": 2},
+                ["a", "integration_branch", "integration_policy", "z"],
+            ),
+            ("append_without_branch", {"a": 1, "z": 2}, ["a", "z", "integration_policy"]),
+            (
+                "update_in_place",
+                {"integration_policy": "local-update", "a": 1, "integration_branch": "develop"},
+                ["integration_policy", "a", "integration_branch"],
+            ),
+        )
+        for name, data, keys in cases:
+            with self.subTest(name):
+                before = list(data.items())
+                result = manifest.with_integration_policy(data, "pr-only")
+                self.assertEqual(list(result), keys)
+                self.assertEqual(result["integration_policy"], "pr-only")
+                for key, value in before:
+                    if key != "integration_policy":
+                        self.assertEqual(result[key], value)
+                self.assertIsNot(result, data)
+                self.assertEqual(list(data.items()), before)
+
+    def test_template_manifest_has_default_policy_after_branch(self) -> None:
+        data = self._template_manifest()
+        keys = list(data)
+        self.assertEqual(keys[keys.index("integration_branch") + 1], "integration_policy")
+        self.assertEqual(data["integration_policy"], "local-update")
+
+
+class TestIntegrationPolicyGuards(unittest.TestCase):
+    def _assert_pr_only_rejected(self, func) -> None:
+        with self.assertRaises(AicoError) as cm:
+            func()
+        message = str(cm.exception)
+        self.assertIn("pr-only", message)
+        self.assertIn("'develop'", message)
+        self.assertNotIn("--allow-non-integration", message)
+
+    def test_guards_by_policy_and_head_state(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = init_git_repo(Path(td) / "repo")
+            plain = Path(td) / "plain"
+            plain.mkdir()
+            require = validation.require_integration_branch
+            pr_guard = validation.require_non_integration_in_pr_only
+
+            # (state, repo, checkout args, current branch)
+            states = (
+                ("integration", repo, ("checkout", "-q", "develop"), "develop"),
+                ("working", repo, ("checkout", "-q", "-b", "feature/x"), "feature/x"),
+                ("detached", repo, ("checkout", "-q", "--detach"), None),
+                ("non_git", plain, None, None),
+            )
+            for state, root, checkout, current in states:
+                if checkout:
+                    git(root, *checkout)
+                local = _make_ctx(root)
+                pr = _make_ctx(root, integration_policy="pr-only")
+
+                with self.subTest(state=state, policy="local-update"):
+                    self.assertIsNone(pr_guard(local))
+                    if state == "integration":
+                        self.assertEqual(require(local), "develop")
+                    else:
+                        with self.assertRaises(AicoError) as cm:
+                            require(local)
+                        self.assertIn("--allow-non-integration", str(cm.exception))
+                    self.assertEqual(require(local, allow_non_integration=True), current)
+
+                with self.subTest(state=state, policy="pr-only"):
+                    calls = (
+                        lambda: require(pr),
+                        lambda: require(pr, allow_non_integration=True),
+                        lambda: pr_guard(pr),
+                    )
+                    for call in calls:
+                        if state == "working":
+                            self.assertEqual(call(), current)
+                        else:
+                            self._assert_pr_only_rejected(call)
+
+            # Without a usable integration_branch the branch cannot be judged, so every branch is refused
+            for branch in ("develop", "feature/x"):
+                git(repo, "checkout", "-q", branch)
+                for value in ("", "  ", None, 5, ["develop"]):
+                    pr = _make_ctx(repo, integration_policy="pr-only", integration_branch=value)
+                    for name, call in (
+                        ("require", lambda: require(pr)),
+                        ("require+allow", lambda: require(pr, allow_non_integration=True)),
+                        ("pr_guard", lambda: pr_guard(pr)),
+                    ):
+                        with self.subTest(branch=branch, integration_branch=value, guard=name):
+                            with self.assertRaises(AicoError) as cm:
+                                call()
+                            self.assertIn("integration_branch", str(cm.exception))
+
+    def test_sync_bidirectional_ref_by_policy(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            pr = _make_ctx(Path(td), integration_policy="pr-only")
+            local = _make_ctx(Path(td), integration_policy="local-update")
+            mgmt = pr.management_root
+            _write_record(mgmt, "ticket", _tkt(1))
+            parent = _write_record(mgmt, "ticket", _tkt(2))
+            disc = _write_record(mgmt, "discussion", _disc(1))
+
+            def sync(ctx, key: str, target: str):
+                return validation.sync_bidirectional_ref(
+                    ctx,
+                    source_kind="ticket",
+                    source_id=_tkt(1),
+                    key=key,
+                    added_ids=[target],
+                    removed_ids=[],
+                    timestamp=_SYNC_TS,
+                )
+
+            before = snapshot_tree(mgmt)
+            self.assertEqual(sync(pr, "parent", _tkt(2)), [])
+            self.assertEqual(sync(pr, "discussions", _disc(1)), [])
+            for name, key, target in (
+                ("missing", "discussions", _disc(9)),
+                ("wrong_kind", "discussions", _tkt(2)),
+                ("self_parent", "parent", _tkt(1)),
+                ("self_child", "children", _tkt(1)),
+            ):
+                for ctx in (pr, local):
+                    with self.subTest(name, policy=ctx.manifest["integration_policy"]):
+                        with self.assertRaises(AicoError):
+                            sync(ctx, key, target)
+            self.assertEqual(snapshot_tree(mgmt), before)
+
+            self.assertEqual(sync(local, "parent", _tkt(2)), [parent])
+            self.assertEqual(sync(local, "discussions", _disc(1)), [disc])
+            for path, key in ((parent, "children"), (disc, "tickets")):
+                data, _ = frontmatter.parse_frontmatter(path.read_text(encoding="utf-8"))
+                self.assertEqual(data[key], [_tkt(1)])
+                self.assertEqual(data["updated"], _SYNC_TS)
+
+    def test_determine_next_skill_closed_tickets_under_pr_only(self) -> None:
+        for status, skill in (("done", "aico-ticket-close"), ("cancelled", "aico-ticket-cancel")):
+            ticket = {
+                "status": status,
+                "phase": "closing",
+                "phase_status": "done",
+                "branch": "feature/t",
+            }
+            for current in ("develop", "feature/t", "chore/other", None):
+                for reflected in (True, False):
+                    with self.subTest(status=status, current=current, reflected=reflected):
+                        action, _ = validation.determine_next_skill(
+                            ticket,
+                            current_branch=current,
+                            integration_branch="develop",
+                            index_reflected=reflected,
+                            integration_policy="pr-only",
+                        )
+                        self.assertEqual(action, "none" if current == "develop" else skill)
+
+    def test_determine_next_skill_default_and_active_tickets(self) -> None:
+        def decide(ticket, current, **kwargs):
+            return validation.determine_next_skill(
+                ticket, current_branch=current, integration_branch="develop", **kwargs
+            )
+
+        tickets: list = [None, {"status": "open", "phase": "drafting", "phase_status": "working"}]
+        tickets += [
+            {"status": "in-progress", "phase": phase, "phase_status": phase_status}
+            for phase in validation.PHASES
+            for phase_status in validation.PHASE_STATUSES
+        ]
+        for ticket in tickets:
+            for current in ("develop", "feature/t", None):
+                with self.subTest(ticket=ticket, current=current):
+                    expected = decide(ticket, current, integration_policy="local-update")
+                    self.assertEqual(decide(ticket, current, integration_policy="pr-only"), expected)
+                    self.assertEqual(decide(ticket, current), expected)
+
+        # Omitted argument keeps the local-update table for closed tickets
+        for status, skill in (("done", "aico-ticket-close"), ("cancelled", "aico-ticket-cancel")):
+            ticket = {"status": status, "phase": "closing", "phase_status": "done"}
+            with self.subTest(status=status):
+                self.assertEqual(decide(ticket, "develop")[0], "none")
+                self.assertEqual(decide(ticket, "develop", index_reflected=False)[0], skill)
+                self.assertEqual(decide(ticket, "feature/t")[0], skill)
+
+
+class TestReferences(unittest.TestCase):
+    def _rec(
+        self,
+        kind: str,
+        record_id: str,
+        *,
+        runbook: str | None = None,
+        archived: bool = False,
+        **fields: object,
+    ) -> validation.RecordInfo:
+        """In-memory record, so that broken values reach the library unchanged."""
+        path = Path(record_id)
+        return validation.RecordInfo(
+            kind=kind,
+            record_id=record_id,
+            path=path,
+            container_path=path,
+            archived=archived,
+            data=_record_data(kind, record_id, **fields),
+            body="",
+            runbook_slug=runbook,
+        )
+
+    def test_canonical_record_key(self) -> None:
+        self.assertEqual(
+            references.canonical_record_key(
+                self._rec("runbook_record", _rbr(1), runbook="deploy")
+            ),
+            ("runbook_record", f"deploy/{_rbr(1)}"),
+        )
+        for kind, record_id in (
+            ("discussion", _disc(1)),
+            ("adr", _adr(1)),
+            ("ticket", _tkt(1)),
+            ("runbook", "deploy"),
+        ):
+            with self.subTest(kind):
+                self.assertEqual(
+                    references.canonical_record_key(self._rec(kind, record_id)), (kind, record_id)
+                )
+
+    def test_all_reference_kinds_resolve_both_directions(self) -> None:
+        rb_id = f"deploy/{_rbr(1)}"
+        records = [
+            # each pair is written on one side only
+            self._rec("ticket", _tkt(1)),
+            self._rec("ticket", _tkt(2), parent=_tkt(1)),
+            self._rec("ticket", _tkt(3), children=[_tkt(4)]),
+            self._rec("ticket", _tkt(4)),
+            self._rec("ticket", _tkt(5), discussions=[_disc(1)], adrs=[_adr(1)]),
+            self._rec("discussion", _disc(1)),
+            self._rec("discussion", _disc(2), tickets=[_tkt(6)], adrs=[_adr(2)]),
+            self._rec("ticket", _tkt(6)),
+            self._rec("adr", _adr(1)),
+            self._rec("adr", _adr(2)),
+            self._rec("adr", _adr(3), discussions=[_disc(3)], tickets=[_tkt(7)]),
+            self._rec("discussion", _disc(3)),
+            self._rec("ticket", _tkt(7)),
+            self._rec("adr", _adr(5), superseded_by=_adr(4)),
+            self._rec("adr", _adr(6), superseded_by=_adr(4)),
+            self._rec("adr", _adr(4)),
+            self._rec("runbook_record", _rbr(1), runbook="deploy", followups=[_tkt(7), _disc(3)]),
+        ]
+        index = references.build_relations_index(records)
+
+        def get(kind: str, record_id: str):
+            found = references.get_record_relations(index, kind, record_id)
+            self.assertIsNotNone(found, (kind, record_id))
+            return found
+
+        # (kind, id, attribute, value, derived from other records)
+        expected = (
+            ("ticket", _tkt(1), "children", (_tkt(2),), True),
+            ("ticket", _tkt(2), "parent", _tkt(1), False),
+            ("ticket", _tkt(3), "children", (_tkt(4),), False),
+            ("ticket", _tkt(4), "parent", _tkt(3), True),
+            ("ticket", _tkt(5), "discussions", (_disc(1),), False),
+            ("discussion", _disc(1), "tickets", (_tkt(5),), True),
+            ("ticket", _tkt(5), "adrs", (_adr(1),), False),
+            ("adr", _adr(1), "tickets", (_tkt(5),), True),
+            ("discussion", _disc(2), "tickets", (_tkt(6),), False),
+            ("ticket", _tkt(6), "discussions", (_disc(2),), True),
+            ("discussion", _disc(2), "adrs", (_adr(2),), False),
+            ("adr", _adr(2), "discussions", (_disc(2),), True),
+            ("adr", _adr(3), "discussions", (_disc(3),), False),
+            ("discussion", _disc(3), "adrs", (_adr(3),), True),
+            ("adr", _adr(3), "tickets", (_tkt(7),), False),
+            ("ticket", _tkt(7), "adrs", (_adr(3),), True),
+            ("adr", _adr(5), "superseded_by", _adr(4), False),
+            ("adr", _adr(4), "supersedes", (_adr(5), _adr(6)), True),
+            ("runbook_record", rb_id, "followups", (_disc(3), _tkt(7)), False),
+            ("ticket", _tkt(7), "followup_from", (rb_id,), True),
+            ("discussion", _disc(3), "followup_from", (rb_id,), True),
+        )
+        for kind, record_id, attr, value, derived in expected:
+            with self.subTest(kind=kind, record=record_id, attr=attr):
+                relations = get(kind, record_id)
+                self.assertEqual(getattr(relations, attr), value)
+                if derived:
+                    as_tuple = value if isinstance(value, tuple) else (value,)
+                    self.assertEqual(relations.backlinks.get(attr), as_tuple)
+                else:
+                    self.assertNotIn(attr, relations.backlinks)
+        for key, relations in index.items():
+            with self.subTest(backlinks=key):
+                self.assertTrue(set(relations.backlinks) <= set(references.BACKLINK_KEYS))
+                self.assertTrue(all(relations.backlinks.values()), relations.backlinks)
+        self.assertEqual(get("ticket", _tkt(2)).backlinks, {})
+
+    def test_mixed_records_are_deduplicated_sorted_and_order_independent(self) -> None:
+        records = [
+            self._rec("discussion", _disc(1), tickets=[_tkt(3), _tkt(1)]),
+            self._rec("ticket", _tkt(3), discussions=[_disc(1)]),
+            self._rec("ticket", _tkt(2), discussions=[_disc(1)], parent=_tkt(1)),
+            self._rec("ticket", _tkt(1), children=[_tkt(3), _tkt(2)]),
+        ]
+        index = references.build_relations_index(records)
+        disc = index[("discussion", _disc(1))]
+        self.assertEqual(disc.tickets, (_tkt(1), _tkt(2), _tkt(3)))
+        self.assertEqual(disc.backlinks, {"tickets": (_tkt(2),)})
+        parent = index[("ticket", _tkt(1))]
+        self.assertEqual(parent.children, (_tkt(2), _tkt(3)))
+        self.assertEqual(parent.discussions, (_disc(1),))
+        self.assertEqual(parent.backlinks, {"discussions": (_disc(1),)})
+        for order in (records[::-1], records[2:] + records[:2]):
+            self.assertEqual(references.build_relations_index(iter(order)), index)
+
+    def test_multiple_parent_conflicts(self) -> None:
+        records = [
+            # own parent wins even though another candidate sorts first
+            self._rec("ticket", _tkt(1), children=[_tkt(5)]),
+            self._rec("ticket", _tkt(3)),
+            self._rec("ticket", _tkt(5), parent=_tkt(3)),
+            # without own parent the first derived candidate wins
+            self._rec("ticket", _tkt(8), children=[_tkt(6)]),
+            self._rec("ticket", _tkt(7), children=[_tkt(6)]),
+            self._rec("ticket", _tkt(6)),
+        ]
+        for order in (records, records[::-1]):
+            index = references.build_relations_index(order)
+            own = index[("ticket", _tkt(5))]
+            self.assertEqual(own.parent, _tkt(3))
+            self.assertEqual(own.backlinks["parent"], (_tkt(1),))
+            derived = index[("ticket", _tkt(6))]
+            self.assertEqual(derived.parent, _tkt(7))
+            self.assertEqual(derived.backlinks["parent"], (_tkt(7), _tkt(8)))
+
+    def test_followup_from_is_limited_to_discussion_and_ticket(self) -> None:
+        records = [
+            self._rec("ticket", _tkt(1)),
+            self._rec("discussion", _disc(1)),
+            self._rec("adr", _adr(1)),
+            self._rec("runbook", "deploy"),
+            self._rec("runbook_record", _rbr(2), runbook="deploy"),
+            self._rec(
+                "runbook_record",
+                _rbr(1),
+                runbook="deploy",
+                followups=[_adr(1), "deploy", _rbr(2), f"deploy/{_rbr(2)}", _tkt(1), _disc(1)],
+            ),
+        ]
+        index = references.build_relations_index(records)
+        followed = {key for key, rel in index.items() if rel.followup_from}
+        self.assertEqual(followed, {("ticket", _tkt(1)), ("discussion", _disc(1))})
+
+    def test_broken_references_do_not_crash(self) -> None:
+        missing = _tkt(99)
+        records = [
+            self._rec(
+                "ticket",
+                _tkt(1),
+                parent=123,
+                children=["", "   ", None, 5, {"a": 1}, ["x"], missing],
+                discussions="not-a-list",
+                adrs=None,
+            ),
+            self._rec("ticket", _tkt(2), parent="   ", children={"a": 1}),
+            self._rec("adr", _adr(1), superseded_by=["x"], tickets=[""], discussions=7),
+            self._rec("discussion", _disc(1), tickets=missing, adrs=[False]),
+            self._rec("runbook_record", _rbr(1), runbook="deploy", followups=[None, "", missing]),
+        ]
+        index = references.build_relations_index(records)
+        self.assertEqual(len(index), len(records))
+        # forward IDs are kept even when the target does not exist; other junk is dropped
+        ticket = index[("ticket", _tkt(1))]
+        self.assertEqual(ticket.children, (missing,))
+        self.assertIsNone(ticket.parent)
+        self.assertEqual((ticket.discussions, ticket.adrs), ((), ()))
+        self.assertIsNone(index[("ticket", _tkt(2))].parent)
+        self.assertEqual(index[("ticket", _tkt(2))].children, ())
+        adr = index[("adr", _adr(1))]
+        self.assertIsNone(adr.superseded_by)
+        self.assertEqual((adr.tickets, adr.discussions), ((), ()))
+        self.assertTrue(all(not rel.backlinks for rel in index.values()), index)
+
+    def test_load_relations_index_runbook_keys_and_archived(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            mgmt = Path(td) / "management"
+            _write_record(mgmt, "ticket", _tkt(1))
+            _write_record(mgmt, "discussion", _disc(1), archived=True, tickets=[_tkt(1)])
+            _write_record(mgmt, "ticket", _tkt(2))
+            for runbook, followup in (("deploy", _tkt(1)), ("backup", _tkt(2))):
+                _write_record(mgmt, "runbook", runbook)
+                _write_record(
+                    mgmt, "runbook_record", _rbr(1), runbook=runbook, followups=[followup]
+                )
+
+            index = references.load_relations_index(mgmt)  # archived included by default
+            self.assertEqual(index, references.load_relations_index(mgmt, include_archived=True))
+            get = references.get_record_relations
+            for runbook, followup in (("deploy", _tkt(1)), ("backup", _tkt(2))):
+                qualified = f"{runbook}/{_rbr(1)}"
+                record = get(index, "runbook_record", qualified)
+                self.assertEqual(record.followups, (followup,))
+                self.assertEqual((record.record_id, record.canonical_id), (_rbr(1), qualified))
+                self.assertEqual(get(index, "ticket", followup).followup_from, (qualified,))
+            self.assertIsNone(get(index, "runbook_record", _rbr(1)))
+            self.assertTrue(get(index, "discussion", _disc(1)).archived)
+            self.assertFalse(get(index, "ticket", _tkt(1)).archived)
+            self.assertEqual(get(index, "ticket", _tkt(1)).discussions, (_disc(1),))
+
+            active = references.load_relations_index(mgmt, include_archived=False)
+            self.assertIsNone(get(active, "discussion", _disc(1)))
+            self.assertEqual(get(active, "ticket", _tkt(1)).discussions, ())
+
+    def test_sync_all_completes_eight_directions_and_is_idempotent(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ctx = _make_ctx(Path(td))
+            mgmt = ctx.management_root
+
+            def write(kind: str, record_id: str, **fields: object) -> Path:
+                return _write_record(mgmt, kind, record_id, **fields)
+
+            # sources hold one side only
+            write("ticket", _tkt(1), parent=_tkt(11))
+            write("ticket", _tkt(2), children=[_tkt(12)])
+            write("ticket", _tkt(3), discussions=[_disc(11)])
+            write("discussion", _disc(1), tickets=[_tkt(13)])
+            write("discussion", _disc(2), adrs=[_adr(11)])
+            write("adr", _adr(1), discussions=[_disc(12)])
+            write("adr", _adr(2), tickets=[_tkt(14)])
+            write("ticket", _tkt(4), adrs=[_adr(12)])
+            # (destination, key, expected value)
+            destinations = (
+                (write("ticket", _tkt(11)), "children", [_tkt(1)]),
+                (write("ticket", _tkt(12)), "parent", _tkt(2)),
+                (write("discussion", _disc(11)), "tickets", [_tkt(3)]),
+                (write("ticket", _tkt(13)), "discussions", [_disc(1)]),
+                (write("adr", _adr(11)), "discussions", [_disc(2)]),
+                (write("discussion", _disc(12)), "adrs", [_adr(1)]),
+                (write("ticket", _tkt(14)), "adrs", [_adr(2)]),
+                (write("adr", _adr(12)), "tickets", [_tkt(4)]),
+            )
+            # single-direction keys are never completed
+            write("adr", _adr(3), superseded_by=_adr(4))
+            write("adr", _adr(4))
+            write("ticket", _tkt(5))
+            write("runbook", "deploy")
+            write("runbook_record", _rbr(1), runbook="deploy", followups=[_tkt(5)])
+
+            changed_paths = sorted(p.relative_to(ctx.repo_root).as_posix() for p, _, _ in destinations)
+            before = snapshot_tree(ctx.repo_root)
+
+            dry = references.sync_all_bidirectional_refs(ctx, timestamp=_SYNC_TS, dry_run=True)
+            self.assertEqual(dry, changed_paths)
+            self.assertEqual(snapshot_tree(ctx.repo_root), before)
+
+            done = references.sync_all_bidirectional_refs(ctx, timestamp=_SYNC_TS)
+            self.assertEqual(done, changed_paths)
+            after = snapshot_tree(ctx.repo_root)
+            self.assertEqual(
+                sorted(p for p in after if after[p] != before.get(p)), changed_paths
+            )
+            for path, key, value in destinations:
+                with self.subTest(destination=path.relative_to(mgmt).as_posix()):
+                    data, _ = frontmatter.parse_frontmatter(path.read_text(encoding="utf-8"))
+                    self.assertEqual(data[key], value)
+                    self.assertEqual(data["updated"], _SYNC_TS)
+                    self.assertEqual(data["created"], _TS)
+
+            self.assertEqual(references.sync_all_bidirectional_refs(ctx, timestamp=_SYNC_TS), [])
+            self.assertEqual(snapshot_tree(ctx.repo_root), after)
+
+    def test_sync_all_covers_archived_and_appends_in_id_order(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ctx = _make_ctx(Path(td))
+            mgmt = ctx.management_root
+            # existing elements are in descending order on purpose
+            parent = _write_record(mgmt, "ticket", _tkt(1), children=[_tkt(9), _tkt(2)])
+            _write_record(mgmt, "ticket", _tkt(9), parent=_tkt(1))
+            _write_record(mgmt, "ticket", _tkt(2), parent=_tkt(1))
+            _write_record(mgmt, "ticket", _tkt(5), parent=_tkt(1))
+            _write_record(mgmt, "ticket", _tkt(3), parent=_tkt(1), archived=True)
+            disc = _write_record(mgmt, "discussion", _disc(1), archived=True)
+            adr = _write_record(mgmt, "adr", _adr(1), archived=True, discussions=[_disc(1)])
+            _write_record(mgmt, "ticket", _tkt(4), discussions=[_disc(1)])
+
+            changed = references.sync_all_bidirectional_refs(ctx, timestamp=_SYNC_TS)
+            self.assertEqual(
+                changed,
+                sorted(p.relative_to(ctx.repo_root).as_posix() for p in (parent, disc)),
+            )
+            self.assertTrue(adr.is_file())
+
+            def data_of(path: Path) -> dict:
+                return frontmatter.parse_frontmatter(path.read_text(encoding="utf-8"))[0]
+
+            self.assertEqual(
+                data_of(parent)["children"], [_tkt(9), _tkt(2), _tkt(3), _tkt(5)]
+            )
+            self.assertEqual(data_of(disc)["tickets"], [_tkt(4)])
+            self.assertEqual(data_of(disc)["adrs"], [_adr(1)])
+            self.assertEqual(data_of(disc)["updated"], _SYNC_TS)
+
+    def test_sync_all_fails_closed_and_lists_every_error(self) -> None:
+        # each case: records to write, and IDs that the error message has to name
+        cases = {
+            "missing": ([("ticket", _tkt(1), {"discussions": [_disc(99)]})], (_disc(99),)),
+            "wrong_kind": (
+                [("ticket", _tkt(1), {"discussions": [_adr(1)]}), ("adr", _adr(1), {})],
+                (_adr(1),),
+            ),
+            "self_parent": ([("ticket", _tkt(1), {"parent": _tkt(1)})], (_tkt(1),)),
+            "self_child": ([("ticket", _tkt(2), {"children": [_tkt(2)]})], (_tkt(2),)),
+            "children_conflict": (
+                [
+                    ("ticket", _tkt(3), {"children": [_tkt(5)]}),
+                    ("ticket", _tkt(4), {"children": [_tkt(5)]}),
+                    ("ticket", _tkt(5), {}),
+                ],
+                (_tkt(3), _tkt(4), _tkt(5)),
+            ),
+            "parent_children_mismatch": (
+                [
+                    ("ticket", _tkt(6), {}),
+                    ("ticket", _tkt(7), {"children": [_tkt(8)]}),
+                    ("ticket", _tkt(8), {"parent": _tkt(6)}),
+                ],
+                (_tkt(6), _tkt(7), _tkt(8)),
+            ),
+            # taken for an empty value, these would be overwritten by the completion
+            "malformed_list": (
+                [
+                    ("discussion", _disc(60), {"tickets": "some-text"}),
+                    ("ticket", _tkt(60), {"discussions": [_disc(60)]}),
+                ],
+                (_disc(60), "some-text"),
+            ),
+            "malformed_scalar": (
+                [
+                    ("ticket", _tkt(61), {"parent": [_tkt(62)]}),
+                    ("ticket", _tkt(62), {"children": [_tkt(61)]}),
+                ],
+                (_tkt(61), "parent"),
+            ),
+        }
+        # every error at once (ticket 1 carries three of them)
+        cases["all_at_once"] = (
+            [
+                ("ticket", _tkt(1), {"discussions": [_disc(99), _adr(1)], "parent": _tkt(1)}),
+                ("adr", _adr(1), {}),
+                *cases["self_child"][0],
+                *cases["children_conflict"][0],
+                *cases["parent_children_mismatch"][0],
+                *cases["malformed_list"][0],
+            ],
+            (),
+        )
+
+        for name, (specs, named) in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as td:
+                ctx = _make_ctx(Path(td))
+                mgmt = ctx.management_root
+                # a valid one-sided pair that must not be completed either
+                _write_record(mgmt, "discussion", _disc(50), tickets=[_tkt(50)])
+                _write_record(mgmt, "ticket", _tkt(50))
+                for kind, record_id, fields in specs:
+                    _write_record(mgmt, kind, record_id, **fields)
+                before = snapshot_tree(ctx.repo_root)
+                for dry_run in (True, False):
+                    with self.assertRaises(AicoError) as cm:
+                        references.sync_all_bidirectional_refs(
+                            ctx, timestamp=_SYNC_TS, dry_run=dry_run
+                        )
+                    message = str(cm.exception)
+                    for record_id in named:
+                        self.assertIn(record_id, message)
+                    if name == "all_at_once":
+                        self._assert_every_error_listed(message)
+                self.assertEqual(snapshot_tree(ctx.repo_root), before)
+
+    def _assert_every_error_listed(self, message: str) -> None:
+        """Each problem of the combined case needs a line of its own."""
+        lines = message.splitlines()
+        # minimum occurrences of IDs that one line has to carry
+        for label, wanted in (
+            ("missing", {_tkt(1): 1, _disc(99): 1}),
+            ("wrong_kind", {_tkt(1): 1, _adr(1): 1}),
+            ("self_parent", {_tkt(1): 2}),
+            ("self_child", {_tkt(2): 2}),
+            ("children_conflict", {_tkt(3): 1, _tkt(4): 1, _tkt(5): 1}),
+            ("parent_children_mismatch", {_tkt(6): 1, _tkt(7): 1, _tkt(8): 1}),
+            ("malformed_list", {_disc(60): 1, "some-text": 1}),
+        ):
+            self.assertTrue(
+                any(all(line.count(i) >= n for i, n in wanted.items()) for line in lines),
+                f"{label} が列挙されていない:\n{message}",
+            )
+
+    def test_dependency_is_one_way(self) -> None:
+        def imported_names(module: str) -> set[str]:
+            tree = ast.parse((SCRIPTS_LIB_ROOT / "_lib" / module).read_text(encoding="utf-8"))
+            names: set[str] = set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom):
+                    names.update((node.module or "").split("."))
+                    names.update(alias.name for alias in node.names)
+                elif isinstance(node, ast.Import):
+                    for alias in node.names:
+                        names.update(alias.name.split("."))
+            return names
+
+        self.assertIn("validation", imported_names("references.py"))
+        self.assertNotIn("references", imported_names("validation.py"))
+
+
+class TestPrOnlyIndexes(unittest.TestCase):
+    def _install_indexes(self, root: Path, **manifest_data: object) -> manifest.AicoContext:
+        """Copy only the 5 shared index templates (no installer run needed)."""
+        ctx = _make_ctx(root, **manifest_data)
+        for rel in _SHARED_INDEXES:
+            dst = ctx.repo_root / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(TEMPLATE_DIR / rel, dst)
+        return ctx
+
+    def _add_review(self, record_dir: Path, finding_id: str) -> None:
+        """Write a finding plus a review/index.md that does not list it yet."""
+        findings = record_dir / "review" / "findings"
+        findings.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(
+            TEMPLATE_DIR / "management" / "templates" / "review-index.md",
+            record_dir / "review" / "index.md",
+        )
+        data = {
+            "id": finding_id,
+            "title": finding_id,
+            "status": "open",
+            "created": _TS,
+            "updated": _TS,
+            "severity": "minor",
+            "reviewer": "worker",
+        }
+        (findings / f"{finding_id}.md").write_text(
+            frontmatter.dump_frontmatter(data, "\n# f\n"), encoding="utf-8", newline="\n"
+        )
+
+    def _populate(self, mgmt: Path) -> dict[str, Path]:
+        _write_record(mgmt, "discussion", _disc(1))
+        _write_record(mgmt, "adr", _adr(1))
+        _write_record(mgmt, "runbook", "deploy")
+        records = {
+            "a": _write_record(mgmt, "ticket", _tkt(1), branch="feature/a"),
+            "b": _write_record(
+                mgmt,
+                "ticket",
+                _tkt(2),
+                branch="feature/b",
+                status="done",
+                phase="closing",
+                phase_status="done",
+            ),
+            "rb": _write_record(mgmt, "runbook_record", _rbr(1), runbook="deploy"),
+        }
+        for key, path in records.items():
+            self._add_review(path.parent, f"finding-{key}")
+        return records
+
+    def test_static_notices_match_spec(self) -> None:
+        doc = (REPO_ROOT / "docs" / "03.spec" / "02.records-and-templates.md").read_text(
+            encoding="utf-8"
+        )
+        doc = "\n".join(doc.splitlines())
+        for name in (
+            "PR_ONLY_DASHBOARD_SUMMARY",
+            "PR_ONLY_DASHBOARD_ACTIVE_TICKETS",
+            "PR_ONLY_SECTION_LIST",
+        ):
+            with self.subTest(name):
+                found = re.search(rf"^#### `{name}`[^\n]*\n\n```markdown\n(.*?)\n```$", doc, re.M | re.S)
+                self.assertIsNotNone(found, name)
+                self.assertEqual(getattr(indexes, name), found.group(1))
+
+    def test_rebuild_indexes_pr_only_and_back(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            pr = self._install_indexes(Path(td), integration_policy="pr-only")
+            local = dataclasses.replace(
+                pr, manifest={**pr.manifest, "integration_policy": "local-update"}
+            )
+            mgmt = pr.management_root
+            dashboard = mgmt / "index.md"
+            handwritten_head = "手書きの前文（保持対象）"
+            handwritten_tail = "手書きの後文（保持対象）"
+            text = dashboard.read_text(encoding="utf-8")
+            text = text.replace("## 区分サマリ", f"{handwritten_head}\n\n## 区分サマリ")
+            dashboard.write_text(
+                f"{text}\n{handwritten_tail}\n", encoding="utf-8", newline="\n"
+            )
+
+            def read(rel: str) -> str:
+                return (pr.repo_root / rel).read_text(encoding="utf-8")
+
+            self.assertEqual(indexes.rebuild_indexes(pr), _SHARED_INDEXES)
+            self.assertIn(indexes.PR_ONLY_DASHBOARD_SUMMARY, read(_SHARED_INDEXES[0]))
+            self.assertIn(indexes.PR_ONLY_DASHBOARD_ACTIVE_TICKETS, read(_SHARED_INDEXES[0]))
+            for rel in _SHARED_INDEXES[1:]:
+                self.assertIn(indexes.PR_ONLY_SECTION_LIST, read(rel))
+            self.assertNotIn("## 進行中（active）", read("management/04.tickets/index.md"))
+            self.assertIn(handwritten_head, read(_SHARED_INDEXES[0]))
+            self.assertIn(handwritten_tail, read(_SHARED_INDEXES[0]))
+            fixed = {rel: read(rel) for rel in _SHARED_INDEXES}
+            self.assertEqual(indexes.rebuild_indexes(pr), [])
+
+            records = self._populate(mgmt)
+            review_paths = sorted(
+                (p.parent / "review" / "index.md").relative_to(pr.repo_root).as_posix()
+                for p in records.values()
+            )
+            self.assertEqual(sorted(indexes.rebuild_indexes(pr)), review_paths)
+            for key, path in records.items():
+                review = (path.parent / "review" / "index.md").read_text(encoding="utf-8")
+                self.assertIn(f"[finding-{key}](findings/finding-{key}.md)", review)
+            self.assertEqual({rel: read(rel) for rel in _SHARED_INDEXES}, fixed)
+            self.assertEqual(indexes.rebuild_indexes(pr), [])
+
+            self.assertEqual(indexes.rebuild_indexes(local), _SHARED_INDEXES)
+            tickets = read("management/04.tickets/index.md")
+            for expected in ("## 進行中（active）", "## 完了・中止（closed）", _tkt(1), _tkt(2)):
+                self.assertIn(expected, tickets)
+            for rel in _SHARED_INDEXES:
+                self.assertNotIn("pr-only", read(rel))
+            self.assertIn(_disc(1), read("management/02.discussions/index.md"))
+            self.assertIn(_adr(1), read("management/03.adr/index.md"))
+            self.assertIn("deploy", read("management/05.runbooks/index.md"))
+            self.assertIn(_tkt(1), read("management/index.md"))
+            self.assertIn(handwritten_head, read("management/index.md"))
+            self.assertIn(handwritten_tail, read("management/index.md"))
+
+    def test_check_index_freshness_under_pr_only(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ctx = self._install_indexes(Path(td), integration_policy="pr-only")
+            records = self._populate(ctx.management_root)
+            review = {
+                key: (path.parent / "review" / "index.md").relative_to(ctx.repo_root).as_posix()
+                for key, path in records.items()
+            }
+
+            def check(mode: str, target: str | None, context=ctx, **kwargs) -> list[str]:
+                return indexes.check_index_freshness(
+                    context, current_branch=None, mode=mode, target_branch=target, **kwargs
+                )
+
+            table = (
+                ("integration", None, ["a", "b", "rb"]),
+                ("integration", "feature/a", ["a", "b", "rb"]),
+                ("pr", "feature/a", ["a"]),
+                ("pr", "feature/b", ["b"]),
+                ("pr", "chore/admin", []),
+                ("pr", None, []),
+            )
+            before = snapshot_tree(ctx.repo_root)
+            for mode, target, keys in table:
+                for kwargs in ({}, {"integration_policy": "pr-only"}):
+                    with self.subTest(mode=mode, target=target, explicit=bool(kwargs)):
+                        stale = check(mode, target, **kwargs)
+                        self.assertEqual(
+                            sorted(stale), sorted(_SHARED_INDEXES + [review[k] for k in keys])
+                        )
+                        if mode == "pr":  # shared files come first, in definition order
+                            self.assertEqual(stale[:5], _SHARED_INDEXES)
+            self.assertEqual(snapshot_tree(ctx.repo_root), before)
+
+            # explicit argument overrides the manifest; omission resolves it
+            self.assertEqual(check("pr", None, integration_policy="local-update"), [])
+            local = dataclasses.replace(ctx, manifest={"integration_branch": "develop"})
+            self.assertEqual(check("pr", None, context=local), [])
+            self.assertEqual(
+                check("pr", None, context=local, integration_policy="pr-only"), _SHARED_INDEXES
+            )
+            for value in ("invalid", "", "PR-ONLY"):
+                with self.subTest(value=value), self.assertRaises(ValueError):
+                    check("pr", None, integration_policy=value)
+            broken = dataclasses.replace(ctx, manifest={"integration_policy": "unknown"})
+            with self.assertRaises(AicoError):
+                check("pr", None, context=broken)
+
+            # once the notices are in place, only a later manual edit is reported
+            for scope in ("dashboard", "discussions", "adr", "tickets", "runbooks"):
+                indexes.rebuild_indexes(ctx, scope=scope)
+            self.assertEqual(check("pr", None), [])
+            for rel in _SHARED_INDEXES:
+                with self.subTest(edited=rel):
+                    path = ctx.repo_root / rel
+                    original = path.read_bytes()
+                    path.write_bytes(original.replace("PR 型運用".encode(), "手動編集".encode(), 1))
+                    self.assertEqual(check("pr", None), [rel])
+                    path.write_bytes(original)
+
+    def test_check_ticket_reflected_in_indexes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            pr = self._install_indexes(Path(td), integration_policy="pr-only")
+            local = dataclasses.replace(pr, manifest={"integration_branch": "develop"})
+            _write_record(
+                pr.management_root,
+                "ticket",
+                _tkt(1),
+                status="done",
+                phase="closing",
+                phase_status="done",
+            )
+            ticket = validation.collect_records(pr.management_root)[0]
+            before = snapshot_tree(pr.repo_root)
+            self.assertTrue(indexes.check_ticket_reflected_in_indexes(pr, ticket))
+            self.assertFalse(indexes.check_ticket_reflected_in_indexes(local, ticket))
+            self.assertEqual(snapshot_tree(pr.repo_root), before)
+
+            indexes.rebuild_indexes(local)
+            self.assertTrue(indexes.check_ticket_reflected_in_indexes(local, ticket))
+            self.assertTrue(indexes.check_ticket_reflected_in_indexes(pr, ticket))
 
 
 if __name__ == "__main__":

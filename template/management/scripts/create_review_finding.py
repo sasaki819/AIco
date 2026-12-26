@@ -30,7 +30,7 @@ from _lib.naming import (
     now_local,
 )
 from _lib.templates import render_template
-from _lib.validation import PHASES, SEVERITIES, resolve_target
+from _lib.validation import PHASES, SEVERITIES, require_non_integration_in_pr_only, resolve_target
 
 HISTORY_ROW_RE = re.compile(r"^\|\s*([^|]+?)\s*\|\s*round([1-9]\d*)\s*\|")
 
@@ -122,6 +122,7 @@ def main() -> int:
         raise AicoUsageError("--reviewer は空文字にできません")
 
     ctx = resolve_context(__file__, args.root)
+    require_non_integration_in_pr_only(ctx)
     target = resolve_target(ctx, args.target, allowed_kinds=("ticket", "runbook_record"))
     is_ticket = target.kind == "ticket"
 

@@ -22,7 +22,7 @@ from _lib.fs import read_text_utf8, write_text_atomic
 from _lib.manifest import resolve_context
 from _lib.naming import RUNBOOK_FINDING_ID_RE, TICKET_FINDING_ID_RE, format_timestamp, now_local
 from _lib.templates import render_template
-from _lib.validation import PHASES, resolve_target
+from _lib.validation import PHASES, require_non_integration_in_pr_only, resolve_target
 
 HISTORY_ROW_RE = re.compile(r"^\|\s*([^|]+?)\s*\|\s*round([1-9]\d*)\s*\|")
 KIND_LABEL = {"initial": "初回レビュー", "recheck": "再レビュー"}
@@ -124,6 +124,7 @@ def main() -> int:
     args = parser.parse_args()
 
     ctx = resolve_context(__file__, args.root)
+    require_non_integration_in_pr_only(ctx)
     target = resolve_target(ctx, args.target, allowed_kinds=("ticket", "runbook_record"))
     is_ticket = target.kind == "ticket"
 

@@ -22,7 +22,7 @@ from _lib.fs import ensure_not_exists, write_text_atomic
 from _lib.manifest import resolve_context
 from _lib.naming import NOTE_ID_RE, argparse_slug, argparse_title, format_timestamp, now_local
 from _lib.templates import render_template
-from _lib.validation import resolve_target
+from _lib.validation import require_non_integration_in_pr_only, resolve_target
 
 
 def main() -> int:
@@ -34,6 +34,7 @@ def main() -> int:
     args = parser.parse_args()
 
     ctx = resolve_context(__file__, args.root)
+    require_non_integration_in_pr_only(ctx)
     ticket = resolve_target(ctx, args.ticket, allowed_kinds=("ticket",))
 
     notes_dir = ticket.container_path / "notes"

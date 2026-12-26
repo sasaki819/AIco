@@ -19,7 +19,7 @@ if str(SCRIPT_DIR) not in sys.path:
 from _lib.cli import AicoUsageError, add_common_args, emit_result, run_cli
 from _lib.indexes import rebuild_indexes
 from _lib.manifest import resolve_context
-from _lib.validation import require_integration_branch
+from _lib.validation import require_integration_branch, require_non_integration_in_pr_only
 
 
 def main() -> int:
@@ -42,7 +42,9 @@ def main() -> int:
         raise AicoUsageError("--target は --scope reviews 指定時のみ使用できます")
 
     ctx = resolve_context(__file__, args.root)
-    if not (args.scope == "reviews" and args.target):
+    if args.scope == "reviews" and args.target:
+        require_non_integration_in_pr_only(ctx)
+    else:
         require_integration_branch(ctx, allow_non_integration=args.allow_non_integration)
 
     changed = rebuild_indexes(

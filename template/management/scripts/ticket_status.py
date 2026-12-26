@@ -22,7 +22,7 @@ from _lib.cli import add_common_args, emit_result, run_cli, to_posix_rel
 from _lib.fs import read_text_utf8
 from _lib.git_utils import get_current_branch, get_status_summary
 from _lib.indexes import check_ticket_reflected_in_indexes
-from _lib.manifest import resolve_context
+from _lib.manifest import resolve_context, resolve_integration_policy
 from _lib.validation import (
     RecordInfo,
     collect_records,
@@ -77,6 +77,7 @@ def main() -> int:
         "untracked": untracked_cnt,
     }
     integration_branch = str(ctx.manifest["integration_branch"])
+    integration_policy = resolve_integration_policy(ctx.manifest)
 
     warnings: list[str] = []
     ticket: RecordInfo | None = None
@@ -138,6 +139,7 @@ def main() -> int:
             data={
                 "current_branch": current_branch,
                 "integration_branch": integration_branch,
+                "integration_policy": integration_policy,
                 "git_status": git_status,
                 "ticket": None,
                 "candidates": candidates,
@@ -185,6 +187,7 @@ def main() -> int:
             current_branch=current_branch,
             integration_branch=integration_branch,
             index_reflected=index_reflected,
+            integration_policy=integration_policy,
         )
 
     rel_path = to_posix_rel(ticket.path, ctx.repo_root)
@@ -218,6 +221,7 @@ def main() -> int:
         data={
             "current_branch": current_branch,
             "integration_branch": integration_branch,
+            "integration_policy": integration_policy,
             "git_status": git_status,
             "ticket": {
                 "id": ticket.record_id,

@@ -10,7 +10,7 @@ from .cli import AicoError
 from .frontmatter import dump_frontmatter, parse_frontmatter
 from .fs import read_text_utf8, write_text_atomic
 from .git_utils import get_current_branch
-from .manifest import AicoContext
+from .manifest import AicoContext, resolve_integration_policy
 from .naming import (
     ADR_ID_RE,
     DISCUSSION_ID_RE,
@@ -133,6 +133,18 @@ SCHEMA_KEYS: dict[str, dict[str, Any]] = {
 
 IMMUTABLE_KEYS = ("id", "created")
 
+# (src_kind, src_key): (dst_kind, dst_key, dst_mode: 'list' | 'scalar')
+BIDIRECTIONAL_REFS: dict[tuple[str, str], tuple[str, str, str]] = {
+    ("ticket", "parent"): ("ticket", "children", "list"),
+    ("ticket", "children"): ("ticket", "parent", "scalar"),
+    ("ticket", "discussions"): ("discussion", "tickets", "list"),
+    ("discussion", "tickets"): ("ticket", "discussions", "list"),
+    ("discussion", "adrs"): ("adr", "discussions", "list"),
+    ("adr", "discussions"): ("discussion", "adrs", "list"),
+    ("adr", "tickets"): ("ticket", "adrs", "list"),
+    ("ticket", "adrs"): ("adr", "tickets", "list"),
+}
+
 
 @dataclass
 class RecordInfo:
@@ -154,8 +166,37 @@ def is_closed_status(status: str) -> bool:
     return status in ("done", "cancelled")
 
 
+def _require_non_integration_branch(ctx: AicoContext) -> str:
+    """Return the current branch, rejecting integration branch, detached HEAD, and non-Git trees."""
+    raw = ctx.manifest.get("integration_branch", "develop")
+    integ = raw.strip() if isinstance(raw, str) else ""
+    if not integ:
+        raise AicoError(f"integration_branch が不正なためブランチを判定できません: {raw!r}")
+    cur = get_current_branch(ctx.repo_root)
+    if cur is None or cur == integ:
+        raise AicoError(
+            f"PR 型運用（integration_policy: pr-only）では統合ブランチ '{integ}' 上および "
+            "detached HEAD（または非 Git 環境）での実行は禁止されています。"
+            "作業ブランチまたは管理用ブランチへ切り替えてから実行してください"
+        )
+    return cur
+
+
+def require_non_integration_in_pr_only(ctx: AicoContext) -> str | None:
+    """Under pr-only, require a working branch and return it. No restriction under local-update."""
+    if resolve_integration_policy(ctx.manifest) != "pr-only":
+        return None
+    return _require_non_integration_branch(ctx)
+
+
 def require_integration_branch(ctx: AicoContext, *, allow_non_integration: bool = False) -> str | None:
-    """Verify current Git branch equals integration_branch unless explicitly bypassed."""
+    """Guard scripts that update shared records, and return the current branch.
+
+    local-update: must be on integration_branch unless allow_non_integration is given.
+    pr-only: must NOT be on integration_branch; allow_non_integration cannot lift this.
+    """
+    if resolve_integration_policy(ctx.manifest) == "pr-only":
+        return _require_non_integration_branch(ctx)
     cur = get_current_branch(ctx.repo_root)
     expected = ctx.manifest.get("integration_branch", "develop")
     if allow_non_integration:
@@ -727,6 +768,9 @@ def sync_bidirectional_ref(
 ) -> list[Path]:
     """Validate target existence and synchronize counterpart records atomically.
 
+    Under integration_policy pr-only, only the validation runs: references stay one-directional
+    and counterpart records are never written back (see _lib/references.py for backlinks).
+
     Bidirectional pairs (Plan B):
       - ticket.parent <-> ticket.children
       - discussion.tickets <-> ticket.discussions
@@ -745,19 +789,7 @@ def sync_bidirectional_ref(
                 raise AicoError(f"followups の参照先（議事録またはチケット）が存在しません: {tid}")
         return []
 
-    pair_map: dict[tuple[str, str], tuple[str, str, str]] = {
-        # (src_kind, src_key): (dst_kind, dst_key, dst_mode: 'list'|'scalar')
-        ("ticket", "parent"): ("ticket", "children", "list"),
-        ("ticket", "children"): ("ticket", "parent", "scalar"),
-        ("ticket", "discussions"): ("discussion", "tickets", "list"),
-        ("discussion", "tickets"): ("ticket", "discussions", "list"),
-        ("discussion", "adrs"): ("adr", "discussions", "list"),
-        ("adr", "discussions"): ("discussion", "adrs", "list"),
-        ("adr", "tickets"): ("ticket", "adrs", "list"),
-        ("ticket", "adrs"): ("adr", "tickets", "list"),
-    }
-
-    mapping = pair_map.get((source_kind, key))
+    mapping = BIDIRECTIONAL_REFS.get((source_kind, key))
     if mapping is None:
         return []
 
@@ -770,6 +802,9 @@ def sync_bidirectional_ref(
             raise AicoError(f"自分自身を参照することはできません: {tid}")
         if (dst_kind, tid) not in by_kind_id:
             raise AicoError(f"参照先 ({dst_kind}) が存在しません: {tid}")
+
+    if resolve_integration_policy(ctx.manifest) == "pr-only":
+        return []
 
     for tid in removed_ids:
         if (dst_kind, tid) not in by_kind_id:
@@ -830,6 +865,7 @@ def determine_next_skill(
     current_branch: str | None,
     integration_branch: str,
     index_reflected: bool = True,
+    integration_policy: str = "local-update",
 ) -> tuple[str, str]:
     """Implement Spec 06 2.2 decision table. Returns (recommended_skill_or_action, reason)."""
     if ticket_data is None:
@@ -874,8 +910,18 @@ def determine_next_skill(
 
     if status in ("done", "cancelled"):
         on_integration = current_branch == integration_branch
+        skill = "aico-ticket-close" if status == "done" else "aico-ticket-cancel"
+        if integration_policy == "pr-only":
+            if on_integration:
+                return (
+                    "none",
+                    f"終了済み（{status}）・統合完了済み（pr-only のため一覧再生成は不要。必要に応じ aico-archive または新規作業起点を案内）",
+                )
+            return (
+                skill,
+                f"終了済み（{status}）だが未統合・PR / MR マージ待ち（pr-only のためマージ後の一覧再生成は不要）",
+            )
         if not on_integration or not index_reflected:
-            skill = "aico-ticket-close" if status == "done" else "aico-ticket-cancel"
             return (
                 skill,
                 f"終了済み（{status}）だが統合ブランチへのマージまたは一覧再生成が未反映（{skill} の統合後手順を実施）",
