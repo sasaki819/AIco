@@ -45,7 +45,7 @@ PR 型では作業ブランチ完結・一覧 5 ファイルの静的案内文�
   - 自動テスト 157 件（うち新規 55 件）は Linux・Windows 11（管理者／通常権限）のすべてで失敗 0 件、`doctor --strict` も全環境で通過した。
   - Windows 11 通常権限のみ、シンボリックリンク作成権限の不足で既存テストに skip が 24 件ある（管理者権限では skip 0 件）。
 - **ブロッカー（確認待ち）**：なし
-- **次に取る行動**：`main` への反映後、人間の合意を得て Part 2 チケットと別チケット候補（`plan.md` §1）を起票する
+- **次に取る行動**：なし（残りの作業は、下記「親子チケット・関連」の後続チケット 2 件で行う）
 
 ## 変更ファイル
 
@@ -119,3 +119,5 @@ PR 型では作業ブランチ完結・一覧 5 ファイルの静的案内文�
 - ADR：[20261223-050356-adr-pr-only-workflow-and-dashboard-policy](../../03.adr/20261223-050356-adr-pr-only-workflow-and-dashboard-policy.md)
 - 先行チケット（CI 誤検知修正）：[20261223-050409-ticket-ci-doctor-detached-head-fix](../20261223-050409-ticket-ci-doctor-detached-head-fix/index.md)
 - 後続チケット（HTML / JSON ダッシュボード）：[20261223-050409-ticket-dashboard-html-json-and-pages](../20261223-050409-ticket-dashboard-html-json-and-pages/index.md)
+- 後続チケット（Part 2：スキル・`AGENTS.md`・関連文書の対応）：[20261227-010511-ticket-pr-only-skills-and-docs](../20261227-010511-ticket-pr-only-skills-and-docs/index.md)
+- 後続チケット（既存不具合 7 件の修正）：[20261227-010511-ticket-fix-guard-doctor-update-gaps](../20261227-010511-ticket-fix-guard-doctor-update-gaps/index.md)

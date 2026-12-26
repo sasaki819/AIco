@@ -3,12 +3,13 @@ id: 20261223-034408-discussion-protected-branch-and-team-workflow
 title: 保護ブランチ環境向けの PR 型運用とダッシュボード公開方針の検討
 status: done
 created: 2026-12-23 03:44:08
-updated: 2026-12-23 05:06:05
+updated: 2026-12-27 01:05:11
 tickets:
   - 20261223-050409-ticket-ci-doctor-detached-head-fix
   - 20261223-050409-ticket-pr-only-workflow-mode
   - 20261223-050409-ticket-dashboard-html-json-and-pages
   - 20261223-050409-ticket-docs-rebase-index-conflict-guide
+  - 20261227-010511-ticket-pr-only-skills-and-docs
 adrs:
   - 20261223-050356-adr-pr-only-workflow-and-dashboard-policy
 ---

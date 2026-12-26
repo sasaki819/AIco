@@ -3,7 +3,7 @@ id: 20261223-050356-adr-pr-only-workflow-and-dashboard-policy
 title: 保護ブランチ向けの PR 型運用モードと情報源分離（ゼロコンフリクト方針）の採用
 status: accepted
 created: 2026-12-23 05:03:56
-updated: 2026-12-23 05:21:06
+updated: 2026-12-27 01:05:11
 superseded_by: null
 discussions:
   - 20261223-034408-discussion-protected-branch-and-team-workflow
@@ -12,6 +12,7 @@ tickets:
   - 20261223-050409-ticket-pr-only-workflow-mode
   - 20261223-050409-ticket-dashboard-html-json-and-pages
   - 20261223-050409-ticket-docs-rebase-index-conflict-guide
+  - 20261227-010511-ticket-pr-only-skills-and-docs
 ---
 
 # 保護ブランチ向けの PR 型運用モードと情報源分離（ゼロコンフリクト方針）の採用

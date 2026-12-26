@@ -4,7 +4,7 @@
 
 | ID | タイトル | 状態 | 更新日時 |
 | :--- | :--- | :--- | :--- |
-| [20261223-034408-discussion-protected-branch-and-team-workflow](20261223-034408-discussion-protected-branch-and-team-workflow.md) | 保護ブランチ環境向けの PR 型運用とダッシュボード公開方針の検討 | done | 2026-12-23 05:06:05 |
+| [20261223-034408-discussion-protected-branch-and-team-workflow](20261223-034408-discussion-protected-branch-and-team-workflow.md) | 保護ブランチ環境向けの PR 型運用とダッシュボード公開方針の検討 | done | 2026-12-27 01:05:11 |
 | [20261219-005617-discussion-gitattributes-and-wrapper-eol-policy](20261219-005617-discussion-gitattributes-and-wrapper-eol-policy.md) | tools/aico 移行に伴う導入先 .gitattributes 管理と改行コード保護方針の検討 | done | 2026-12-19 02:16:51 |
 | [20261216-225552-discussion-unified-cli-entrypoint](20261216-225552-discussion-unified-cli-entrypoint.md) | OS共通の単一エントリポイント化と既存ラッパー移行方針の検討 | done | 2026-12-17 02:59:43 |
 | [20261208-135810-discussion-context-window-and-subagent-usage](20261208-135810-discussion-context-window-and-subagent-usage.md) | コンテキストウィンドウ圧迫要因とサブエージェント活用方針の検討 | done | 2026-12-11 08:08:17 |

@@ -27,7 +27,7 @@
 - **対象外**：
   - ルート直下の AIco 運営領域（`management/`・`.agents/` 等）の手作業改造は行わず、次版リリース前の `tools/aico update --source .` へ委ねる。
   - 既存の `update_frontmatter.py:235`（`runbook_record.followups` の許容 5 種別）と `docs/03.spec/02.records-and-templates.md:107` / `_lib/validation.py:744`（`discussion` / `ticket` のみ）の既存不整合は本チケットのスコープ外とし、`_lib/references.py` 側では仕様どおり `discussion` / `ticket` のみを逆参照対象とする。
-- **別チケット候補（変更前からある問題・未起票）**：実装・レビュー中に見つけたが、本チケットでは直さない。`main` 反映後の起票を提案している。
+- **別チケット候補（変更前からある問題）**：実装・レビュー中に見つけたが、本チケットでは直さない。上記「対象外」の `followups` の不整合とあわせて、[20261227-010511-ticket-fix-guard-doctor-update-gaps](../20261227-010511-ticket-fix-guard-doctor-update-gaps/index.md) として起票した。
   - `update.py` がブランチ違反で停止したとき、自身にない `--allow-non-integration` を案内する。
   - `installer/upgrade.py` のステップ 5 が、診断エラー時に `doctor.py` の修復案内を表示しない。
   - `doctor.py` が、自分自身を `parent`・`children` に指定した記録を検出しない。
@@ -258,7 +258,7 @@ class ResolvedRelations:
 - [x] `tests/test_lib.py`・`tests/test_daily_scripts.py`・`tests/test_lifecycle.py` へ `local-update` / `pr-only` 双方の単体・結合・ライフサイクルテスト（merge / squash / rebase 3 方式・切替往復・異常系・衝突含む）を追加する
 - [x] Linux および Windows 11（`ssh win11` の `C:\Users\sasaki\data\aico`・管理者権限および通常ユーザー権限 `gsudo -i Medium`）で自動テスト全件通過と `tools/aico doctor --strict` / `tools\aico.bat doctor --strict` 通過を確認し、Windows 側作業ツリーをクリーンへ戻す
 - [x] 独立レビュー（設計・実装）を経て Part 1 を完了確定する（完了時点で Part 2 起票内容が `plan.md` §1 に確定済みであることを DoD で確認）
-- [ ] 統合ブランチ（`main`）反映後の後続運用として Part 2 チケットを起票する
+- [x] 統合ブランチ（`main`）反映後の後続運用として Part 2 チケットを起票する（[20261227-010511-ticket-pr-only-skills-and-docs](../20261227-010511-ticket-pr-only-skills-and-docs/index.md)）
 
 ## 検証方針
 
