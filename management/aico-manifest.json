@@ -17,22 +17,22 @@
         "effort": "high"
       },
       "middle": {
-        "model": "sonnet",
-        "effort": "high"
+        "model": "opus",
+        "effort": "low"
       },
       "low": {
-        "model": "haiku",
-        "effort": "high"
+        "model": "sonnet",
+        "effort": "low"
       }
     },
     "codex": {
       "high": {
-        "model": "gpt-6.2-astra",
+        "model": "gpt-6.3-astra",
         "effort": "high"
       },
       "middle": {
         "model": "gpt-6.2-sol",
-        "effort": "medium"
+        "effort": "high"
       },
       "low": {
         "model": "gpt-6.2-sol",
@@ -55,12 +55,12 @@
     },
     "copilot": {
       "high": {
-        "model": "gemini-4-neon",
+        "model": "claude-opus-5.6",
         "effort": "high"
       },
       "middle": {
-        "model": "claude-opus-5.5",
-        "effort": "medium"
+        "model": "gpt-6.2-sol",
+        "effort": "high"
       },
       "low": {
         "model": "gpt-6.2-sol",

@@ -1,8 +1,8 @@
 ---
 name: worker-middle
 description: 意図を汲む実装・一般的な独立レビュー・定型外の修正を担当するバランス型ワーカー
-model: claude-opus-5.5
-reasoning-effort: medium
+model: gpt-6.2-sol
+reasoning-effort: high
 ---
 
 # worker-middle
