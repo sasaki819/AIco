@@ -15,7 +15,7 @@ Runbook 手順書に従って定常作業を確実に実施し、実施記録と
 
 ## 前提条件
 
-- 現在の Git ブランチが `integration_branch` であること。
+- 現在の Git ブランチが、`local-update` では `integration_branch`、`pr-only` では管理用ブランチであること。
 - 対象 `management/05.runbooks/<slug>/runbook.md` が存在すること。
 
 ## 手順
@@ -26,12 +26,12 @@ Runbook 手順書に従って定常作業を確実に実施し、実施記録と
    ```
 2. 手順書の前提条件・入力・各ステップを順に実施する（定型コマンド実行やログ抽出は推奨ワーカー `worker-low` へ委譲可）。実行ログや出力ファイル等の添付物は同じ実施記録フォルダ内へ格納し、相対リンクで参照する。
 3. 完了条件を実物照合で検証する。未検証項目がある場合は人間へ判断を求め、判断結果と追跡先を記録する。実施結果に独立レビューが必要な場合は `aico-review` 以降のレビュー系スキルで `review/` 配下に証跡を残す。
-4. 異常や改善課題が見つかった場合は `aico-discuss` または `aico-create-ticket`（`--followup-from` 指定）へ引き継ぎ、`followups` へ記録する。
-5. プロジェクト固有の Markdown 規約・スキル（未定義かつ有効時のみ `aico-write-markdown` を適用、二重適用しない）に従って実施記録本文を更新し、人間承認後に `update_frontmatter.py` で `status`（`done` / `cancelled`、中断時は `in-progress` 維持）を更新し、`rebuild_indexes.py` で一覧を再生成する。
+4. 異常や改善課題が見つかった場合は `aico-discuss` または `aico-create-ticket`（`--followup-from` 指定）へ引き継ぎ、`followups` へ記録する。`pr-only` では、引き継ぎ先も同じ管理用ブランチで作成する。
+5. プロジェクト固有の Markdown 規約・スキル（未定義かつ有効時のみ `aico-write-markdown` を適用、二重適用しない）に従って実施記録本文を更新し、人間承認後に `update_frontmatter.py` で `status`（`done` / `cancelled`、中断時は `in-progress` 維持）を更新する。`local-update` では、続けて `rebuild_indexes.py` で一覧を再生成する。
 
 ## 完了条件と状態更新
 
-- 実施記録本文および添付物が整い、`status`（`in-progress` / `done` / `cancelled`）と一覧が更新されていること。
+- 実施記録本文および添付物が整い、`status`（`in-progress` / `done` / `cancelled`）が更新されていること。`local-update` では、一覧も更新されていること。
 
 ## 報告形式
 

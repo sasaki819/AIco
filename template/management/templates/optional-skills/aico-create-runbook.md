@@ -1,6 +1,6 @@
 ---
 name: aico-create-runbook
-description: 繰り返し実施する定常作業を手順書（Runbook）として作成または改訂し、一覧を更新する。
+description: 繰り返し実施する定常作業を手順書（Runbook）として作成または改訂する。`local-update` では、一覧も更新する。
 ---
 
 # aico-create-runbook
@@ -15,7 +15,7 @@ description: 繰り返し実施する定常作業を手順書（Runbook）とし
 
 ## 前提条件
 
-- 現在の Git ブランチが `integration_branch` であること。
+- 現在の Git ブランチが、`local-update` では `integration_branch`、`pr-only` では管理用ブランチであること。
 
 ## 手順
 
@@ -25,17 +25,17 @@ description: 繰り返し実施する定常作業を手順書（Runbook）とし
    ```
 2. 既存資料や過去ログから手順を構造化する必要がある場合は、必要時 `worker-middle` または `worker-low` へ委譲する。
 3. プロジェクト固有の Markdown 規約・スキル（未定義かつ有効時のみ `aico-write-markdown` を適用、二重適用しない）に従って `runbook.md` の各見出し（概要・前提条件・入力・手順・完了条件・異常時の対応・改訂履歴）を記入・改訂し、人間へ提示して承認を得る。
-4. 改訂時は `update_frontmatter.py` 等で `updated` 日時を更新し、`rebuild_indexes.py` で一覧を再生成する。
+4. 改訂時は `update_frontmatter.py` 等で `updated` 日時を更新する。`local-update` では、続けて `rebuild_indexes.py` で一覧を再生成する。
    ```bash
    uv run <管理ルート>/scripts/rebuild_indexes.py --json
    ```
 
 ## 完了条件と状態更新
 
-- `management/05.runbooks/<slug>/runbook.md` が人間承認済みで保存され、`05.runbooks/index.md` およびダッシュボードが更新されていること（手順書に `status` は設けない）。
+- `management/05.runbooks/<slug>/runbook.md` が人間承認済みで保存されていること（手順書に `status` は設けない）。`local-update` では、`05.runbooks/index.md` およびダッシュボードも更新されていること。
 
 ## 報告形式
 
 - Runbook パス
 - 作成・改訂の要点
-- 一覧再生成の結果
+- 一覧再生成の結果（`local-update` の場合）

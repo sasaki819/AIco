@@ -18,7 +18,7 @@ description: 独立コンテキストのワーカーへ委譲して成果物を�
 ## 前提条件
 
 - **チケット対象時**：作業ブランチ上であること、`status: in-progress` であること。独立 AI レビュー時は `phase_status: reviewing`（人間レビュー記録モード時は `working` / `reviewing` / `re-reviewing` からの開始も可）。
-- **Runbook 実施記録対象時**：統合ブランチ上であること、対象記録が `status: in-progress` であること。
+- **Runbook 実施記録対象時**：`local-update` では統合ブランチ、`pr-only` では管理用ブランチ上であること、対象記録が `status: in-progress` であること。
 - **単一文書対象時**：対象ファイルが存在すること。
 
 ## 手順
@@ -34,7 +34,7 @@ description: 独立コンテキストのワーカーへ委譲して成果物を�
    ```bash
    uv run <管理ルート>/scripts/record_review_run.py --target <対象> --kind initial [--round <N>] --reviewer "<実施者>" --base-commit "<比較基点>" --env "<実行環境>" --unverified "<未確認事項>" --json
    ```
-4. 親セッションはワーカーの返却結果を受け、チケット対象時は指摘が1件以上あれば `phase_status: triaging` へ更新し、0件であれば人間承認のうえ次フェーズの `working`（`closing` 時は `status: done`・`closing / done`）へ進める（Runbook 実施記録時は `phase_status` を更新しない）。
+4. 親セッションはワーカーの返却結果を受け、チケット対象時は指摘が1件以上あれば `phase_status: triaging` へ更新し、0件であれば人間承認のうえ次フェーズの `working` へ進める（`closing` の場合は変更せず、`aico-ticket-close` で完了を確定する）。Runbook 実施記録時は `phase_status` を更新しない。
 
 ### 2. チケットおよび Runbook 実施記録：人間レビュー指摘の記録モード
 
@@ -45,7 +45,10 @@ description: 独立コンテキストのワーカーへ委譲して成果物を�
    uv run <管理ルート>/scripts/create_review_finding.py --target <対象> [--next-round|--round <N>] --slug <slug> --title "<件名>" --severity <critical|major|minor> --reviewer "human" --status in-progress --json
    ```
 2. プロジェクト固有の Markdown 規約・スキル（未定義かつ有効時のみ `aico-write-markdown` を適用、二重適用しない）に従って対象・指摘内容と根拠・採否判断（人間直接指摘のため採用）を記入する。
-3. `record_review_run.py --kind initial --reviewer "human"`（または人間の氏名）で実施記録を追記し、`rebuild_indexes.py --scope reviews --target <対象>` で指摘一覧を再生成する。
+3. `record_review_run.py` で実施記録を追記し（`--reviewer` は `human` または人間の氏名）、`rebuild_indexes.py --scope reviews --target <対象>` で指摘一覧を再生成する。
+   ```bash
+   uv run <管理ルート>/scripts/record_review_run.py --target <対象> --kind initial [--round <N>] --reviewer "human" --base-commit "<比較基点>" --env "<実行環境>" --unverified "<未確認事項>" --json
+   ```
 4. チケット対象時は、登録した指摘の状態に応じて `update_frontmatter.py` で遷移する（`working` / `reviewing` / `re-reviewing` から `fixing` への直接遷移は `--force` 不要）。
    - `--status in-progress` で即採用した場合 → `phase_status: fixing` へ更新し、`aico-review-fix` を案内する。
    - `--status open` で選別待ちとした場合 → `phase_status: triaging` へ更新し、`aico-review-triage` を案内する（`working` から開始した場合は先に `reviewing` を経由する）。
@@ -61,7 +64,7 @@ description: 独立コンテキストのワーカーへ委譲して成果物を�
 - チケット対象時：
   - AI レビュー指摘あり → `<phase> / triaging`
   - 人間レビュー即採用（`in-progress`）→ `<phase> / fixing`
-  - 指摘なし → 合意した次フェーズ `working`（`closing` 時は `status: done` / `closing / done`）
+  - 指摘なし → 合意した次フェーズ `working`（`closing` 時は変更せず `aico-ticket-close` へ）
 - Runbook 実施記録対象時：実施記録追記および指摘ファイル作成（`phase_status` なし）。
 - 単一文書対象時：状態変更なし。
 

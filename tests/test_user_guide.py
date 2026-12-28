@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import ast
 import os
 import re
 import sys
 import unittest
+from collections.abc import Iterator
 from pathlib import Path
 
 from tests.helpers import REPO_ROOT, git
@@ -24,9 +26,405 @@ EXPECTED_GUIDES = [
     "03.cheatsheet.md",
     "04.user-guide.md",
     "05.worker-models.md",
+    "06.pr-only-workflow.md",
     "index.md",
 ]
 FORBIDDEN_TERMS = ("正本", "非侵襲")
+
+CORE_SKILLS_DIR = REPO_ROOT / "template" / ".agents" / "skills"
+OPTIONAL_SKILLS_DIR = REPO_ROOT / "template" / "management" / "templates" / "optional-skills"
+
+# 統合ポリシーによって正しさが変わる語（統合ブランチでの実行、全体一覧・ダッシュボードの更新、ローカルマージ）
+POLICY_DEPENDENT_RE = re.compile(r"統合ブランチ|integration_branch|一覧|ダッシュボード|rebuild_indexes\.py|ローカルマージ")
+FULL_REBUILD_RE = re.compile(r"rebuild_indexes\.py")
+# 上の語を含んでいても、どちらの統合ポリシーでも正しい言い回し。該当部分だけを除いてから判定する
+POLICY_NEUTRAL_PHRASES = {
+    "差分の比較先としての統合ブランチ（どちらのポリシーでも同じ）": (
+        r"統合ブランチとの(?:差分| `git diff`)",
+        r"比較先ブランチ（省略時は `aico-manifest\.json` の `integration_branch`）",
+    ),
+    "ローカルの統合ブランチを最新にすること（どちらのポリシーでも同じ）": (
+        r"ローカルの統合ブランチを最新にする（`AGENTS\.md` の「統合ブランチの最新化」）",
+    ),
+    "review/index.md の指摘一覧（対象の記録と同じブランチで更新する）": (
+        r"rebuild_indexes\.py --scope reviews",
+        r"指摘一覧",
+        r"指摘記録・一覧更新",
+        r"一覧に残っている場合は、レビューの手順が途中で止まっている",
+    ),
+    "反映の方法を、直後の子項目で統合ポリシー別に示す導入文": (r"中止の記録を、統合ブランチへ反映する。$",),
+    "1 件の記録や報告の中だけで使う一覧": (
+        r"一覧化",
+        r"(?:ステップ|サマリ|ノート|添付物|チケット候補|設計書・仕様書|指摘 ID |各指摘の判断|`ERROR` )一覧",
+    ),
+    "Git サーバーとリポジトリの一覧（AIco が更新しない）": (r"PR / MR 一覧", r"作業ブランチの一覧"),
+    "doctor.py の検査項目と修復コマンドの紹介（実行するブランチは直後の手順で示す）": (
+        r"一覧鮮度",
+        r"修復コマンド（`sync_agents\.py`、`rebuild_indexes\.py`、",
+    ),
+    "作業ブランチで全体一覧を更新しないこと（どちらのポリシーでも同じ）": (
+        r"全体一覧 `management/index\.md` 等は作業ブランチ上で更新しない",
+    ),
+    "任意スキルを使わなくてよいプロジェクトの例": (r"ローカルマージ運用や複数の PR/MR テンプレートを使い分けるプロジェクト",),
+}
+POLICY_NEUTRAL_RE = re.compile("|".join(pat for pats in POLICY_NEUTRAL_PHRASES.values() for pat in pats))
+
+AGENTS_MD = "template/AGENTS.md"
+POLICY_BRANCHING = "docs/02.policy/05.branching.md"
+SPEC_WORKFLOW = "docs/03.spec/03.workflow.md"
+SPEC_BRANCHING = "docs/03.spec/04.branching.md"
+SPEC_SKILLS = "docs/03.spec/06.skills.md"
+GUIDE_COMMON = "docs/04.user-guide/04.user-guide.md"
+GUIDE_PR_ONLY = "docs/04.user-guide/06.pr-only-workflow.md"
+# 要となる語に続けて、同じ文節の中で否定しているもの（例：「コミットする必要はない」）。よく使う言い方だけを対象にする
+NEGATION_AFTER_RE = re.compile(
+    r"[^。、（）()|\n]*?(?:必要(?:は|が|も|では)?(?:な[いく]|ありません)|不要|べきでは|わけでは|とは限ら|なくても?(?:よい|構わない|構いません))"
+)
+
+
+def _states_rule(pattern: str, text: str) -> bool:
+    """text が、pattern の決まりを述べているか。要となる語があっても、続けて否定していれば述べていないとみなす。"""
+    m = re.search(pattern, text, re.MULTILINE)
+    return m is not None and not NEGATION_AFTER_RE.match(text, m.end())
+
+
+# 複数の文書へ重複して書いている決まりと、それを書いている箇所（スキル名または文書のパス, 見出し, 要となる語の正規表現）。
+# 言い回しを揃える必要はない。決まりの内容を変えるときは、同じ決まりに挙げた箇所をすべて直す
+SHARED_RULES = {
+    "pr-only の統合ブランチでは何も変更しない": (
+        (AGENTS_MD, "## 1. 基本原則とガードレール", r"統合ブランチでは何も変更せず"),
+        (SPEC_BRANCHING, "### 2.2. PR 型（`pr-only`）", r"統合ブランチでの直接編集および変更系スクリプトの実行を禁止する"),
+        (GUIDE_PR_ONLY, "### 統合ブランチでは何も変更しない", r"^\| \*\*統合ブランチ\*\* \|[^|]*\| 何も変更しない"),
+        (GUIDE_COMMON, "### PR 型（`pr-only`）の場合", r"\*\*統合ブランチ\*\*：何も変更しません"),
+    ),
+    "ブランチを切り替える前に、途中の変更をコミットする（両方の統合ポリシー）": (
+        (AGENTS_MD, "## 1. 基本原則とガードレール", r"先に、人間の了承を得て、未コミットの変更をその作業のブランチへコミットする"),
+        (POLICY_BRANCHING, "### 4.1. 並行作業時の衝突防止", r"切り替える前に、未コミットの変更をその作業のブランチへコミットする"),
+        (SPEC_BRANCHING, "### 6.1. 並行作業時の衝突防止とエスカレーション", r"未コミットの変更をその作業のブランチへコミットすること"),
+        (GUIDE_PR_ONLY, "## 2. PR 型の基本ルール", r"切り替える前に、変更をその作業のブランチへコミットしておきます"),
+        (GUIDE_COMMON, "## 5. 並列運用と `git worktree` の実践（任意）", r"切り替える前に、途中の変更をその作業のブランチへコミットしてください"),
+        # 作業中の ADR を先に統合する場合（pr-only）
+        ("aico-create-adr", "### 作業中の ADR を先に統合する場合（`pr-only`）", r"^1\. 作業途中の変更を作業ブランチへコミットし、"),
+        (SPEC_BRANCHING, "#### 共有記録・管理作業", r"^1\. 作業途中の変更を作業ブランチへコミットし、"),
+        (SPEC_SKILLS, "#### `aico-create-adr`", r"作業途中の変更をコミットしてから管理用ブランチへ切り替えて作成し"),
+        (GUIDE_PR_ONLY, "### 作業中の ADR を先に統合する", r"^1\. 作業途中の変更を、作業ブランチへコミットします"),
+        # 途中で区切って閉じるために、統合ブランチで後続チケットを起票する場合（local-update）
+        ("aico-ticket-close", "### 3. 途中で区切って閉じる場合", r"作業途中の変更をコミットしてから、統合ブランチへ切り替えて起票"),
+        (SPEC_BRANCHING, "### 3.3. 途中で区切って閉じる場合（両方の統合ポリシーに共通）", r"作業途中の変更をコミットしてから統合ブランチへ切り替え、起票"),
+        (GUIDE_COMMON, "### 手順", r"作業途中の変更をコミットしてから統合ブランチへ切り替え、起票"),
+        # 分岐した統合ブランチを取り込む場合（local-update）
+        (AGENTS_MD, "## 1. 基本原則とガードレール", r"途中の変更をコミットし、統合ブランチ上で取り込む"),
+        (SPEC_BRANCHING, "## 3. 起票から統合までの手順", r"途中の変更をコミットし、統合ブランチ上で取り込んでから進める"),
+        (GUIDE_COMMON, "## 5. 並列運用と `git worktree` の実践（任意）", r"途中の変更をコミットしてから統合ブランチへ切り替え、"),
+        # 着手済みのチケットを中止して、統合ブランチへ反映する場合（local-update）
+        ("aico-ticket-cancel", "### 1. 中止確定", r"統合ブランチへ切り替える前に、[^。]*未コミットの変更を作業ブランチへコミットする"),
+        (SPEC_SKILLS, "#### `aico-ticket-cancel`", r"統合ブランチへ切り替える前に、[^。]*未コミットの変更を作業ブランチへコミットする"),
+    ),
+    "ブランチの作成・統合ブランチの取り込み・変更ファイルの更新は、ローカルの統合ブランチを最新にしてから行う（両方の統合ポリシー）": (
+        (AGENTS_MD, "## 1. 基本原則とガードレール", r"チケットの変更ファイルを更新する前に、ローカルの統合ブランチを最新にする"),
+        ("aico-ticket-close", "### 1. 作業ブランチ側（クロージング準備）", r"先に、ローカルの統合ブランチを最新にする.*続けて `update_changed_files\.py` を実行し"),
+        ("aico-create-adr", "### 作業中の ADR を先に統合する場合（`pr-only`）", r"最新の統合ブランチを取り込む"),
+        (SPEC_BRANCHING, "## 3. 起票から統合までの手順", r"次の操作の前に、ローカルの統合ブランチを最新にすること"),
+        (SPEC_BRANCHING, "#### 共有記録・管理作業", r"最新の統合ブランチを取り込む"),
+        (SPEC_SKILLS, "#### `aico-ticket-close`", r"先に、ローカルの統合ブランチを最新にする"),
+        (GUIDE_PR_ONLY, "### ブランチは最新の統合ブランチから作り、短い期間で統合する", r"取り込むときや、変更ファイルの一覧を更新するときも、先に手元の統合ブランチを最新にします"),
+        (GUIDE_COMMON, "## 5. 並列運用と `git worktree` の実践（任意）", r"変更ファイルの一覧を更新する前に、手元の統合ブランチを[^。]*最新にしてください"),
+        # 完了後の軽い修正で、変更ファイルを更新する場合（pr-only）
+        ("aico-ticket-close", "### 4. 完了後に PR / MR で修正を求められた場合（`pr-only`）", r"ローカルの統合ブランチを最新にしてから、`update_changed_files\.py` で"),
+        (SPEC_BRANCHING, "#### 完了後に PR / MR で修正を求められた場合", r"ローカルの統合ブランチを最新にしてから、`update_changed_files\.py` で"),
+        (GUIDE_PR_ONLY, "### PR / MR で修正を求められたとき", r"`git fetch origin main:main` で手元の統合ブランチを最新にしてから、`tools/aico update_changed_files "),
+    ),
+    "作業ブランチを PR / MR で統合する前に、統合ブランチの未 push のコミットを push する（local-update）": (
+        (AGENTS_MD, "## 1. 基本原則とガードレール", r"^    - \*\*`local-update`\*\*：.*作業ブランチを PR / MR で統合する場合は、その前に、統合ブランチの push を人間に案内する"),
+        (SPEC_BRANCHING, "## 3. 起票から統合までの手順", r"^- \*\*`local-update` で、作業ブランチを PR / MR で統合する場合\*\*：PR / MR を出す前に、統合ブランチの push を人間に案内する"),
+        (GUIDE_COMMON, "## 5. 並列運用と `git worktree` の実践（任意）", r"\*\*直接コミット型で、作業ブランチを PR / MR で統合する場合\*\*：PR / MR を出す前に、手元の統合ブランチを push してください"),
+    ),
+    "直接コミット型から PR 型へ切り替える前に、統合ブランチの未 push のコミットを push する": (
+        (SPEC_BRANCHING, "### 4.1. `local-update` → `pr-only`", r"未 push のコミットがある場合は、先に push する"),
+        (GUIDE_PR_ONLY, "### 直接コミット型から PR 型へ", r"push していないコミットがあれば、先に push しておきます"),
+    ),
+    "切り替える前に push できない場合は、未 push のコミットを別のブランチへ移して先に統合し、作業ブランチを付け替える": (
+        (SPEC_BRANCHING, "### 4.1. `local-update` → `pr-only`", r"別のブランチへ移し、切替とは別の PR / MR で先に統合する"),
+        (SPEC_BRANCHING, "### 4.1. `local-update` → `pr-only`", r"`git branch -m <移動先>`.*`git switch -c <統合ブランチ> origin/<統合ブランチ>`"),
+        (SPEC_BRANCHING, "### 4.1. `local-update` → `pr-only`", r"作業ブランチは、[^。]*付け替える（`git rebase --onto <統合ブランチ> <移動先> <作業ブランチ>`）"),
+        (GUIDE_PR_ONLY, "#### 統合ブランチがすでに保護されていて push できない場合", r"別のブランチへ移し、切替とは別の PR / MR で先に統合します"),
+        (GUIDE_PR_ONLY, "### ブランチは最新の統合ブランチから作り、短い期間で統合する", r"「統合ブランチがすでに保護されていて push できない場合」の手順 1〜3 と同じです"),
+        (GUIDE_PR_ONLY, "#### 統合ブランチがすでに保護されていて push できない場合", r"git branch -m (\S+)\n.*git push -u origin \1\n.*git switch -c main origin/main$"),
+        (GUIDE_PR_ONLY, "#### 統合ブランチがすでに保護されていて push できない場合", r"git branch -m (\S+)\n[\s\S]*作業ブランチがあれば、統合ブランチ[^。]*付け替えます[\s\S]*git rebase --onto main \1 \S+$"),
+    ),
+    "統合ブランチに未 push のコミットがあり、リモートと分岐していれば、merge を勧める。rebase なら作業ブランチも付け替える（local-update）": (
+        (AGENTS_MD, "## 1. 基本原則とガードレール", r"（`git merge origin/<統合ブランチ>` を勧める。rebase の場合は、未 push のコミットを含む作業ブランチも、統合ブランチの上へ rebase する）"),
+        (SPEC_BRANCHING, "## 3. 起票から統合までの手順", r"^  - \*\*merge（推奨）\*\*：`git merge origin/<統合ブランチ>` を実行する"),
+        (SPEC_BRANCHING, "## 3. 起票から統合までの手順", r"^  - \*\*rebase\*\*：.*それを含む作業ブランチも、統合ブランチの上へ rebase する"),
+        (GUIDE_COMMON, "## 5. 並列運用と `git worktree` の実践（任意）", r"\*\*直接コミット型\*\*：.*`git merge origin/main` で取り込んでください"),
+        (GUIDE_COMMON, "## 5. 並列運用と `git worktree` の実践（任意）", r"rebase で取り込む場合は、作業ブランチも統合ブランチの上へ rebase します"),
+    ),
+    "統合ブランチに未 push のコミットがあれば、進めずに人間に確認する（pr-only）": (
+        (AGENTS_MD, "## 1. 基本原則とガードレール", r"^    - \*\*`pr-only`\*\*：.*進めずに人間に確認する"),
+        (SPEC_BRANCHING, "## 3. 起票から統合までの手順", r"^- \*\*`pr-only`\*\*：.*進めずに、扱いを人間に確認する"),
+        (GUIDE_COMMON, "## 5. 並列運用と `git worktree` の実践（任意）", r"\*\*PR 型\*\*：.*そのまま進めずに、扱いを先に決めてください"),
+        (GUIDE_PR_ONLY, "### ブランチは最新の統合ブランチから作り、短い期間で統合する", r"^何か表示される場合は、.*扱いを先に決めてください"),
+    ),
+    "最新化のコマンドが成功しても、統合ブランチに直接のコミットがないことを確かめる（pr-only）": (
+        (AGENTS_MD, "## 1. 基本原則とガードレール", r"^    - \*\*`pr-only`\*\*：.*`git log origin/<統合ブランチ>\.\.<統合ブランチ>` でも確かめる"),
+        (SPEC_BRANCHING, "## 3. 起票から統合までの手順", r"^- \*\*`pr-only`\*\*：.*`git log origin/<統合ブランチ>\.\.<統合ブランチ>` でも確かめる"),
+        (GUIDE_PR_ONLY, "### ブランチは最新の統合ブランチから作り、短い期間で統合する", r"`git log origin/main\.\.main` で、手元の統合ブランチに直接のコミットがないことを確かめます"),
+        (GUIDE_COMMON, "## 5. 並列運用と `git worktree` の実践（任意）", r"\*\*PR 型\*\*：.*`git log origin/main\.\.main` で何か表示される場合は"),
+    ),
+    "統合ブランチに未 push のコミットがあっても、リモートだけにあるコミットがなければ進め、あれば人間に確認して取り込む（local-update）": (
+        (AGENTS_MD, "## 1. 基本原則とガードレール", r"リモートだけにあるコミットがなければ、そのまま進める"),
+        (AGENTS_MD, "## 1. 基本原則とガードレール", r"^    - \*\*`local-update`\*\*：.*あれば、人間に確認したうえで"),
+        (SPEC_BRANCHING, "## 3. 起票から統合までの手順", r"リモートだけにあるコミットがなければ、[^。]*進めてよい"),
+        (SPEC_BRANCHING, "## 3. 起票から統合までの手順", r"^- \*\*`local-update`\*\*：.*あれば、人間に確認したうえで"),
+    ),
+    "ADR を先に統合する間の残りの作業は、plan.md のステップに書く（pr-only）": (
+        ("aico-create-adr", "### 作業中の ADR を先に統合する場合（`pr-only`）", r"コミットする前に、`plan\.md` へ、未完了のステップとして[^。]*を加える"),
+        (SPEC_BRANCHING, "#### 共有記録・管理作業", r"コミットする前に、`plan\.md` へ、未完了のステップとして[^。]*を加える"),
+        ("aico-create-adr", "### 作業中の ADR を先に統合する場合（`pr-only`）", r"^5\. .*本文のリンクを記録し、手順 ?1 ?で加えたステップを `- \[x\]` にする"),
+        (SPEC_BRANCHING, "#### 共有記録・管理作業", r"^5\. .*本文のリンクを記録し、手順 ?1 ?で加えたステップを `- \[x\]` にする"),
+    ),
+    "1 PR 完結では、作業ブランチで起票する": (
+        ("aico-create-ticket", "### `pr-only` でのブランチの準備", r"^\| \*\*1 PR 完結\*\*[^|]*\| 新しい作業ブランチ \|"),
+        (SPEC_BRANCHING, "#### 基本形（1 PR 完結）", r"作業ブランチ上でチケットを作成"),
+        (SPEC_SKILLS, "#### `aico-create-ticket`", r"1 PR 完結では作業ブランチ"),
+        (GUIDE_PR_ONLY, "### Step 1：作業ブランチを作って起票する", r"作業ブランチを作り、その上でチケットを作成"),
+    ),
+    "1 PR 完結で起票済み（未統合）なら、統合を待たずに同じ作業ブランチで着手する": (
+        ("aico-ticket-start", "## 前提条件", r"1 PR 完結で起票済みの場合.*最新の統合ブランチに対象チケットの記録がなく.*：そのブランチへ切り替えて着手する"),
+        (SPEC_SKILLS, "#### `aico-ticket-start`", r"1 PR 完結で起票済みの場合.*最新の統合ブランチに対象チケットの記録がなく.*：そのブランチへ切り替えて着手する"),
+        (GUIDE_PR_ONLY, "### Step 2：着手合意から実装・レビューまで進める", r"新しいブランチを作らず、起票に使った作業ブランチで続け"),
+    ),
+    "起票のみの先行マージでは、統合された後に着手する": (
+        ("aico-ticket-start", "## 前提条件", r"未統合の場合は[^。]*統合された後に着手する"),
+        (SPEC_BRANCHING, "#### 許容形（起票のみ先行マージ）", r"PR / MR の統合後に着手する"),
+        (SPEC_SKILLS, "#### `aico-ticket-start`", r"未統合の場合は[^。]*統合された後に着手する"),
+        (GUIDE_PR_ONLY, "### PR / MR を出す時期と、統合を待つ場面", r"^\| 起票のみの先行マージ.*\*\*着手する前に待つ\*\*"),
+        (GUIDE_PR_ONLY, "### 未着手の課題をチームで共有する", r"\*\*統合が終わってから\*\*、`/aico-ticket-start` で着手"),
+    ),
+    "起票を先に統合した後は、起票に使った作業ブランチを使わず、作り直して着手する（pr-only）": (
+        ("aico-ticket-start", "## 前提条件", r"起票に使った作業ブランチが残っている場合は、.*人間の了承を得て削除し.*作り直す"),
+        (SPEC_BRANCHING, "#### 許容形（起票のみ先行マージ）", r"起票に使った作業ブランチが残っている場合.*そのまま使わず、削除してから作成し直す"),
+        (SPEC_SKILLS, "#### `aico-ticket-start`", r"起票に使った作業ブランチが残っている場合は、そのまま使わず、.*人間の了承を得て削除し.*作り直す"),
+    ),
+    "作業中に生じた後続チケットは、同じ作業ブランチで起票する": (
+        ("aico-create-ticket", "### `pr-only` でのブランチの準備", r"^\| \*\*作業中に生じた後続チケット\*\* \| 現在の作業ブランチ \|"),
+        (SPEC_BRANCHING, "#### 作業中に生じた後続チケットと ADR", r"作業中のチケットと同じ作業ブランチで新規作成し"),
+        (SPEC_SKILLS, "#### `aico-create-ticket`", r"作業中に生じた後続チケットは、現在の作業ブランチで起票する"),
+        (GUIDE_PR_ONLY, "### 統合ブランチでは何も変更しない", r"^\| \*\*作業ブランチ\*\* \|.*作業中に必要になった ADR と後続チケットの作成"),
+        (GUIDE_PR_ONLY, "### 作業中に ADR や後続チケットが必要になったとき", r"作業中のチケットと同じ作業ブランチで作り"),
+        (GUIDE_COMMON, "### PR 型（`pr-only`）の場合", r"\*\*作業ブランチ\*\*：.*後続チケットも、同じブランチで作ります"),
+    ),
+    "作業中に生じた後続チケットには、作業中のチケットが統合された後に着手する": (
+        ("aico-create-ticket", "## 報告形式", r"後続チケットでは、PR / MR の統合後に着手する"),
+        (SPEC_BRANCHING, "#### 作業中に生じた後続チケットと ADR", r"作業中のチケットが統合された後に着手する"),
+        (SPEC_SKILLS, "#### `aico-create-ticket`", r"後続チケットでは、PR / MR の統合後に着手する"),
+        (GUIDE_PR_ONLY, "### PR / MR を出す時期と、統合を待つ場面", r"^\| 作業中に作った後続チケット \|.*\*\*後続チケットに着手する前に待つ\*\*"),
+        (GUIDE_PR_ONLY, "### 作業中に ADR や後続チケットが必要になったとき", r"着手は、作業中のチケットが統合された後です"),
+    ),
+    "未マージの記録は、同じブランチで起票して参照する": (
+        ("aico-create-ticket", "### `pr-only` でのブランチの準備", r"未マージの記録は、別のブランチでの起票から参照できない"),
+        (SPEC_BRANCHING, "#### 未マージの記録を参照する起票", r"参照する記録と同じブランチで起票し"),
+        (SPEC_SKILLS, "#### `aico-create-ticket`", r"未マージの.*を参照する場合は、その管理用ブランチで起票して先行マージする"),
+        (GUIDE_PR_ONLY, "### 未統合の記録を参照する場合は、同じブランチで作る", r"まだ統合していない記録は、別のブランチから参照できません"),
+    ),
+    "1 PR 完結で進めている親の作業ブランチでは、子チケットを起票しない": (
+        ("aico-create-ticket", "### `pr-only` でのブランチの準備", r"親の作業ブランチでは、子を起票しない"),
+        (SPEC_BRANCHING, "#### 未マージの記録を参照する起票", r"親チケットの作業ブランチでは、子チケットを起票しないこと"),
+        (GUIDE_PR_ONLY, "### 親子チケットに分ける", r"親チケットのブランチで、子チケットを起票しないでください"),
+    ),
+    "チケットの記録だけを、先に統合しない（両方の統合ポリシー）": (
+        ("aico-ticket-close", "### 3. 途中で区切って閉じる場合", r"チケットの記録だけを先に統合しない"),
+        (POLICY_BRANCHING, "### 3.2. 一体管理の堅持と「区切って閉じる」方針", r"記録だけを統合ブランチへ先行マージしてはならない"),
+        (SPEC_WORKFLOW, "### 3.1. 中断時の記録義務", r"記録だけを統合ブランチへ先に統合してはならない"),
+        (SPEC_BRANCHING, "### 3.3. 途中で区切って閉じる場合（両方の統合ポリシーに共通）", r"記録だけを統合ブランチへ先行マージしてはならない"),
+        (GUIDE_COMMON, "## 7. 途中で区切って閉じる", r"記録だけを、先に統合ブランチへ取り込むことはしません"),
+        (GUIDE_PR_ONLY, "### 途中で区切って閉じるとき", r"記録だけを先に統合することは、PR 型でも行いません"),
+    ),
+    "親チケットを完了するときは、子を、最新の統合ブランチの記録から探す（pr-only）": (
+        ("aico-ticket-close", "### 1. 作業ブランチ側（クロージング準備）", r"`pr-only` では、`children` に子が記録されず、.*最新の統合ブランチで、`parent` に本チケットの ID を持つ記録を探して確かめる"),
+        (SPEC_SKILLS, "#### `aico-ticket-close`", r"`pr-only` では、`children` に子が記録されず、.*最新の統合ブランチで、`parent` に本チケットのIDを持つ記録を探して確かめる"),
+    ),
+    "親チケットを中止するときは、子を、最新の統合ブランチ（未統合なら起票したブランチ）の記録から探す（pr-only）": (
+        ("aico-ticket-cancel", "### 1. 中止確定", r"`pr-only` では、`children` に子が記録されず、.*最新の統合ブランチ（未統合のチケットでは、起票したブランチ）で、`parent` に本チケットの ID を持つ記録を探して確かめる"),
+        (SPEC_SKILLS, "#### `aico-ticket-cancel`", r"`pr-only` では、`children` に子が記録されず、.*最新の統合ブランチ（未統合のチケットでは、起票したブランチ）で、`parent` に本チケットのIDを持つ記録を探して確かめる"),
+    ),
+    "完了・中止したチケットの現在地には、統合すると古くなる内容を書かない（両方の統合ポリシー）": (
+        ("aico-ticket-close", "### 1. 作業ブランチ側（クロージング準備）", r"`## 現在地` を完了状態へ更新する。統合した後は書き換えないため、.*統合すると古くなる内容は書かない"),
+        ("aico-ticket-cancel", "### 1. 中止確定", r"`## 現在地` に中止理由を記録し.*統合した後は書き換えないため、.*統合すると古くなる内容は書かない"),
+    ),
+    "管理用ブランチは、最新の統合ブランチから作り、統合した後は使い回さない（pr-only）": (
+        (AGENTS_MD, "## 1. 基本原則とガードレール", r"管理用ブランチ（最新の統合ブランチから作り、統合した後は使い回さない"),
+        (SPEC_BRANCHING, "#### 共有記録・管理作業", r"最新の統合ブランチから管理用ブランチを作成・切替して実施し、PR / MR で統合する"),
+        (GUIDE_PR_ONLY, "### ブランチは最新の統合ブランチから作り、短い期間で統合する", r"作業ブランチも管理用ブランチも、毎回、最新の統合ブランチから新しく作ります"),
+    ),
+    "未達成の AC を残して完了にしない。外した AC は DoD に残す（両方の統合ポリシー）": (
+        ("aico-ticket-close", "### 1. 作業ブランチ側（クロージング準備）", r"未達成の AC を残したまま完了にせず"),
+        ("aico-ticket-close", "### 3. 途中で区切って閉じる場合", r"「後続チケットへ引き継いだ AC」の項目を加えて"),
+        (SPEC_BRANCHING, "### 3.3. 途中で区切って閉じる場合（両方の統合ポリシーに共通）", r"「後続チケットへ引き継いだAC」の項目を加えて"),
+        (SPEC_SKILLS, "#### `aico-ticket-close`", r"未達成のACを残したまま完了にしない"),
+        (GUIDE_COMMON, "### 未達成の AC の扱い", r"未達成の AC を残したまま、チケットを完了にはできません"),
+        (GUIDE_COMMON, "### 手順", r"DoD の「後続チケットへ引き継いだ AC」に"),
+    ),
+    "区切って閉じるとき、修正中は再レビューを経て、クロージング中は状態を変えずに進める": (
+        ("aico-ticket-close", "### 3. 途中で区切って閉じる場合", r"`phase_status: fixing` の場合は、先に `re-reviewing` へ更新する"),
+        ("aico-ticket-close", "### 3. 途中で区切って閉じる場合", r"すでに `closing` の場合.*`phase_status` を変えずに次の手順へ進む"),
+        (SPEC_BRANCHING, "### 3.3. 途中で区切って閉じる場合（両方の統合ポリシーに共通）", r"（`fixing`）からは.*先に `re-reviewing` へ更新する"),
+        (SPEC_BRANCHING, "### 3.3. 途中で区切って閉じる場合（両方の統合ポリシーに共通）", r"すでに `closing` の場合.*`phase_status` を変えずに次の手順へ進む"),
+    ),
+    "クロージング中のレビューでは完了を確定せず、aico-ticket-close に委ねる": tuple(
+        place
+        for name in ("aico-review", "aico-review-triage", "aico-review-recheck")
+        for place in (
+            (name, "## 手順", r"`closing` の場合は変更せず、`aico-ticket-close` で完了を確定する"),
+            (SPEC_SKILLS, f"#### `{name}`", r"`closing` の場合は変更せず、`aico-ticket-close` で完了を確定する"),
+        )
+    ),
+    "完了後の修正では、承認を得て完了を取り消し、確定し直す": (
+        ("aico-ticket-close", "### 4. 完了後に PR / MR で修正を求められた場合（`pr-only`）", r"人間の承認を得て、`closing / working` へ戻し"),
+        ("aico-ticket-close", "### 4. 完了後に PR / MR で修正を求められた場合（`pr-only`）", r"人間の承認を得て完了を確定し直す"),
+        (SPEC_BRANCHING, "#### 完了後に PR / MR で修正を求められた場合", r"人間の承認を得て、`update_frontmatter\.py --force` で"),
+        (SPEC_BRANCHING, "#### 完了後に PR / MR で修正を求められた場合", r"人間の承認を得て完了を確定し直す"),
+        (SPEC_SKILLS, "#### `aico-ticket-close`", r"完了後に PR / MR で修正を求められた場合.*`status: done` から開始する"),
+        (GUIDE_PR_ONLY, "### PR / MR で修正を求められたとき", r"完了をいったん取り消し、指摘を記録して直します"),
+    ),
+    "完了を取り消して直すのは、PR / MR が統合される前だけとし、統合した後の問題は新しいチケットで直す": (
+        ("aico-ticket-close", "### 4. 完了後に PR / MR で修正を求められた場合（`pr-only`）", r"PR / MR が統合される前の修正だけを対象とする。統合された後に見つかった問題は、完了を取り消さず、新しいチケットで直す"),
+        (SPEC_BRANCHING, "#### 完了後に PR / MR で修正を求められた場合", r"PR / MR が統合される前の修正だけを対象とする。統合された後に見つかった問題は、完了を取り消さず、新しいチケットで直す"),
+        (GUIDE_PR_ONLY, "### PR / MR で修正を求められたとき", r"PR / MR が統合される前に指摘を受けた場合は"),
+        (GUIDE_PR_ONLY, "### PR / MR で修正を求められたとき", r"^PR / MR が統合された後に見つかった問題は、完了を取り消さず、新しいチケットで直します"),
+    ),
+    "PR / MR の文面は、比較先ブランチから分岐した後の差分で作る": (
+        ("aico-ticket-pr", "## 手順", r"比較先ブランチから分岐した後の変更ファイル（`git diff --name-status <比較先ブランチ>\.\.\.HEAD`"),
+        (SPEC_SKILLS, "#### `aico-ticket-pr`", r"比較先ブランチから分岐した後の `git diff <比較先ブランチ>\.\.\.HEAD`"),
+    ),
+    "着手済みのチケットを中止するときは、統合の前に、変更ファイルを残した成果物に合わせる（pr-only）": (
+        ("aico-ticket-cancel", "### 1. 中止確定", r"`pr-only`.*成果物を残すかどうかにかかわらず、統合する前に、ローカルの統合ブランチを最新にし、`update_changed_files\.py` で"),
+        (SPEC_BRANCHING, "#### 中止", r"成果物を残すかどうかにかかわらず、統合する前に、ローカルの統合ブランチを最新にして `## 変更ファイル` を更新し"),
+        (GUIDE_PR_ONLY, "## 7. チケットを中止する", r"成果物を残すかどうかにかかわらず、統合する前に、変更ファイルの一覧も更新します"),
+    ),
+    "着手済みのチケットを成果物を残さずに中止するときは、成果物の変更を取り消し、記録だけを統合する（pr-only）": (
+        ("aico-ticket-cancel", "### 1. 中止確定", r"成果物の変更を取り消してから、記録だけを統合する"),
+        (SPEC_BRANCHING, "#### 中止", r"成果物の変更を取り消してから、記録だけを統合する"),
+        (GUIDE_PR_ONLY, "## 7. チケットを中止する", r"成果物の変更を取り消してから、チケットの記録だけを統合します"),
+    ),
+    "未統合の起票を破棄するときは、実施記録に加わった followups も元に戻す": (
+        ("aico-ticket-cancel", "### 1. 中止確定", r"`followups`.*起票前の内容に戻す"),
+        (SPEC_BRANCHING, "#### 中止", r"`followups` の変更も元に戻す"),
+        (GUIDE_PR_ONLY, "## 7. チケットを中止する", r"`followups`）も元に戻します"),
+    ),
+    "pr-only では、統合後に一覧を再生成しない": (
+        ("aico-ticket-status", "## 手順", r"`pr-only` では、PR / MR の統合待ち（統合後の一覧再生成は不要）"),
+        (SPEC_BRANCHING, "#### 基本形（1 PR 完結）", r"マージ後の一覧再生成は不要である"),
+        (GUIDE_PR_ONLY, "### Step 3：完了を確定して PR / MR を出す", r"統合後に一覧を再生成する必要はありません"),
+        (GUIDE_COMMON, "## 5. 並列運用と `git worktree` の実践（任意）", r"一覧の再生成は不要です"),
+    ),
+}
+LIST_ITEM_RE = re.compile(r"^\s*(?:[-*+]|\d+\.)\s")
+FENCE_LINE_RE = re.compile(r"^\s*(?:`{3,}|~{3,})")
+
+
+def _distributed_skills() -> dict[str, Path]:
+    """配布スキル 21 件の {スキル名: 本文のパス}。"""
+    skills = {p.parent.name: p for p in CORE_SKILLS_DIR.glob("*/SKILL.md")}
+    skills.update({p.stem: p for p in OPTIONAL_SKILLS_DIR.glob("*.md")})
+    skills.update({p.parent.name: p for p in OPTIONAL_SKILLS_DIR.glob("*/SKILL.md")})
+    return dict(sorted(skills.items()))
+
+
+def _iter_lines_with_context(text: str) -> Iterator[tuple[int, str, str]]:
+    """(行番号, 行, その行に掛かる文脈) を返す。
+
+    文脈は、行自身・箇条書きの親項目・表の見出し行・小見出し（`###` 以下）をつないだ文字列とする。
+    """
+    headings: dict[int, str] = {}
+    items: list[tuple[int, str]] = []
+    table_header = ""
+    in_fence = False
+    for no, line in enumerate(text.splitlines(), 1):
+        is_fence_line = bool(FENCE_LINE_RE.match(line))
+        in_code = in_fence or is_fence_line
+        if is_fence_line:
+            in_fence = not in_fence
+        heading = None if in_code else re.match(r"^(#+)\s", line)
+        if heading:
+            level = len(heading.group(1))
+            headings = {lv: h for lv, h in headings.items() if lv < level}
+            headings[level] = line
+            items = []
+        elif line.strip():
+            indent = len(line) - len(line.lstrip())
+            items = [(i, t) for i, t in items if i < indent]
+        if in_code or not line.lstrip().startswith("|"):
+            table_header = ""
+        elif not table_header:
+            table_header = line
+        yield no, line, "\n".join(
+            [line, table_header, *(t for _, t in items), *(h for lv, h in headings.items() if lv >= 3)]
+        )
+        if not in_code and LIST_ITEM_RE.match(line):
+            items.append((len(line) - len(line.lstrip()), line))
+
+
+def _find_policy_ambiguous_lines(text: str) -> list[tuple[int, str]]:
+    """統合ポリシーによって変わる操作を、どちらの場合かを示さずに書いている行を返す。"""
+    offenders: list[tuple[int, str]] = []
+    for no, line, context in _iter_lines_with_context(text):
+        rest = POLICY_NEUTRAL_RE.sub("", line)
+        if not POLICY_DEPENDENT_RE.search(rest):
+            continue
+        # 全体一覧の再生成は local-update だけの手順なので、pr-only だけの文脈では案内できない
+        markers = ("`local-update`",) if FULL_REBUILD_RE.search(rest) else ("`local-update`", "`pr-only`")
+        if not any(m in context for m in markers):
+            offenders.append((no, line))
+    return offenders
+
+
+def _required_options(script: Path) -> set[str]:
+    """スクリプトが必須とする引数（--xxx）を、argparse の定義から読み取る。"""
+    return {
+        node.args[0].value
+        for node in ast.walk(ast.parse(script.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "add_argument"
+        and any(kw.arg == "required" and isinstance(kw.value, ast.Constant) and kw.value.value for kw in node.keywords)
+    }
+
+
+def _section(text: str, heading: str) -> str:
+    """見出し行 heading から、同じか上位の次の見出しまでの本文を返す（コードブロック内の # は見出しとしない）。"""
+    level = len(heading) - len(heading.lstrip("#"))
+    body: list[str] | None = None
+    in_fence = False
+    for line in text.splitlines():
+        if FENCE_LINE_RE.match(line):
+            in_fence = not in_fence
+        elif not in_fence:
+            m = re.match(r"^(#+)\s", line)
+            if body is not None and m and len(m.group(1)) <= level:
+                break
+            if body is None and line.strip() == heading:
+                body = []
+                continue
+        if body is not None:
+            body.append(line)
+    if body is None:
+        raise AssertionError(f"heading not found: {heading}")
+    return "\n".join(body)
+
+
+def _table_rows(text: str, first_column: str) -> dict[str, tuple[str, ...]]:
+    """先頭の列名が first_column の表を、{先頭のセル: 残りのセル} で返す（先頭のセルに太字があれば、太字の部分だけ）。"""
+    lines = text.splitlines()
+    head = next(i for i, ln in enumerate(lines) if re.match(rf"\|\s*{re.escape(first_column)}\s*\|", ln))
+    rows: dict[str, tuple[str, ...]] = {}
+    for line in lines[head + 2 :]:
+        if not line.startswith("|"):
+            break
+        first, *rest = (cell.strip() for cell in line.strip().strip("|").split("|"))
+        bold = re.match(r"\*\*(.+?)\*\*", first)
+        rows[bold.group(1) if bold else first] = tuple(rest)
+    return rows
 
 
 def _find_untrailed_soft_breaks(text: str) -> list[int]:
@@ -261,6 +659,30 @@ class TestUserGuideSyncAndQuality(unittest.TestCase):
             self.assertIn("aico-write-markdown", stext, f"Missing aico-write-markdown ref in {sp}")
             self.assertNotIn("aico-markdown-write", stext, f"Legacy aico-markdown-write ref in {sp}")
             self.assertIn("二重適用しない", stext, f"Missing no-double-application wording in {sp}")
+
+    def test_skill_command_examples_include_required_options(self) -> None:
+        """スキルのコードブロックにある実行例が、スクリプトの必須引数をすべて含むこと。"""
+        required = {p.name: _required_options(p) for p in sorted(SCRIPTS_DIR.glob("*.py"))}
+        self.assertEqual(
+            required["record_review_run.py"], {"--target", "--kind", "--reviewer", "--base-commit", "--env"}
+        )
+        checked = 0
+        missing: list[str] = []
+        for name, path in _distributed_skills().items():
+            in_fence = False
+            for no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if FENCE_LINE_RE.match(line):
+                    in_fence = not in_fence
+                    continue
+                m = re.search(r"/scripts/([a-z_]+\.py)\b(.*)", line) if in_fence else None
+                if m is None:
+                    continue
+                checked += 1
+                lacking = required[m.group(1)] - set(re.findall(r"--[a-z][a-z-]*", m.group(2)))
+                if lacking:
+                    missing.append(f"{name}:{no} {m.group(1)} に {sorted(lacking)} がありません")
+        self.assertGreater(checked, 0)
+        self.assertEqual(missing, [], "\n".join(missing))
 
     def test_write_markdown_two_layer_structure_and_quality(self) -> None:
         opt_dir = REPO_ROOT / "template" / "management" / "templates" / "optional-skills"
@@ -506,6 +928,575 @@ class TestUserGuideSyncAndQuality(unittest.TestCase):
                 "/tools/aico.bat text eol=crlf",
                 "# AICO:END",
             ],
+        )
+
+
+class TestIntegrationPolicyDocs(unittest.TestCase):
+    """統合ポリシー（local-update / pr-only）別の記述が、規約・スキル・ガイドで崩れていないことの検査。"""
+
+    # 統合ブランチを前提条件に持つスキル（local-update）
+    INTEGRATION_BRANCH_SKILLS = (
+        "aico-archive",
+        "aico-create-adr",
+        "aico-create-runbook",
+        "aico-create-ticket",
+        "aico-discuss",
+        "aico-review",
+        "aico-review-fix",
+        "aico-review-recheck",
+        "aico-review-triage",
+        "aico-runbook-run",
+        "aico-ticket-close",
+    )
+    REBUILD_COMMAND = "uv run <管理ルート>/scripts/rebuild_indexes.py --json"
+    # 一覧再生成のコマンドを、コードブロックで示すスキルと、本文中で示すスキル
+    REBUILD_COMMAND_SKILLS = (
+        "aico-create-runbook",
+        "aico-create-ticket",
+        "aico-discuss",
+        "aico-ticket-cancel",
+        "aico-ticket-close",
+    )
+    REBUILD_INLINE_SKILLS = ("aico-create-adr", "aico-runbook-run")
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.skills = {name: p.read_text(encoding="utf-8") for name, p in _distributed_skills().items()}
+
+    def _assert_in_order(self, text: str, *parts: str) -> None:
+        pos = 0
+        for part in parts:
+            found = text.find(part, pos)
+            self.assertGreaterEqual(found, 0, f"{part!r} が、期待した順序で見つかりません: {parts}")
+            pos = found + len(part)
+
+    def _assert_patterns(self, text: str, items: dict[str, tuple[str, ...]], label: str) -> None:
+        missing = [
+            f"{item}: {pat}" for item, pats in items.items() for pat in pats if not re.search(pat, text, re.MULTILINE)
+        ]
+        self.assertEqual(missing, [], f"{label} に必要な記述がありません:\n" + "\n".join(missing))
+
+    def test_template_agents_md_describes_both_policies(self) -> None:
+        # 40 行以内であることは test_skill_overlay_docs_and_examples_consistency で検査する
+        text = (REPO_ROOT / "template" / "AGENTS.md").read_text(encoding="utf-8")
+        lines = text.splitlines()
+        head = next(i for i, ln in enumerate(lines) if ln.startswith("- **統合ポリシーとブランチ責務**"))
+        self._assert_patterns(
+            lines[head],
+            {"参照先と既定値": (r"management/aico-manifest\.json", r"`integration_policy`", r"未記載は `local-update`")},
+            "AGENTS.md（統合ポリシーとブランチ責務）",
+        )
+        bullets = {m.group(1): ln for ln in lines[head + 1 : head + 3] if (m := re.match(r"^  - \*\*`([a-z-]+)`", ln))}
+        self.assertEqual(sorted(bullets), ["local-update", "pr-only"])
+        self._assert_patterns(
+            bullets["local-update"],
+            {
+                "統合ブランチで行う作業": (r"議事録・ADR・Runbook・起票・全体一覧更新は統合ブランチ",),
+                "作業ブランチで行う作業": (r"個別チケット進行・成果物・レビュー記録は作業ブランチ",),
+            },
+            "AGENTS.md（local-update）",
+        )
+        self._assert_patterns(
+            bullets["pr-only"],
+            {
+                "統合ブランチの扱い": (r"統合ブランチでは何も変更せず", r"PR / MR で取り込む"),
+                "作業ブランチで行う作業": (r"チケットは起票から完了確定まで作業ブランチ", r"後続チケットと ADR も同じブランチ"),
+                "管理用ブランチで行う作業": (
+                    r"議事録・ADR・Runbook・アーカイブ・AIco 更新と、起票のみの先行マージは、管理用ブランチ",
+                    r"最新の統合ブランチから作り、統合した後は使い回さない",
+                ),
+                "全体一覧の扱い": (r"全体一覧は固定の案内文のため更新せず",),
+            },
+            "AGENTS.md（pr-only）",
+        )
+        self._assert_patterns(
+            lines[head + 3],
+            {
+                "両方の統合ポリシーに共通であること": (r"^  - \*\*別の作業へ移るとき（共通）\*\*",),
+                "場面（同じチケットの着手は含めない）": (r"別のチケットや記録.*を扱うためにブランチを切り替える場合は、先に",),
+                "コミットの前の確認と、コミット先": (r"人間の了承を得て、未コミットの変更をその作業のブランチへコミットする",),
+            },
+            "AGENTS.md（別の作業へ移るとき）",
+        )
+        self._assert_patterns(
+            lines[head + 4],
+            {
+                "両方の統合ポリシーに共通であること": (r"^  - \*\*統合ブランチの最新化（共通）\*\*",),
+                "リモートがない場合は対象にしないこと": (r"リモートがある場合は",),
+                "場面": (r"ブランチを作る前", r"統合ブランチを取り込む前", r"変更ファイルを更新する前"),
+                "最新にする方法": (r"`git pull --ff-only`", r"`git fetch origin <統合ブランチ>:<統合ブランチ>`"),
+                "未 push のコミットがある場合を、統合ポリシー別に示すこと": (r"未 push のコミットがある場合は、次のとおりとする",),
+            },
+            "AGENTS.md（統合ブランチの最新化）",
+        )
+        unpushed = {m.group(1): ln for ln in lines[head + 5 : head + 7] if (m := re.match(r"^    - \*\*`([a-z-]+)`", ln))}
+        self.assertEqual(sorted(unpushed), ["local-update", "pr-only"])
+        self._assert_patterns(
+            unpushed["local-update"],
+            {
+                "リモートだけにあるコミットがない場合": (r"リモートだけにあるコミットがなければ、そのまま進める",),
+                "ある場合": (r"あれば、人間に確認したうえで、途中の変更をコミットし、統合ブランチ上で取り込む（`git merge origin/<統合ブランチ>` を勧める",),
+                "rebase を選んだ場合": (r"rebase の場合は、.*作業ブランチも、統合ブランチの上へ rebase する",),
+            },
+            "AGENTS.md（未 push のコミットがある場合・local-update）",
+        )
+        self._assert_patterns(
+            unpushed["pr-only"],
+            {
+                "進めないこと": (r"進めずに人間に確認する",),
+                "コマンドが成功した場合の確かめ方": (r"`git log origin/<統合ブランチ>\.\.<統合ブランチ>` でも確かめる",),
+            },
+            "AGENTS.md（未 push のコミットがある場合・pr-only）",
+        )
+        start = next(ln for ln in lines if ln.startswith("- **開始・再開時の実物照合**"))
+        self.assertIn("`management/index.md` は `local-update` での", start)
+
+    def test_skills_state_policy_for_integration_branch_and_index_operations(self) -> None:
+        self.assertEqual(len(self.skills), 21, sorted(self.skills))
+        offenders = [
+            f"{_distributed_skills()[name].relative_to(REPO_ROOT).as_posix()}:{no}: {line.strip()}"
+            for name, text in self.skills.items()
+            for no, line in _find_policy_ambiguous_lines(text)
+        ]
+        self.assertEqual(
+            offenders,
+            [],
+            "統合ブランチでの実行や、一覧・ダッシュボードの更新を求める文に、統合ポリシーの指定がありません"
+            "（同じ行・親の箇条書き・小見出しのいずれかで `local-update` / `pr-only` を示す）:\n" + "\n".join(offenders),
+        )
+
+    def test_policy_statement_checker_detects_ambiguous_lines(self) -> None:
+        """上の検査が、指定のない文を見逃さず、指定のある文を誤って挙げないこと。"""
+        ambiguous = (
+            "description: 統合ブランチ上でチケットを起票し、一覧を更新する。",
+            "- 現在の Git ブランチが `integration_branch` であること。",
+            "4. `rebuild_indexes.py` で一覧およびダッシュボードを再生成する。",
+            "- 一覧再生成の結果",
+            "- 統合ブランチとの差分を確認し、統合ブランチへ切り替える。",
+            "1. ローカルマージを案内する。",
+            # pr-only だけの文脈では、全体一覧の再生成を案内できない
+            "- `pr-only` では、`rebuild_indexes.py` で一覧を再生成する。",
+            # 兄弟の項目・前の節・コードブロック内の指定は、文脈に含めない
+            "- `local-update` の場合\n- 統合ブランチ上であること。",
+            "### 1. `local-update` の場合\n\n### 2. 反映後\n\n- 統合ブランチ上で行う。",
+            "```bash\n### `local-update`\n```\n\n- 統合ブランチ上で行う。",
+        )
+        for text in ambiguous:
+            with self.subTest(ambiguous=text):
+                last = len(text.splitlines())
+                self.assertEqual([no for no, _ in _find_policy_ambiguous_lines(text)], [last])
+        for text in (
+            "- `local-update` では統合ブランチ、`pr-only` では管理用ブランチであること。",
+            "4. `local-update` では、一覧を再生成する。\n   ```bash\n   uv run rebuild_indexes.py --json\n   ```",
+            "### 2. 統合ブランチ側（`local-update` のみ）\n\n1. `rebuild_indexes.py` を実行する。",
+            "| 状態 | `local-update` | `pr-only` |\n| :--- | :--- | :--- |\n| 未着手 | 統合ブランチ | 管理用ブランチ |",
+            "- `rebuild_indexes.py --scope reviews --target <対象>` で指摘一覧を再生成する。",
+            "- 統合ブランチとの差分から更新する。",
+        ):
+            with self.subTest(allowed=text):
+                self.assertEqual(_find_policy_ambiguous_lines(text), [])
+
+    def test_local_update_prerequisites_and_rebuild_commands_are_kept(self) -> None:
+        integration = re.compile(r"`local-update`(?:(?!`pr-only`).)*(?:`integration_branch`|統合ブランチ)")
+        for name in self.INTEGRATION_BRANCH_SKILLS:
+            with self.subTest(prerequisite=name):
+                self.assertRegex(_section(self.skills[name], "## 前提条件"), integration)
+        for name in self.INTEGRATION_BRANCH_SKILLS:
+            if name not in ("aico-create-ticket", "aico-ticket-close"):  # この 2 件は作業ブランチで実行する
+                with self.subTest(pr_only_prerequisite=name):
+                    self.assertRegex(_section(self.skills[name], "## 前提条件"), r"`pr-only`.*管理用ブランチ")
+
+        commands = {
+            name: sum(line.strip() == self.REBUILD_COMMAND for line in text.splitlines())
+            for name, text in self.skills.items()
+        }
+        self.assertEqual(
+            {name: n for name, n in commands.items() if n}, {name: 1 for name in self.REBUILD_COMMAND_SKILLS}
+        )
+        for name in self.REBUILD_COMMAND_SKILLS + self.REBUILD_INLINE_SKILLS:
+            with self.subTest(rebuild=name):
+                contexts = [
+                    context
+                    for _, line, context in _iter_lines_with_context(_section(self.skills[name], "## 手順"))
+                    if FULL_REBUILD_RE.search(line)
+                ]
+                self.assertTrue(contexts)
+                for context in contexts:
+                    self.assertIn("`local-update`", context)
+                # 必要な場合だけ行う手順の子項目にすると、そのほかの場合は再生成しなくてよいと読める
+                steps = [
+                    ln
+                    for ln in _section(self.skills[name], "## 手順").splitlines()
+                    if FULL_REBUILD_RE.search(ln) and ln.strip() != self.REBUILD_COMMAND
+                ]
+                self.assertEqual([ln for ln in steps if not re.match(r"\d+\. ", ln)], [])
+        self.assertRegex(_section(self.skills["aico-archive"], "## 手順"), r"`local-update` では、一覧再生成も同時に行われる")
+
+    def test_rules_repeated_in_several_documents_agree(self) -> None:
+        """規約・スキル・方針・仕様書・ガイドへ重複して書いている決まりが、片方だけ変わっていないこと。
+
+        スキルの手順の順序と、ブランチの表は、ほかのテストで検査する。
+        """
+        texts = dict(self.skills)
+        for rule, places in SHARED_RULES.items():
+            for doc in {doc for doc, _, _ in places} - texts.keys():
+                texts[doc] = (REPO_ROOT / doc).read_text(encoding="utf-8")
+            with self.subTest(rule=rule):
+                missing = [
+                    f"{doc}「{heading.lstrip('# ')}」: {pattern}"
+                    for doc, heading, pattern in places
+                    if not _states_rule(pattern, _section(texts[doc], heading))
+                ]
+                self.assertEqual(
+                    missing,
+                    [],
+                    "決まりの内容か、要となる語が変わっています。決まりを変える場合は、次の文書もあわせて直してください: "
+                    + "、".join(sorted({doc for doc, _, _ in places})),
+                )
+
+    def test_integration_branch_is_updated_only_by_commands_that_stop_on_divergence(self) -> None:
+        """統合ブランチを最新にするコマンドが、どの文書でも、リモートと分岐していれば止まる形であること。"""
+        stops = re.compile(r"git pull --ff-only(?![\w-])|git fetch origin ([^\s:`]+):\1(?![\w-])")
+        forced = re.compile(r" (?:--force|-f)(?![\w-])")
+        paths = [REPO_ROOT / AGENTS_MD, REPO_ROOT / "README.md", *_distributed_skills().values()]
+        for folder in ("docs/02.policy", "docs/03.spec", "docs/04.user-guide", "template/management/templates"):
+            paths += sorted((REPO_ROOT / folder).rglob("*.md"))
+        commands = [
+            (f"{path.relative_to(REPO_ROOT).as_posix()}:{no}", m.group(0))
+            for path in paths
+            for no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+            # CI で統合ブランチの参照だけを取得する説明と、タグの衝突の説明は対象外
+            if not re.search(r"refs/remotes/|タグ上書き", line)
+            for m in re.finditer(r"git (?:pull|fetch|reset --hard)(?![\w-])[^`]*", line)
+        ]
+        self.assertGreater(len(commands), 10)
+        self.assertEqual([c for c in commands if not stops.match(c[1]) or forced.search(c[1])], [])
+
+    def test_guide_examples_check_integration_branch_before_using_it(self) -> None:
+        """ガイドのコマンド例が、途中の変更と直接のコミットを確かめてから、ブランチを作り、統合ブランチを取り込むこと。
+
+        必要な章だけを読んで進める人がいるため、確かめるコマンドは、すべての例に書く。
+        """
+        update = ("git switch main", "git pull --ff-only", "git log origin/main..main")
+        create, merge = re.compile(r"git (?:switch -c|checkout -b) (?!main\b)"), re.compile(r"git merge main\b")
+        found = {"create": 0, "merge": 0}
+        offenders: list[str] = []
+        for path in sorted((REPO_ROOT / "docs" / "04.user-guide").glob("*.md")):
+            text = path.read_text(encoding="utf-8")
+            for block in re.findall(r"^ *```bash\n(.*?)^ *```$", text, re.MULTILINE | re.DOTALL):
+                commands = [ln.strip() for ln in block.splitlines()]
+                for i, command in enumerate(commands):
+                    if create.match(command):
+                        kind, required = "create", ("git status", *update)
+                    elif merge.match(command):
+                        kind, required = "merge", update
+                    else:
+                        continue
+                    found[kind] += 1
+                    before = iter(commands[:i])
+                    if not all(cmd in before for cmd in required):  # この順に並んでいること
+                        offenders.append(f"{path.name}: {command}")
+        self.assertEqual(offenders, [], "次の例の前に、確かめるコマンドがこの順にありません: " + " → ".join(("git status", *update)))
+        self.assertGreaterEqual(found["create"], 8)
+        self.assertGreaterEqual(found["merge"], 1)
+
+    def test_shared_rule_checker_rejects_negated_statements(self) -> None:
+        """上の検査が、要となる語を残したまま後ろで否定した文を、同じ決まりとみなさないこと。"""
+        pattern = r"未コミットの変更をコミットする"
+        for text, expected in (
+            ("未コミットの変更をコミットする。", True),
+            ("未コミットの変更をコミットすること（コミットする必要がない場合を除く）。", True),
+            ("未コミットの変更をコミットする。push する必要はない。", True),
+            ("未コミットの変更をコミットする。push は不要である。", True),
+            ("未コミットの変更をコミットする必要はない。", False),
+            ("未コミットの変更をコミットする必要もない。", False),
+            ("未コミットの変更をコミットする必要ない。", False),
+            ("未コミットの変更をコミットすることは不要である。", False),
+            ("未コミットの変更をコミットするとは限らない。", False),
+            ("変更はそのままにする。", False),
+        ):
+            with self.subTest(text=text):
+                self.assertIs(_states_rule(pattern, text), expected)
+
+    def test_closing_reviews_hand_over_to_ticket_close(self) -> None:
+        for name in ("aico-review", "aico-review-triage", "aico-review-recheck"):
+            for heading in ("## 手順", "## 完了条件と状態更新"):
+                with self.subTest(skill=name, section=heading):
+                    lines = [ln for ln in _section(self.skills[name], heading).splitlines() if "`closing`" in ln]
+                    self.assertEqual(len(lines), 1, lines)
+                    self.assertRegex(lines[0], r"`closing` (?:の場合|時)は変更せず、?\s?`aico-ticket-close`")
+            with self.subTest(skill=name, check="no direct completion"):
+                self.assertNotRegex(self.skills[name], r"closing / done|phase_status[:=]\s?done")
+
+        # 引き継がれた側は、レビュー後の状態のまま受け付け、変更ファイルと DoD の更新からやり直す
+        close = self.skills["aico-ticket-close"]
+        self.assertRegex(
+            _section(close, "## 前提条件"),
+            r"レビューを終えた場合：`phase_status` が `reviewing`・`triaging`・`re-reviewing` のまま実行する",
+        )
+        prepare = _section(close, "### 1. 作業ブランチ側（クロージング準備）")
+        self._assert_in_order(
+            prepare,
+            "以下を最初からやり直す",
+            "update_changed_files.py --ticket",
+            "## DoD（完了の定義）",
+            "--set status=done --set phase=closing --set phase_status=done",
+        )
+
+    def test_review_steps_and_status_rereading_conditions_match(self) -> None:
+        """aico-ticket-status の読み替えが前提とする記録の順序（指摘 → 実施記録 → 指摘一覧）を固定する。
+
+        この順序どおりに実行した結果は、test_daily_scripts.py の TestPolicyProcedures で検査する。
+        """
+        rebuild = "rebuild_indexes.py --scope reviews --target <対象>"
+        self._assert_in_order(
+            _section(self.skills["aico-review-recheck"], "## 手順"),
+            "`status: done` へ更新",
+            "create_review_finding.py --target",
+            "record_review_run.py --kind recheck",
+            rebuild,
+            "`phase_status: triaging`",
+        )
+        self._assert_in_order(
+            _section(self.skills["aico-review-triage"], "## 手順"),
+            "--set status=<in-progress|cancelled>",
+            rebuild,
+            "`phase_status: fixing`",
+        )
+        for heading in (
+            "### 1. チケットおよび Runbook 実施記録：独立 AI レビュー（`review/` 管理あり）",
+            "### 2. チケットおよび Runbook 実施記録：人間レビュー指摘の記録モード",
+        ):
+            with self.subTest(section=heading):
+                self._assert_in_order(
+                    _section(self.skills["aico-review"], heading),
+                    "create_review_finding.py --target",
+                    "record_review_run.py",
+                    rebuild,
+                    "phase_status",
+                )
+        for skill, heading, kind in (
+            ("aico-review", "### 1. チケットおよび Runbook 実施記録：独立 AI レビュー（`review/` 管理あり）", "initial"),
+            ("aico-review", "### 2. チケットおよび Runbook 実施記録：人間レビュー指摘の記録モード", "initial"),
+            ("aico-review-recheck", "## 手順", "recheck"),
+        ):
+            with self.subTest(skill=skill, kind=kind, section=heading):
+                self.assertIn(
+                    f"/scripts/record_review_run.py --target <対象> --kind {kind} [--round <N>]",
+                    _section(self.skills[skill], heading),
+                )
+        self._assert_patterns(
+            _section(self.skills["aico-ticket-status"], "## 手順"),
+            {
+                "対象の状態（修正中の fixing を含まない）": (
+                    r"`phase_status` が `reviewing`・`triaging`・`re-reviewing` のまま残るため",
+                    r"この 3 つのいずれかで",
+                ),
+                "条件をすべて満たす場合だけ読み替えること": (r"条件をすべて満たす場合は、`aico-ticket-close` を案内する",),
+                "指摘ファイルの条件": (r"^ +- 指摘ファイルに、未解決（`open` / `in-progress`）の指摘がない",),
+                "指摘一覧の条件": (r"^ +- `review/index\.md` の `## 指摘一覧` にも、未解決の指摘がない",),
+                "実施記録の条件": (
+                    r"^ +- `phase_status` が `reviewing` の場合は、`review/index\.md` の `## レビュー実施記録` の最後の行が、"
+                    r"`closing` の「初回レビュー」である",
+                ),
+                "完了・中止済みで未統合の場合": (r"`pr-only` で完了・中止済みのチケット.*再実行せず PR / MR の統合待ち",),
+                "未マージの進行中チケットの探し方": (r"PR / MR 一覧と作業ブランチの一覧で対象を探し",),
+            },
+            "aico-ticket-status",
+        )
+
+    def test_branch_tables_show_branches_accepted_by_scripts(self) -> None:
+        """起票と中止のブランチの表を固定する。値を誤ると、スクリプトに拒否される操作を案内してしまう。"""
+        cancel = _table_rows(_section(self.skills["aico-ticket-cancel"], "### 1. 中止確定"), "チケットの状態")
+        self.assertEqual(
+            cancel,
+            {  # local-update, pr-only
+                "着手済み（`in-progress`）": ("作業ブランチ", "作業ブランチ"),
+                "未着手（`open`）で、未統合": ("統合ブランチ", "起票したブランチ"),
+                "未着手（`open`）で、統合済み": ("統合ブランチ", "管理用ブランチ"),
+            },
+        )
+        spec = (REPO_ROOT / "docs" / "03.spec" / "04.branching.md").read_text(encoding="utf-8")
+        self.assertEqual(
+            _table_rows(_section(spec, "#### 中止"), "チケットの状態"),
+            {state: (pr_only,) for state, (_, pr_only) in cancel.items()},
+        )
+        guide = (REPO_ROOT / GUIDE_PR_ONLY).read_text(encoding="utf-8")
+        self.assertEqual(
+            _table_rows(_section(guide, "## 7. チケットを中止する"), "チケットの状態"),
+            {
+                "着手済み": ("作業ブランチ",),
+                "未着手で、起票がまだ統合されていない": ("起票したブランチ",),
+                "未着手で、起票が統合済み": ("新しい管理用ブランチ",),
+            },
+        )
+        create = _section(self.skills["aico-create-ticket"], "### `pr-only` でのブランチの準備")
+        later = "着手時に作成する作業ブランチ名"
+        self.assertEqual(
+            _table_rows(create, "場面"),
+            {  # 起票するブランチ, --branch に指定する名前
+                "1 PR 完結": ("新しい作業ブランチ", "現在の作業ブランチ名"),
+                "起票のみの先行マージ": ("新しい管理用ブランチ", later),
+                "未マージの議事録・ADR・Runbook 実施記録・親チケットを参照する場合": ("参照する記録がある管理用ブランチ", later),
+                "作業中に生じた後続チケット": ("現在の作業ブランチ", later),
+            },
+        )
+
+    def test_ticket_close_states_unmet_ac_partial_close_and_rework_steps(self) -> None:
+        close = self.skills["aico-ticket-close"]
+        prepare = "### 1. 作業ブランチ側（クロージング準備）"
+        self._assert_patterns(
+            _section(close, prepare),
+            {
+                "未達成の AC の扱い": (
+                    r"未達成の AC の扱い：未達成の AC を残したまま完了にせず",
+                    r"人間が合意し、外した AC と後続チケットへのリンクを DoD へ記録した場合だけ",
+                ),
+                "pr-only の統合方法": (r"`pr-only` では PR/MR だけを案内し、ローカルマージは案内しない",),
+            },
+            "aico-ticket-close（クロージング準備）",
+        )
+        self._assert_in_order(
+            _section(close, "### 3. 途中で区切って閉じる場合"),
+            "外す AC を人間と合意する",
+            "`aico-create-ticket` で後続チケットを起票",
+            "**`local-update`**",
+            "コミットしてから、統合ブランチへ切り替えて起票",
+            "統合ブランチを取り込む",
+            "**`pr-only`**",
+            "同じ作業ブランチで起票",
+            "0 件にする",
+            "`re-reviewing` へ更新する",
+            "`closing / working` へ更新する",
+            "`phase_status` を変えずに",
+            "「後続チケットへ引き継いだ AC」の項目",
+            "引き継ぎ先を書き添える",
+            "「1. 作業ブランチ側（クロージング準備）」",
+        )
+        self._assert_in_order(
+            _section(close, "### 4. 完了後に PR / MR で修正を求められた場合（`pr-only`）"),
+            "`status: done` のまま直してよい",
+            "--set status=in-progress --set phase=closing --set phase_status=working --force",
+            "`aico-review` の人間レビュー指摘の記録モード",
+            "`aico-review-fix`",
+            "`aico-review-recheck`",
+            "「1. 作業ブランチ側（クロージング準備）」",
+        )
+        self._assert_in_order(
+            _section(close, "## 前提条件"),
+            "次の場合は例外とする",
+            "クロージング中のレビューを終えた場合",
+            "途中で区切って閉じる場合",
+            "完了後に PR / MR で修正を求められた場合（`pr-only`）：`status: done` から開始する",
+        )
+
+    def test_pr_only_start_split_and_discard_rules_are_stated(self) -> None:
+        self._assert_in_order(
+            _section(self.skills["aico-ticket-start"], "## 前提条件"),
+            "`pr-only` で",
+            "**1 PR 完結で起票済みの場合**",
+            "最新の統合ブランチに対象チケットの記録がなく",
+            "切り替えた先に対象チケットの記録がある",
+            "起票をコミットしていなくても",
+            "そのブランチへ切り替えて着手する",
+            "**それ以外の場合**：起票が統合済み",
+            "起票に使った作業ブランチが残っている場合は",
+            "PR / MR での統合を案内し、統合された後に着手する",
+        )
+        split = [
+            (line, context)
+            for _, line, context in _iter_lines_with_context(_section(self.skills["aico-ticket-plan"], "## 手順"))
+            if re.search(r"1 回でレビューできる大きさ|分割に合意した分は AC から外し", line)
+        ]
+        self.assertEqual(len(split), 2, split)
+        for line, context in split:
+            with self.subTest(plan=line.strip()[:30]):
+                self.assertIn("`pr-only`", context)
+        cancel = self.skills["aico-ticket-cancel"]
+        self._assert_in_order(
+            _section(cancel, "### 1. 中止確定"),
+            "`pr-only` で未着手かつ未統合の場合",
+            "人間が合意すれば",
+            "破棄してよい",
+            "- チケットフォルダ",
+            "`followups`",
+            "リモートのブランチ",
+        )
+        self.assertRegex(
+            _section(cancel, "## 完了条件と状態更新"), r"`pr-only` で記録を残さず破棄した場合は、.*作業ツリーに残っていない"
+        )
+
+        template = REPO_ROOT / "template" / "management" / "templates" / "ticket-index.md"
+        actions = [
+            ln for ln in _section(template.read_text(encoding="utf-8"), "## 現在地").splitlines() if "次に取る行動" in ln
+        ]
+        self.assertEqual(len(actions), 1, actions)
+        self.assertIn("`aico-ticket-start` で着手する", actions[0])
+
+    def test_pr_only_guide_page_is_linked_and_covers_required_topics(self) -> None:
+        """PR 型のガイドページの検査。manual との一致・リンク切れは TestUserGuideSyncAndQuality で検査する。"""
+        guide_dir = REPO_ROOT / "docs" / "04.user-guide"
+        page = "06.pr-only-workflow.md"
+        text = (guide_dir / page).read_text(encoding="utf-8")
+
+        def links(path: Path) -> list[str]:
+            return [lk.path_part for lk in extract_relative_links(path.read_text(encoding="utf-8"))]
+
+        for name in ("index.md", "01.getting-started.md", "02.tutorial.md", "03.cheatsheet.md", "04.user-guide.md"):
+            with self.subTest(link_from=name):
+                self.assertIn(page, links(guide_dir / name))
+        self.assertIn(f"docs/04.user-guide/{page}", links(REPO_ROOT / "README.md"))
+        self.assertIn("04.user-guide.md", links(guide_dir / page))
+
+        self._assert_patterns(
+            text,
+            {
+                "統合ポリシーの選び方": (r"^## .*統合ポリシーの選び方", r"`local-update`", r"`pr-only`"),
+                "pr-only での導入": (r"^## .*導入", r"--integration-policy pr-only"),
+                "ブランチの使い分けと名前": (r"\*\*作業ブランチ\*\*", r"\*\*管理用ブランチ\*\*", r"\{id\}", r"git branch -m"),
+                "1 PR 完結": (r"^#+ .*1 PR 完結",),
+                "起票のみの先行マージ": (r"^#+ .*起票(?:だけ|のみ)", r"先行マージ"),
+                "親子チケット": (r"^#+ .*親子チケット",),
+                "議事録・ADR・Runbook": (r"^#+ .*議事録・ADR・Runbook",),
+                "作業中に生じた ADR と後続チケット": (r"^#+ .*作業中.*ADR.*後続チケット",),
+                "区切って閉じる場合": (r"^#+ .*区切って閉じる",),
+                "完了後の修正": (r"^#+ .*修正を求められた", r"--force|`aico-ticket-close`|/aico-ticket-close"),
+                "中止": (r"^#+ .*中止",),
+                "update": (r"^#+ .*AIco を更新", r"tools/aico update"),
+                "相互の切替手順": (r"^#+ .*統合ポリシーを切り替える", r"--integration-policy local-update"),
+                "参照を片側だけ外す場合の制約": (r"^#+ .*参照を外す", r"片側"),
+                "別の作業が混ざったときの対処（変更ファイルの更新を含む）": (
+                    r"^\| PR / MR に、別のチケットの記録や成果物が入っている \|.*update_changed_files",
+                ),
+                "変更ファイルに別の作業のファイルが載ったときの対処": (
+                    r"^\| .*変更していないファイルが載っている \|.*git fetch origin main:main.*update_changed_files",
+                ),
+            },
+            page,
+        )
+        self._assert_patterns(
+            (guide_dir / "01.getting-started.md").read_text(encoding="utf-8"),
+            {
+                "統合ポリシーの質問とコマンド例": (r"統合ポリシー", r"--integration-policy"),
+                "pr-only で始める場合の管理用ブランチ": (r"`pr-only`", r"管理用ブランチ"),
+                "統合ブランチが master などの場合の既定値": (r"`master`",),
+            },
+            "01.getting-started.md",
+        )
+        self._assert_patterns(
+            (guide_dir / "03.cheatsheet.md").read_text(encoding="utf-8"),
+            {"PR 型の場合": (r"`pr-only`", r"管理用ブランチ")},
+            "03.cheatsheet.md",
+        )
+        self._assert_patterns(
+            (guide_dir / "04.user-guide.md").read_text(encoding="utf-8"),
+            {
+                "PR 型の場合": (r"`pr-only`", r"管理用ブランチ"),
+                "途中で区切って閉じる手順": (r"^#+ .*区切って閉じる",),
+                "未達成の AC の引き継ぎ": (r"後続チケット", r"未達成の AC"),
+                "FAQ Q8 からの案内": (r"^### Q8(?:(?!\n#)[\s\S])*後続チケット",),
+            },
+            "04.user-guide.md",
         )
 
 

@@ -69,6 +69,7 @@ AIcoの設計と配布資材は、役割と抽象度に応じて以下の3層に
 - [チートシート](docs/04.user-guide/03.cheatsheet.md)
 - [使いこなしガイド・FAQ](docs/04.user-guide/04.user-guide.md)
 - [おすすめ `worker_models` 設定例](docs/04.user-guide/05.worker-models.md)
+- [PR 型（`pr-only`）での進め方](docs/04.user-guide/06.pr-only-workflow.md)
 
 ### 思想・仕様・参考資料を読む方へ
 

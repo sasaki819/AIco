@@ -3185,8 +3185,8 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
                 self.assertEqual(d_nongit["data"]["remediations"][nw], "tools/aico rebuild_indexes を実行してください")
 
 
-class TestPrOnlyDailyScripts(unittest.TestCase):
-    """integration_policy (local-update / pr-only) の日次スクリプト結合テスト。"""
+class _PolicyScriptsTestCase(unittest.TestCase):
+    """統合ポリシー別の結合テストで共通に使う補助メソッド（テストは持たない）。"""
 
     INDEX_FILES = (
         "management/index.md",
@@ -3273,6 +3273,10 @@ class TestPrOnlyDailyScripts(unittest.TestCase):
         self.assertEqual(data["integration_policy"], "pr-only")
         self.assertRegex(data["recommended_reason"], "一覧再生成は?不要")
         return data["recommended_next_skill"]
+
+
+class TestPrOnlyDailyScripts(_PolicyScriptsTestCase):
+    """integration_policy (local-update / pr-only) の日次スクリプト結合テスト。"""
 
     def test_pr_only_branch_guard_on_all_mutating_scripts(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -4339,6 +4343,1211 @@ class TestDoctorIntegrationPolicy(unittest.TestCase):
             with self.subTest("ambiguous detached HEAD"):
                 _, data = self._doctor(repo)
                 self.assertEqual(self._drifts(data), {p: self.REM_ALL + self.HINT for p in every})
+
+
+class TestPolicyProcedures(_PolicyScriptsTestCase):
+    """スキルの手順どおりに進めた場合の結合テスト（Spec 03 1.3 節、04 3.2・3.3 節、06 2.2 節）。
+
+    スクリプトは、配布スキルの手順に書かれた順序で実行する。手順の記述（ブランチの表、順序、主な決まり）は、
+    test_user_guide.py の TestIntegrationPolicyDocs で検査する。
+    """
+
+    CLOSE = "aico-ticket-close"
+    REVIEW = "aico-review"
+    TRIAGE = "aico-review-triage"
+    FIX = "aico-review-fix"
+    RECHECK = "aico-review-recheck"
+
+    _bases: dict[str, Path]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls._base_dir = Path(tmp.name)
+        cls._bases = {}
+
+    # ------------------------------------------------------------------ helpers
+
+    def _repo(self, policy: str) -> Path:
+        """doctor --strict が通る、統合ブランチ (develop) 上の模擬リポジトリ。導入は統合ポリシーごとに 1 回だけ行う。"""
+        if policy not in self._bases:
+            base = TestDoctorIntegrationPolicy._base_repo(self._base_dir / policy)
+            if policy == "pr-only":
+                self._switch_to_pr_only(base)
+            self._bases[policy] = base
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        repo = Path(tmp.name) / "repo"
+        shutil.copytree(self._bases[policy], repo, symlinks=True)
+        return repo
+
+    def _branch(self, repo: Path, name: str) -> None:
+        """最新の統合ブランチから新しいブランチを作って切り替える。"""
+        git(repo, "checkout", "develop")
+        git(repo, "checkout", "-b", name)
+
+    def _write(self, repo: Path, rel: str, text: str = "x\n") -> None:
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8", newline="\n")
+
+    def _replace(self, path: Path, old: str, new: str) -> None:
+        text = self._text(path)
+        self.assertEqual(text.count(old), 1, f"{old!r}\n{text}")
+        path.write_text(text.replace(old, new), encoding="utf-8", newline="\n")
+
+    def _section(self, path: Path, heading: str) -> str:
+        """`## heading` の本文。"""
+        parts = re.split(r"^## (.+)$", self._text(path), flags=re.MULTILINE)
+        sections = dict(zip(parts[1::2], parts[2::2]))
+        self.assertIn(heading, sections)
+        return sections[heading]
+
+    def _field(self, path: Path, key: str) -> str:
+        found = re.search(rf"^{key}: *(.*)$", self._text(path), re.MULTILINE)
+        self.assertIsNotNone(found, key)
+        return found.group(1).strip("'\"")
+
+    def _refs(self, path: Path, key: str) -> list[str]:
+        """frontmatter の配列キー（discussions / adrs / tickets など）に記録された ID。"""
+        found = re.search(rf"^{key}:(.*\n(?:  - .*\n)*)", self._text(path), re.MULTILINE)
+        self.assertIsNotNone(found, key)
+        return re.findall(r"[0-9]{8}-[0-9]{6}-[a-z0-9-]+", found.group(1))
+
+    def _assert_axes(self, repo: Path, rel: str, status: str, phase: str, phase_status: str) -> None:
+        self.assertEqual(
+            tuple(self._field(repo / rel, k) for k in ("status", "phase", "phase_status")),
+            (status, phase, phase_status),
+        )
+
+    def _changed_files(self, repo: Path, rel: str) -> list[str]:
+        """`## 変更ファイル` に記録されたパス。"""
+        return re.findall(r"^\| `\w` \| `([^`]+)` \|$", self._section(repo / rel, "変更ファイル"), re.MULTILINE)
+
+    def _status(self, repo: Path, *args: str) -> dict[str, Any]:
+        return self._ok(repo, "ticket_status.py", *args)["data"]
+
+    def _next_skill_for_current(self, repo: Path, tkt: dict[str, Any]) -> str:
+        """現在のブランチから tkt が特定されることを確かめ、推奨次スキルを返す。"""
+        data = self._status(repo)
+        self.assertIsNotNone(data["ticket"], data)
+        self.assertEqual(data["ticket"]["id"], tkt["id"])
+        return data["recommended_next_skill"]
+
+    def _doctor_errors(self, repo: Path) -> str:
+        """doctor.py が ERROR で終了することを確かめ、その内容を返す。"""
+        proc = run_script(repo, "doctor.py", "--json", clear_ci_env=True)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        return "\n".join(parse_json_output(proc)["errors"])
+
+    def _create_ticket(self, repo: Path, slug: str, *args: str) -> dict[str, Any]:
+        return self._ok(repo, "create_ticket.py", "--slug", slug, "--title", slug, *args)
+
+    def _start_ticket(self, repo: Path, policy: str, slug: str) -> tuple[dict[str, Any], str]:
+        """統合ポリシーに応じて起票し（pr-only は 1 PR 完結）、作業ブランチ上で着手した状態にする。
+
+        AC は「前半」「後半」の 2 件とする。戻り値は (起票結果, 作業ブランチ名)。
+        """
+        branch = f"feature/{slug}"
+        if policy == "pr-only":
+            self._branch(repo, branch)
+        else:
+            git(repo, "checkout", "develop")
+        tkt = self._create_ticket(repo, slug, "--branch", branch)
+        path = repo / tkt["path"]
+        self._replace(path, "- [ ] <!-- 検証可能な受け入れ条件を記載する -->", "- [ ] 前半\n- [ ] 後半")
+        if policy == "local-update":
+            self._ok(repo, "rebuild_indexes.py")
+        self._commit(repo, f"docs: ticket {slug}")
+        if policy == "local-update":
+            git(repo, "checkout", "-b", branch)
+        self._set(repo, tkt["path"], "status=in-progress", "phase=planning", "phase_status=working")
+        return tkt, branch
+
+    def _complete(self, repo: Path, tkt: dict[str, Any]) -> None:
+        """aico-ticket-close「1. 作業ブランチ側（クロージング準備）」を行い、完了を確定する。"""
+        self._ok(repo, "update_changed_files.py", "--ticket", tkt["id"])
+        self._check_ac(repo, tkt["path"])
+        self._set(repo, tkt["path"], "status=done", "phase=closing", "phase_status=done")
+        self._assert_axes(repo, tkt["path"], "done", "closing", "done")
+        self.assertRegex(self._section(repo / tkt["path"], "AC（受け入れ条件）"), r"- \[x\]")
+
+    def _integrate(self, repo: Path, policy: str, branch: str) -> None:
+        """ブランチの変更をすべてコミットして統合し、local-update では一覧を再生成する。診断と作業ツリーの状態も確かめる。"""
+        git(repo, "checkout", branch)
+        git(repo, "add", "-A")
+        git(repo, "commit", "--allow-empty", "-m", f"feat: {branch}")
+        base = git(repo, "rev-parse", "develop").stdout.strip()
+        self._merge(repo, branch)
+        if policy == "local-update":
+            self._ok(repo, "rebuild_indexes.py")
+            self._commit(repo, "docs: rebuild indexes")
+        else:
+            changed = git(repo, "diff", "--name-only", base, "HEAD").stdout.splitlines()
+            self.assertEqual(set(changed) & set(self.INDEX_FILES), set())
+        self._assert_clean_after_merge(repo)
+
+    def _finding(self, repo: Path, tkt: dict[str, Any], slug: str, status: str, *args: str) -> str:
+        reviewer = "human" if status == "in-progress" else "worker"
+        return self._ok(
+            repo, "create_review_finding.py", "--target", tkt["id"], "--slug", slug, "--title", slug,
+            "--severity", "minor", "--reviewer", reviewer, "--status", status, *args,
+        )["path"]
+
+    def _record_run(self, repo: Path, tkt: dict[str, Any], kind: str, *args: str) -> None:
+        self._ok(
+            repo, "record_review_run.py", "--target", tkt["id"], "--kind", kind,
+            "--reviewer", "worker", "--base-commit", "develop", "--env", "test", *args,
+        )
+
+    def _rebuild_reviews(self, repo: Path, tkt: dict[str, Any]) -> None:
+        self._ok(repo, "rebuild_indexes.py", "--scope", "reviews", "--target", tkt["id"])
+
+    def _decide(self, repo: Path, finding: str, status: str) -> None:
+        """指摘の採否（採用 in-progress / 見送り cancelled）を、理由とともに記録する。"""
+        self._replace(
+            repo / finding,
+            "<!-- 採用（in-progress）または見送り（cancelled）の判断と理由を記録する -->",
+            "- 人間の判断と理由",
+        )
+        self._set(repo, finding, f"status={status}")
+
+    def _phase_status(self, repo: Path, tkt: dict[str, Any], value: str) -> None:
+        self._set(repo, tkt["path"], f"phase_status={value}")
+
+    def _review_index(self, repo: Path, tkt: dict[str, Any]) -> Path:
+        return (repo / tkt["path"]).parent / "review" / "index.md"
+
+    def _listed_findings(self, repo: Path, tkt: dict[str, Any]) -> list[str]:
+        """review/index.md の `## 指摘一覧` に載っている各指摘の状態。"""
+        rows = re.findall(r"^\| \[.*$", self._section(self._review_index(repo, tkt), "指摘一覧"), re.MULTILINE)
+        return [[c.strip() for c in row.strip("|").split("|")][3] for row in rows]
+
+    def _review_runs(self, repo: Path, tkt: dict[str, Any]) -> list[tuple[str, str]]:
+        """review/index.md の `## レビュー実施記録` の (フェーズ, 種別)。"""
+        section = self._section(self._review_index(repo, tkt), "レビュー実施記録")
+        rows = [[c.strip() for c in ln.strip("|").split("|")] for ln in section.splitlines() if "| round" in ln]
+        return [(row[0], row[2]) for row in rows]
+
+    def _reread_next_skill(self, repo: Path, tkt: dict[str, Any], data: dict[str, Any]) -> str:
+        """ticket_status.py の結果 data に、aico-ticket-status の読み替え（クロージング中のレビューを終えたチケット）を適用する。"""
+        ticket = data["ticket"]
+        if (ticket["status"], ticket["phase"]) != ("in-progress", "closing"):
+            return data["recommended_next_skill"]
+        runs = self._review_runs(repo, tkt)
+        finished = (
+            # 前提：レビューを終えると、この 3 つのいずれかで止まる（fixing は修正の途中なので対象外）
+            ticket["phase_status"] in ("reviewing", "triaging", "re-reviewing")
+            # 条件 1：指摘ファイルに、未解決の指摘がない
+            and not data["findings"]["unresolved"]
+            # 条件 2：指摘一覧にも、未解決の指摘がない
+            and not {"open", "in-progress"} & set(self._listed_findings(repo, tkt))
+            # 条件 3：reviewing の場合は、実施記録の最後の行が closing の初回レビューである
+            and (ticket["phase_status"] != "reviewing" or (bool(runs) and runs[-1] == ("closing", "初回レビュー")))
+        )
+        return "aico-ticket-close" if finished else data["recommended_next_skill"]
+
+    def _assert_next(self, repo: Path, tkt: dict[str, Any], point: str, script: str, reread: str | None = None) -> None:
+        """時点 point で、スクリプトの推奨が script、読み替え後が reread（省略時は同じ）であること。"""
+        data = self._status(repo, "--ticket", tkt["id"])
+        self.assertEqual(data["recommended_next_skill"], script, point)
+        self.assertEqual(self._reread_next_skill(repo, tkt, data), reread or script, point)
+
+    def _create_followup(self, repo: Path, policy: str, tkt: dict[str, Any], branch: str) -> dict[str, Any]:
+        """aico-ticket-close「3. 途中で区切って閉じる場合」の手順 2（後続チケットの起票）を行う。"""
+        if policy == "local-update":
+            self._commit(repo, "wip: before followup")
+            git(repo, "checkout", "develop")
+        followup = self._create_ticket(repo, f"rest-{tkt['id'].rsplit('-', 1)[-1]}")
+        self._append(repo / followup["path"], f"\n- 先行チケット：[{tkt['id']}](../{tkt['id']}/index.md)\n")
+        if policy == "local-update":
+            self._ok(repo, "rebuild_indexes.py")
+            self._commit(repo, "docs: followup")
+            git(repo, "checkout", branch)
+            git(repo, "merge", "--no-ff", "develop", "-m", "merge: develop")
+        return followup
+
+    def _hand_over_ac(self, repo: Path, tkt: dict[str, Any], followup: dict[str, Any]) -> None:
+        """同じ手順 5（未達成の AC を外し、DoD へ後続チケットへのリンクを記録する）を行う。"""
+        path = repo / tkt["path"]
+        self._replace(path, "- [ ] 後半\n", "")
+        self._replace(
+            path,
+            "- **関連記録への導線確認**：未確認\n",
+            "- **関連記録への導線確認**：確認済み\n"
+            f"- **後続チケットへ引き継いだ AC**：後半（[{followup['id']}](../{followup['id']}/index.md)）\n",
+        )
+
+    def _assert_handed_over(self, repo: Path, tkt: dict[str, Any], followup: dict[str, Any]) -> None:
+        """統合ブランチ上で、本チケットは完了し、後続チケットは着手できること。"""
+        self._assert_axes(repo, tkt["path"], "done", "closing", "done")
+        self.assertNotIn("後半", self._section(repo / tkt["path"], "AC（受け入れ条件）"))
+        self.assertIn(followup["id"], self._section(repo / tkt["path"], "DoD（完了の定義）"))
+        self.assertEqual(self._status(repo, "--ticket", tkt["id"])["recommended_next_skill"], "none")
+        data = self._status(repo)
+        self.assertIn(followup["id"], [c["id"] for c in data["candidates"]])
+        self.assertNotIn(tkt["id"], [c["id"] for c in data["candidates"]])
+        self.assertEqual(
+            self._status(repo, "--ticket", followup["id"])["recommended_next_skill"], "aico-ticket-start"
+        )
+
+    # -------------------------------------------------------- 起票・着手（pr-only）
+
+    def test_pr_only_related_records_share_one_admin_branch(self) -> None:
+        repo = self._repo("pr-only")
+        self._branch(repo, "chore/topic")
+        disc = self._ok(repo, "create_discussion.py", "--slug", "topic", "--title", "方針", "--status", "in-progress")
+        self._set(repo, disc["path"], "status=done")
+        adr = self._ok(repo, "create_adr.py", "--slug", "decision", "--title", "決定", "--discussion", disc["id"])
+        self._set(repo, adr["path"], "status=accepted")
+        self._ok(repo, "create_runbook.py", "--slug", "ops", "--title", "手順")
+        run = self._ok(repo, "create_runbook_record.py", "--runbook", "ops", "--slug", "run", "--title", "実施")
+        refs = ("--discussion", disc["id"], "--adr", adr["id"], "--followup-from", f"ops/{run['id']}")
+        parent = self._create_ticket(repo, "parent", *refs)
+        child = self._create_ticket(repo, "child", "--parent", parent["id"])
+        self._assert_doctor_strict(repo)
+        self._commit(repo, "docs: topic")
+
+        # 未マージの記録は、別のブランチでの起票・ADR から参照できない
+        self._branch(repo, "feature/other")
+        before = snapshot_tree(repo)
+        targets = list(zip(refs[::2], refs[1::2])) + [("--parent", parent["id"])]
+        for option, target in targets:
+            with self.subTest(unmerged=option):
+                msg = self._ng(repo, "create_ticket.py", "--slug", "other", "--title", "x", option, target)
+                self.assertEqual(msg, f"対象記録が見つかりません: {target}")
+        self.assertEqual(snapshot_tree(repo), before)
+
+        self._integrate(repo, "pr-only", "chore/topic")
+
+        # 統合後は、1 PR 完結の起票から参照できる
+        self._branch(repo, "feature/after")
+        after = self._create_ticket(repo, "after", "--branch", "feature/after", *refs)
+        self.assertEqual(self._refs(repo / after["path"], "discussions"), [disc["id"]])
+        self.assertEqual(self._refs(repo / after["path"], "adrs"), [adr["id"]])
+        self._assert_doctor_strict(repo)
+        self._commit(repo, "docs: after")
+
+        # 子は、統合後に最新の統合ブランチから着手する
+        self._branch(repo, child["data"]["branch"])
+        data = self._status(repo)
+        self.assertEqual(data["ticket"]["id"], child["id"])
+        self.assertEqual(data["recommended_next_skill"], "aico-ticket-start")
+        self._finish_ticket(repo, child["path"])
+        self._integrate(repo, "pr-only", child["data"]["branch"])
+        self.assertEqual(self._field(repo / child["path"], "parent"), parent["id"])
+        self.assertEqual(self._next_skill(repo, child["id"]), "none")
+        self._assert_axes(repo, parent["path"], "open", "drafting", "working")
+
+    def test_pr_only_provisional_branch_is_renamed_after_ticket_creation(self) -> None:
+        repo = self._repo("pr-only")
+        for prefix, args in (("feat/", ("--branch", "feat/{id}")), ("feature/", ())):
+            with self.subTest(args=args):
+                self._branch(repo, "wip/new")
+                tkt = self._create_ticket(repo, prefix.strip("/"), *args)
+                branch = tkt["data"]["branch"]
+                self.assertEqual(branch, prefix + tkt["id"])
+                self.assertIs(tkt["data"]["branch_matches_current"], False)
+                self.assertIsNone(self._status(repo)["ticket"])
+
+                git(repo, "branch", "-m", branch)
+                data = self._status(repo)
+                self.assertEqual(data["ticket"]["id"], tkt["id"])
+                self.assertEqual(data["recommended_next_skill"], "aico-ticket-start")
+                self.assertEqual(self._field(repo / tkt["path"], "branch"), branch)
+
+                self._write(repo, f"src/{tkt['id']}.txt")
+                self._finish_ticket(repo, tkt["path"])
+                self._ok(repo, "update_changed_files.py")  # --ticket を省略しても、ブランチ名から特定できる
+                self.assertEqual(self._changed_files(repo, tkt["path"]), [f"src/{tkt['id']}.txt"])
+                self._integrate(repo, "pr-only", branch)
+
+    def test_pr_only_ticket_cannot_start_before_it_is_merged(self) -> None:
+        repo = self._repo("pr-only")
+        self._branch(repo, "chore/backlog")
+        tkt = self._create_ticket(repo, "later")
+        branch = tkt["data"]["branch"]
+        self._commit(repo, "docs: backlog")
+
+        self._branch(repo, branch)
+        data = self._status(repo)
+        self.assertIsNone(data["ticket"])
+        self.assertEqual(data["candidates"], [])
+        start = ("--set", "status=in-progress", "--set", "phase=planning", "--set", "phase_status=working")
+        msg = self._ng(repo, "update_frontmatter.py", "--file", tkt["path"], *start)
+        self.assertIn("対象ファイルが存在しません", msg)
+        git(repo, "checkout", "develop")
+        git(repo, "branch", "-D", branch)
+
+        self._integrate(repo, "pr-only", "chore/backlog")
+        self._branch(repo, branch)
+        self.assertEqual(self._next_skill_for_current(repo, tkt), "aico-ticket-start")
+        self._ok(repo, "update_frontmatter.py", "--file", tkt["path"], *start)
+        self._assert_axes(repo, tkt["path"], "in-progress", "planning", "working")
+        self.assertEqual(self._next_skill_for_current(repo, tkt), "aico-ticket-plan")
+
+    def test_pr_only_one_pr_ticket_starts_on_its_branch_without_merge(self) -> None:
+        """1 PR 完結で起票したチケットは、統合を待たず、作業ブランチへ切り替えれば着手できる。"""
+        repo = self._repo("pr-only")
+        self._branch(repo, "feature/one")
+        tkt = self._create_ticket(repo, "one", "--branch", "feature/one")
+        self._commit(repo, "docs: one")
+
+        git(repo, "checkout", "develop")
+        msg = self._ng(repo, "ticket_status.py", "--ticket", tkt["id"])
+        self.assertEqual(msg, f"対象記録が見つかりません: {tkt['id']}")
+        self.assertRegex(git(repo, "show", f"feature/one:{tkt['path']}").stdout, r"(?m)^branch: feature/one$")
+
+        git(repo, "checkout", "feature/one")
+        self.assertEqual(self._next_skill_for_current(repo, tkt), "aico-ticket-start")
+        self._set(repo, tkt["path"], "status=in-progress", "phase=planning", "phase_status=working")
+        self.assertEqual(self._next_skill_for_current(repo, tkt), "aico-ticket-plan")
+
+    def test_pr_only_uncommitted_ticket_starts_after_switching_to_its_branch(self) -> None:
+        """起票をコミットせずに別のブランチへ移っていても、作業ブランチへ切り替えれば記録が一緒に移り、着手できる。"""
+        repo = self._repo("pr-only")
+        self._branch(repo, "feature/one")
+        tkt = self._create_ticket(repo, "one", "--branch", "feature/one")
+
+        git(repo, "checkout", "develop")
+        self.assertEqual([c["id"] for c in self._status(repo)["candidates"]], [tkt["id"]])
+        committed = git(repo, "ls-tree", "-r", "--name-only", "feature/one").stdout.splitlines()
+        self.assertNotIn(tkt["path"], committed)
+
+        git(repo, "checkout", "feature/one")
+        self.assertEqual(self._next_skill_for_current(repo, tkt), "aico-ticket-start")
+        self._set(repo, tkt["path"], "status=in-progress", "phase=planning", "phase_status=working")
+        self.assertEqual(self._next_skill_for_current(repo, tkt), "aico-ticket-plan")
+
+    def test_pr_only_ticket_merged_ahead_starts_on_recreated_branch(self) -> None:
+        """起票だけを先に統合した後は、起票に使った作業ブランチを作り直せば、完了の PR が競合しないこと。"""
+        for how in ("merge", "squash", "rebase"):
+            with self.subTest(how=how):
+                repo = self._repo("pr-only")
+                other = self._share(repo)
+                self._branch(repo, "feature/own")
+                tkt = self._create_ticket(repo, "own", "--branch", "feature/own")
+                self._commit(repo, "docs: ticket own")
+                self._integrate_by_pull_request(repo, other, "feature/own", how)
+
+                git(repo, "branch", "-D", "feature/own")
+                git(repo, "push", "origin", "--delete", "feature/own")
+                self._branch(repo, "feature/own")
+                self.assertEqual(self._next_skill_for_current(repo, tkt), "aico-ticket-start")
+                self._write(repo, "src/own.txt")
+                self._finish_ticket(repo, tkt["path"])
+                self._ok(repo, "update_changed_files.py", "--ticket", tkt["id"])
+                self._commit(repo, "feat: own")
+                self._integrate_by_pull_request(repo, other, "feature/own", how)
+                self._assert_axes(repo, tkt["path"], "done", "closing", "done")
+                self.assertEqual(self._changed_files(repo, tkt["path"]), ["src/own.txt"])
+                self._assert_clean_after_merge(repo)
+
+    # ------------------------------------------------ 作業の途中で、別のチケットへ移る場合
+
+    def _check_commit_before_moving_to_another_ticket(self, policy: str) -> None:
+        """AGENTS.md「別の作業へ移るとき」：先にコミットすれば、途中の変更は別のチケットの成果に混ざらない。"""
+        repo = self._repo(policy)
+        first, first_branch = self._start_ticket(repo, policy, "first")
+        self._write(repo, "src/first.txt")
+        self._commit(repo, "wip: first")
+
+        second, second_branch = self._start_ticket(repo, policy, "second")
+        self._write(repo, "src/second.txt")
+        self._set(repo, second["path"], "phase=implementation", "phase_status=working")
+        self._set(repo, second["path"], "phase=closing", "phase_status=working")
+        self._complete(repo, second)
+        self.assertEqual(self._changed_files(repo, second["path"]), ["src/second.txt"])
+        self._integrate(repo, policy, second_branch)
+        self.assertFalse((repo / "src/first.txt").exists())
+        if policy == "pr-only":
+            self.assertFalse((repo / first["path"]).exists())
+        else:
+            self._assert_axes(repo, first["path"], "open", "drafting", "working")
+
+        # 元の作業ブランチへ戻れば、途中から続けられる
+        git(repo, "checkout", first_branch)
+        self.assertTrue((repo / "src/first.txt").is_file())
+        self._assert_axes(repo, first["path"], "in-progress", "planning", "working")
+        self.assertEqual(self._next_skill_for_current(repo, first), "aico-ticket-plan")
+
+    def test_local_update_commit_before_moving_to_another_ticket(self) -> None:
+        self._check_commit_before_moving_to_another_ticket("local-update")
+
+    def test_pr_only_commit_before_moving_to_another_ticket(self) -> None:
+        self._check_commit_before_moving_to_another_ticket("pr-only")
+
+    def test_pr_only_uncommitted_changes_leak_into_another_branch_undetected(self) -> None:
+        """コミットせずに別のチケットへ移ると、途中の変更が混ざり、doctor でも見つからない。
+
+        AGENTS.md の決まりと、仕様書・ガイドの「doctor では見つけられない」という説明の根拠である。
+        スクリプトで検出するようにした場合は、説明もあわせて見直す。
+        """
+        repo = self._repo("pr-only")
+        self._branch(repo, "feature/first")
+        first = self._create_ticket(repo, "first", "--branch", "feature/first")
+        self._write(repo, "src/first.txt")
+
+        self._branch(repo, "feature/second")
+        second = self._create_ticket(repo, "second", "--branch", "feature/second")
+        self._ok(repo, "update_changed_files.py", "--ticket", second["id"])
+        self.assertEqual(self._changed_files(repo, second["path"]), ["src/first.txt"])
+        self._commit(repo, "docs: second")
+        leaked = git(repo, "diff", "--name-only", "develop", "HEAD").stdout.splitlines()
+        self.assertLessEqual({first["path"], "src/first.txt"}, set(leaked))
+        self.assertEqual(git(repo, "diff", "--name-only", "develop", "feature/first").stdout, "")
+        self._assert_doctor_strict(repo)
+
+    # ------------------------------------------------ ローカルの統合ブランチが、リモートより古い場合
+
+    def _share(self, repo: Path) -> Path:
+        """統合ブランチをリモートへ push し、別の作業者の作業ツリーを返す。"""
+        remote, other = repo.parent / "remote.git", repo.parent / "other"
+        git(repo.parent, "init", "--bare", "-b", "develop", str(remote))
+        git(repo, "remote", "add", "origin", str(remote))
+        git(repo, "push", "-u", "origin", "develop")
+        # 設定は clone と同時に渡す。clone の後に変えると、core.autocrlf=true の環境で、変更ありと判定される
+        config = ("user.name=Other", "user.email=other@example.com", "core.autocrlf=false")
+        git(repo.parent, "clone", *(arg for item in config for arg in ("-c", item)), str(remote), str(other))
+        return other
+
+    def _integrate_other_work(self, repo: Path, other: Path) -> None:
+        """別の作業の成果物（src/other.txt）が、リモートの統合ブランチへ統合された状態にする。"""
+        git(other, "pull", "--ff-only")
+        self._write(other, "src/other.txt")
+        self._commit(other, "feat: other")
+        git(other, "push", "origin", "develop")
+        git(repo, "fetch", "origin")
+
+    def _check_changed_files_before_and_after_refresh(self, repo: Path, tkt: dict[str, Any]) -> None:
+        """AGENTS.md「統合ブランチの最新化」：古いままだと別の作業のファイルが載り、最新にすると自分の変更だけになる。
+
+        前半は、仕様書の「doctor.py は、この誤りを検出しない」という説明の根拠でもある。
+        スクリプトで検出や回避をするようにした場合は、説明もあわせて見直す。
+        """
+        self._write(repo, "src/own.txt")
+        self._ok(repo, "update_changed_files.py", "--ticket", tkt["id"])
+        self.assertEqual(self._changed_files(repo, tkt["path"]), ["src/other.txt", "src/own.txt"])
+        self._assert_doctor_strict(repo)
+
+        git(repo, "fetch", "origin", "develop:develop")
+        self._ok(repo, "update_changed_files.py", "--ticket", tkt["id"])
+        self.assertEqual(self._changed_files(repo, tkt["path"]), ["src/own.txt"])
+        self._assert_doctor_strict(repo)
+
+    def test_pr_only_changed_files_when_branch_is_created_from_remote_branch(self) -> None:
+        repo = self._repo("pr-only")
+        self._integrate_other_work(repo, self._share(repo))
+        git(repo, "checkout", "--no-track", "-b", "feature/own", "origin/develop")
+        tkt = self._create_ticket(repo, "own", "--branch", "feature/own")
+        self._check_changed_files_before_and_after_refresh(repo, tkt)
+
+    def _check_changed_files_after_merging_remote_branch(self, policy: str) -> None:
+        repo = self._repo(policy)
+        other = self._share(repo)
+        tkt, _ = self._start_ticket(repo, policy, "own")
+        git(repo, "push", "origin", "develop")
+        self._commit(repo, "wip: own")
+        self._integrate_other_work(repo, other)
+        git(repo, "merge", "--no-ff", "origin/develop", "-m", "merge: origin/develop")
+        self._check_changed_files_before_and_after_refresh(repo, tkt)
+
+    def test_local_update_changed_files_when_remote_branch_is_merged(self) -> None:
+        self._check_changed_files_after_merging_remote_branch("local-update")
+
+    def test_pr_only_changed_files_when_remote_branch_is_merged(self) -> None:
+        self._check_changed_files_after_merging_remote_branch("pr-only")
+
+    def test_local_update_changed_files_when_diverged_integration_branch_is_taken_in(self) -> None:
+        """未 push のコミットを含む作業ブランチがあるとき、merge ならそのまま、rebase なら作業ブランチも付け替えると正しくなること。"""
+        for how in ("merge", "rebase"):
+            with self.subTest(how=how):
+                repo = self._repo("local-update")
+                other = self._share(repo)
+                self._write(repo, "src/local.txt")  # 先にローカルだけで統合した、別のチケットの成果物
+                self._commit(repo, "feat: local")
+                tkt, branch = self._start_ticket(repo, "local-update", "own")
+                self._write(repo, "src/own.txt")
+                self._commit(repo, "feat: own")
+                self._integrate_other_work(repo, other)
+
+                git(repo, "checkout", "develop")
+                git(repo, *(("merge", "--no-edit") if how == "merge" else ("rebase",)), "origin/develop")
+                git(repo, "checkout", branch)
+                if how == "rebase":
+                    # 作業ブランチを付け替えないと、別のチケットのファイルが載る
+                    self._ok(repo, "update_changed_files.py", "--ticket", tkt["id"])
+                    self.assertEqual(self._changed_files(repo, tkt["path"]), ["src/local.txt", "src/own.txt"])
+                    self._assert_doctor_strict(repo)
+                    git(repo, "checkout", "--", ".")
+                    git(repo, "rebase", "develop")
+                self._ok(repo, "update_changed_files.py", "--ticket", tkt["id"])
+                self.assertEqual(self._changed_files(repo, tkt["path"]), ["src/own.txt"])
+                self._commit(repo, "docs: changed files")
+                git(repo, "checkout", "develop")
+                git(repo, "merge", "--no-edit", branch)
+
+    def test_pr_only_direct_commit_on_integration_branch_leaks_unlisted(self) -> None:
+        """統合ブランチへ直接コミットしたまま進めると、別の PR に入り、変更ファイルにも載らないこと（進めずに確認する理由）。"""
+        repo = self._repo("pr-only")
+        self._share(repo)
+        self._write(repo, "src/direct.txt")
+        self._commit(repo, "feat: direct")
+        # リモートが進んでいなければ、最新化のコマンドは成功する。直接のコミットは、リモートと比べて初めてわかる
+        self.assertEqual(git(repo, "pull", "--ff-only").returncode, 0)
+        self.assertEqual(git(repo, "log", "--format=%s", "origin/develop..develop").stdout.splitlines(), ["feat: direct"])
+        tkt, _ = self._start_ticket(repo, "pr-only", "own")
+        self._write(repo, "src/own.txt")
+        self._ok(repo, "update_changed_files.py", "--ticket", tkt["id"])
+        self.assertEqual(self._changed_files(repo, tkt["path"]), ["src/own.txt"])
+        self.assertIn("src/direct.txt", git(repo, "diff", "--name-only", "origin/develop...HEAD").stdout.splitlines())
+
+    def _integrate_by_pull_request(self, repo: Path, other: Path, branch: str, how: str) -> None:
+        """ブランチを push し、Git サーバー側（別の作業ツリー）で統合してから、手元の統合ブランチを最新にする。"""
+        git(repo, "push", "-u", "origin", branch)
+        git(other, "pull", "--ff-only")
+        if how == "squash":
+            git(other, "merge", "--squash", f"origin/{branch}")
+            self._commit(other, f"feat: {branch}")
+        elif how == "merge":
+            git(other, "merge", "--no-ff", f"origin/{branch}", "-m", f"merge: {branch}")
+        else:
+            git(other, "checkout", "-B", "pr", f"origin/{branch}")
+            git(other, "rebase", "--no-ff", "develop")
+            git(other, "checkout", "develop")
+            git(other, "merge", "--ff-only", "pr")
+        git(other, "push", "origin", "develop")
+        git(repo, "checkout", "develop")
+        git(repo, "pull", "--ff-only")
+
+    def test_local_update_push_before_pull_request_keeps_other_work_out(self) -> None:
+        """作業ブランチを PR で統合する前に統合ブランチを push すれば、別の作業が混ざらず、その後も最新にできること。"""
+        repo = self._repo("local-update")
+        other = self._share(repo)
+        self._write(repo, "src/local.txt")  # 先にローカルだけで統合した、別のチケットの成果物
+        self._commit(repo, "feat: local")
+        tkt, branch = self._start_ticket(repo, "local-update", "own")
+        self._write(repo, "src/own.txt")
+        self._ok(repo, "update_changed_files.py", "--ticket", tkt["id"])
+        self._commit(repo, "feat: own")
+
+        def deliverables() -> list[str]:
+            changed = git(repo, "diff", "--name-only", "origin/develop...HEAD").stdout.splitlines()
+            return [path for path in changed if not path.startswith("management/")]
+
+        self.assertEqual(deliverables(), ["src/local.txt", "src/own.txt"])
+        git(repo, "push", "origin", "develop")
+        self.assertEqual(deliverables(), ["src/own.txt"])
+        self.assertEqual(self._changed_files(repo, tkt["path"]), ["src/own.txt"])
+        self._integrate_by_pull_request(repo, other, branch, "squash")
+        self.assertEqual(git(repo, "log", "--oneline", "origin/develop..develop").stdout, "")
+
+    def test_switch_to_pr_only_when_unpushed_commits_cannot_be_pushed(self) -> None:
+        """統合ブランチがすでに保護されている場合の切替手順（Spec 04 4.1 節）で、起票が切替に混ざらず、作業も続けられること。"""
+        for how in ("merge", "squash", "rebase"):
+            with self.subTest(how=how):
+                repo = self._repo("local-update")
+                other = self._share(repo)
+                tkt, branch = self._start_ticket(repo, "local-update", "own")  # 起票のコミットは未 push
+                self._write(repo, "src/own.txt")
+                self._commit(repo, "feat: own")
+
+                git(repo, "checkout", "develop")
+                self._create_ticket(repo, "later")  # 未 push のコミットを、作業ブランチより先へ進める
+                self._ok(repo, "rebuild_indexes.py")
+                self._commit(repo, "docs: ticket later")
+                git(repo, "branch", "-m", "docs/unpushed")
+                git(repo, "checkout", "-b", "develop", "origin/develop")
+                self._integrate_by_pull_request(repo, other, "docs/unpushed", how)
+                git(repo, "rebase", "--onto", "develop", "docs/unpushed", branch)
+
+                self._branch(repo, "chore/aico-policy")
+                self._ok(repo, "init.py", "--integration-policy", "pr-only")
+                self._commit(repo, "chore: switch to pr-only")
+                changed = git(repo, "diff", "--name-only", "origin/develop...HEAD").stdout.splitlines()
+                self.assertIn("management/aico-manifest.json", changed)
+                self.assertEqual([path for path in changed if "/04.tickets/2" in path], [])
+                self._integrate_by_pull_request(repo, other, "chore/aico-policy", how)
+
+                git(repo, "checkout", branch)
+                git(repo, "merge", "--no-edit", "develop")
+                self._ok(repo, "update_changed_files.py", "--ticket", tkt["id"])
+                self.assertEqual(self._changed_files(repo, tkt["path"]), ["src/own.txt"])
+                self._assert_axes(repo, tkt["path"], "in-progress", "planning", "working")
+                self._assert_doctor_strict(repo)
+
+    def test_pr_only_unmerged_active_ticket_is_not_listed_on_integration_branch(self) -> None:
+        repo = self._repo("pr-only")
+        self._branch(repo, "chore/backlog")
+        merged = self._create_ticket(repo, "merged")
+        self._integrate(repo, "pr-only", "chore/backlog")
+        active, branch = self._start_ticket(repo, "pr-only", "active")
+        self._commit(repo, "docs: start")
+
+        git(repo, "checkout", "develop")
+        data = self._status(repo)
+        self.assertIsNone(data["ticket"])
+        self.assertEqual([c["id"] for c in data["candidates"]], [merged["id"]])
+        msg = self._ng(repo, "ticket_status.py", "--ticket", active["id"])
+        self.assertEqual(msg, f"対象記録が見つかりません: {active['id']}")
+
+        # 作業ブランチの一覧で探し、切り替えて確認し直す
+        self.assertIn(branch, git(repo, "branch", "--format=%(refname:short)").stdout.splitlines())
+        git(repo, "checkout", branch)
+        self.assertEqual(self._next_skill_for_current(repo, active), "aico-ticket-plan")
+
+    def test_pr_only_parent_finds_children_on_integration_branch(self) -> None:
+        """親の記録には子が載らず、作業ブランチにある子の記録も古いままなので、統合ブランチから探すこと。
+
+        未統合の場合（統合前に親を中止する場合）は、起票したブランチから探せること。
+        """
+        repo = self._repo("pr-only")
+        self._branch(repo, "chore/family")
+        parent = self._create_ticket(repo, "parent")
+        child = self._create_ticket(repo, "child", "--parent", parent["id"])
+        search = ("grep", "-l", f"parent: {parent['id']}")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "親子を起票")
+        self.assertEqual(git(repo, *search, "chore/family", "--").stdout.splitlines(), [f"chore/family:{child['path']}"])
+        self._integrate(repo, "pr-only", "chore/family")
+        self.assertEqual(self._refs(repo / parent["path"], "children"), [])
+
+        git(repo, "branch", parent["data"]["branch"])
+        self._branch(repo, child["data"]["branch"])
+        self._finish_ticket(repo, child["path"])
+        self._integrate(repo, "pr-only", child["data"]["branch"])
+
+        git(repo, "checkout", parent["data"]["branch"])
+        self.assertEqual(self._field(repo / child["path"], "status"), "open")
+        found = git(repo, *search, "develop", "--").stdout.splitlines()
+        self.assertEqual(found, [f"develop:{child['path']}"])
+        self.assertRegex(git(repo, "show", found[0]).stdout, r"(?m)^status: done$")
+
+    # ------------------------------------------------ 作業中の ADR と、区切って閉じる場合
+
+    def test_pr_only_adr_and_followup_in_working_branch_then_close_partially(self) -> None:
+        repo = self._repo("pr-only")
+        tkt, branch = self._start_ticket(repo, "pr-only", "big")
+        path = repo / tkt["path"]
+        self._set(repo, tkt["path"], "phase=implementation", "phase_status=working")
+        self._write(repo, "src/first.txt")
+        adr = self._ok(repo, "create_adr.py", "--slug", "decision", "--title", "決定", "--ticket", tkt["id"])
+        self._set(repo, adr["path"], "status=accepted")
+        self.assertEqual(self._refs(repo / adr["path"], "tickets"), [tkt["id"]])
+
+        # 後続チケットに現在の作業ブランチ名を指定すると、branch の重複になる
+        followup = self._create_ticket(repo, "rest", "--branch", branch, "--adr", adr["id"])
+        self.assertIn(f"branch '{branch}' が重複しています", self._doctor_errors(repo))
+        self._set(repo, followup["path"], f"branch=feature/{followup['id']}")
+        self._append(repo / followup["path"], f"\n- 先行チケット：[{tkt['id']}](../{tkt['id']}/index.md)\n")
+        self._assert_doctor_strict(repo)
+        self.assertEqual(self._next_skill_for_current(repo, tkt), "aico-ticket-implement")
+
+        # 未達成の AC を残したまま完了にはできない
+        self._set(repo, tkt["path"], "phase=closing", "phase_status=working")
+        self._commit(repo, "wip: closing")
+        self._set(repo, tkt["path"], "status=done", "phase_status=done")
+        self.assertIn("未チェック項目が 2 件残っています", self._doctor_errors(repo))
+        git(repo, "reset", "-q", "--hard")
+
+        self._hand_over_ac(repo, tkt, followup)
+        self._complete(repo, tkt)
+        self.assertEqual(self._changed_files(repo, tkt["path"]), ["src/first.txt"])
+        self.assertIn("- [x] 前半", self._section(path, "AC（受け入れ条件）"))
+        self._assert_doctor_strict(repo)
+        self._integrate(repo, "pr-only", branch)
+        self._assert_handed_over(repo, tkt, followup)
+
+        self._branch(repo, f"feature/{followup['id']}")
+        self.assertEqual(self._next_skill_for_current(repo, followup), "aico-ticket-start")
+        self._set(repo, followup["path"], "status=in-progress", "phase=planning", "phase_status=working")
+        self._assert_doctor_strict(repo)
+
+    def test_pr_only_adr_merged_ahead_is_linked_from_working_ticket(self) -> None:
+        repo = self._repo("pr-only")
+        tkt, branch = self._start_ticket(repo, "pr-only", "work")
+        self._commit(repo, "docs: work in progress")
+
+        self._branch(repo, "chore/adr")
+        new_adr = ("--slug", "shared", "--title", "共有する決定")
+        msg = self._ng(repo, "create_adr.py", *new_adr, "--ticket", tkt["id"])
+        self.assertEqual(msg, f"対象記録が見つかりません: {tkt['id']}")
+        adr = self._ok(repo, "create_adr.py", *new_adr)
+        self._set(repo, adr["path"], "status=accepted")
+        self._integrate(repo, "pr-only", "chore/adr")
+
+        git(repo, "checkout", branch)
+        link = ("update_frontmatter.py", "--file", tkt["path"], "--add", f"adrs={adr['id']}")
+        self.assertEqual(self._ng(repo, *link), f"対象記録が見つかりません: {adr['id']}")
+        git(repo, "merge", "--no-ff", "develop", "-m", "merge: develop")
+        self._ok(repo, *link)
+        self._append(repo / tkt["path"], f"\n- [ADR](../../03.adr/{Path(adr['path']).name})\n")
+        self.assertEqual(self._refs(repo / tkt["path"], "adrs"), [adr["id"]])
+        self._set(repo, tkt["path"], "phase=closing", "phase_status=working")
+        self._complete(repo, tkt)
+        self._integrate(repo, "pr-only", branch)
+
+    def test_local_update_followup_on_integration_branch_then_close_partially(self) -> None:
+        repo = self._repo("local-update")
+        tkt, branch = self._start_ticket(repo, "local-update", "big")
+        self._set(repo, tkt["path"], "phase=design", "phase_status=working")
+        self._write(repo, "src/first.txt")
+        self._commit(repo, "wip: first half")
+
+        git(repo, "checkout", "develop")
+        followup = self._create_ticket(repo, "rest")
+        self._append(repo / followup["path"], f"\n- 先行チケット：[{tkt['id']}](../{tkt['id']}/index.md)\n")
+        self._ok(repo, "rebuild_indexes.py")
+        self._assert_doctor_strict(repo)
+        self._commit(repo, "docs: followup")
+
+        # 統合ブランチを取り込むまで、後続チケットへのリンクが切れる
+        git(repo, "checkout", branch)
+        self._hand_over_ac(repo, tkt, followup)
+        errors = self._doctor_errors(repo)
+        self.assertIn("リンク先が存在しません", errors)
+        self.assertIn(followup["id"], errors)
+        self._commit(repo, "docs: hand over")
+        git(repo, "merge", "--no-ff", "develop", "-m", "merge: develop")
+        self._ok(repo, "doctor.py")
+
+        # design からは implementation を経由して closing へ進める
+        closing = ("update_frontmatter.py", "--file", tkt["path"], "--set", "phase=closing")
+        self.assertIn("フェーズ間の通常遷移外です", self._ng(repo, *closing))
+        self._set(repo, tkt["path"], "phase=implementation", "phase_status=working")
+        self._ok(repo, *closing)
+        self._complete(repo, tkt)
+        self.assertEqual(self._changed_files(repo, tkt["path"]), ["src/first.txt"])
+        self._integrate(repo, "local-update", branch)
+        self._assert_handed_over(repo, tkt, followup)
+        tickets_index = self._text(repo / "management" / "04.tickets" / "index.md")
+        for ticket_id in (tkt["id"], followup["id"]):
+            self.assertIn(ticket_id, tickets_index)
+
+    def test_pr_only_close_partially_from_fixing_before_closing(self) -> None:
+        repo = self._repo("pr-only")
+        tkt, branch = self._start_ticket(repo, "pr-only", "big")
+        self._set(repo, tkt["path"], "phase=implementation", "phase_status=working")
+        self._write(repo, "src/first.txt")
+        finding = self._finding(repo, tkt, "rest", "in-progress")
+        self._record_run(repo, tkt, "initial")
+        self._rebuild_reviews(repo, tkt)
+        self._phase_status(repo, tkt, "fixing")
+
+        followup = self._create_followup(repo, "pr-only", tkt, branch)
+        self._decide(repo, finding, "cancelled")
+        self._rebuild_reviews(repo, tkt)
+        closing = ("update_frontmatter.py", "--file", tkt["path"], "--set", "phase=closing", "--set")
+        self.assertIn("フェーズ間の通常遷移外です", self._ng(repo, *closing, "phase_status=working"))
+        self.assertIn("done への通常遷移は", self._ng(repo, *closing, "phase_status=done", "--set", "status=done"))
+        self._assert_axes(repo, tkt["path"], "in-progress", "implementation", "fixing")
+        self._phase_status(repo, tkt, "re-reviewing")
+        self._ok(repo, *closing, "phase_status=working")
+        self._hand_over_ac(repo, tkt, followup)
+        self._complete(repo, tkt)
+        self.assertEqual(self._listed_findings(repo, tkt), ["cancelled"])
+        self._integrate(repo, "pr-only", branch)
+        self._assert_handed_over(repo, tkt, followup)
+
+    def _check_partial_close_in_closing(self, policy: str, *states: str) -> None:
+        """クロージング中の各状態から、phase_status を変えずに（fixing だけは re-reviewing へ更新して）区切って閉じる。"""
+        repo = self._repo(policy)
+        for state in states:
+            with self.subTest(policy=policy, state=state):
+                tkt, branch = self._start_ticket(repo, policy, state.replace("-", ""))
+                self._set(repo, tkt["path"], "phase=closing", "phase_status=working")
+                self._write(repo, f"src/{state}.txt")
+                finding = None
+                if state in ("reviewing", "triaging"):
+                    self._phase_status(repo, tkt, "reviewing")
+                if state != "working":
+                    if state != "reviewing":
+                        finding = self._finding(repo, tkt, "f", "open" if state == "triaging" else "in-progress")
+                    self._record_run(repo, tkt, "initial")
+                    self._rebuild_reviews(repo, tkt)
+                if state in ("fixing", "re-reviewing"):
+                    self._phase_status(repo, tkt, "fixing")
+                if state in ("triaging", "re-reviewing"):
+                    self._phase_status(repo, tkt, state)
+
+                followup = self._create_followup(repo, policy, tkt, branch)
+                if finding is not None:
+                    done = ("--set", "status=done", "--set", "phase_status=done")
+                    msg = self._ng(repo, "update_frontmatter.py", "--file", tkt["path"], *done)
+                    self.assertIn("done への通常遷移は" if state == "fixing" else "未解決のレビュー指摘", msg)
+                    self._decide(repo, finding, "cancelled")
+                    self._rebuild_reviews(repo, tkt)
+                if state == "fixing":
+                    # 全件を見送っても、fixing のままでは完了にできないため読み替えない
+                    self._assert_next(repo, tkt, "fixing のまま全件を見送った時点", self.FIX)
+                    self._phase_status(repo, tkt, "re-reviewing")
+                script = {"working": self.CLOSE, "reviewing": self.REVIEW, "triaging": self.TRIAGE}.get(state, self.RECHECK)
+                self._assert_next(repo, tkt, f"{state} から区切って閉じる途中", script, self.CLOSE)
+                if state != "working":
+                    msg = self._ng(repo, "update_frontmatter.py", "--file", tkt["path"], "--set", "phase_status=working")
+                    self.assertIn("同一フェーズ内での通常遷移外です", msg)
+                self._hand_over_ac(repo, tkt, followup)
+                self._complete(repo, tkt)
+                self.assertEqual(self._changed_files(repo, tkt["path"]), [f"src/{state}.txt"])
+                self._integrate(repo, policy, branch)
+                self._assert_handed_over(repo, tkt, followup)
+
+    def test_local_update_close_partially_in_closing_without_findings(self) -> None:
+        self._check_partial_close_in_closing("local-update", "working", "reviewing")
+
+    def test_local_update_close_partially_in_closing_with_unresolved_findings(self) -> None:
+        self._check_partial_close_in_closing("local-update", "triaging", "fixing")
+
+    def test_local_update_close_partially_in_closing_after_fix(self) -> None:
+        self._check_partial_close_in_closing("local-update", "re-reviewing")
+
+    def test_pr_only_close_partially_in_closing_without_findings(self) -> None:
+        self._check_partial_close_in_closing("pr-only", "working", "reviewing")
+
+    def test_pr_only_close_partially_in_closing_with_unresolved_findings(self) -> None:
+        self._check_partial_close_in_closing("pr-only", "triaging", "fixing")
+
+    def test_pr_only_close_partially_in_closing_after_fix(self) -> None:
+        self._check_partial_close_in_closing("pr-only", "re-reviewing")
+
+    # ------------------------------------------------ クロージング中のレビューと完了後の修正
+
+    def _fix_adopted_finding(self, repo: Path, tkt: dict[str, Any], finding: str, new_file: str) -> None:
+        """採用済みの指摘を修正し（aico-review-fix）、再確認で解消する（aico-review-recheck）。"""
+        self._phase_status(repo, tkt, "fixing")
+        self._write(repo, new_file)
+        self._replace(
+            repo / finding, "<!-- 実施した修正の概要と関連コミットを記録する -->", f"- `{new_file}` を追加した"
+        )
+        self._phase_status(repo, tkt, "re-reviewing")
+        self._set(repo, finding, "status=done")
+        self._record_run(repo, tkt, "recheck")
+        self._rebuild_reviews(repo, tkt)
+
+    def _check_completion_after_closing_review(self, policy: str, *routes: str) -> None:
+        """レビューを終えた時点の phase_status のまま、変更ファイルを更新して完了を確定する。
+
+        routes は、recheck（再確認で全件解消）・triage（全件見送り）・nofinding（指摘 0 件）とする。
+        """
+        repo = self._repo(policy)
+        for route in routes:
+            end_state, runs, listed = {
+                "recheck": ("re-reviewing", ["初回レビュー", "再レビュー"], ["done"]),
+                "triage": ("triaging", ["初回レビュー"], ["cancelled"]),
+                "nofinding": ("reviewing", ["初回レビュー"], []),
+            }[route]
+            with self.subTest(policy=policy, route=route):
+                tkt, branch = self._start_ticket(repo, policy, route)
+                self._set(repo, tkt["path"], "phase=closing", "phase_status=working")
+                self._write(repo, f"src/{route}.txt")
+                self._ok(repo, "update_changed_files.py", "--ticket", tkt["id"])
+                added = f"src/{route}_added.txt"
+                if route == "recheck":
+                    finding = self._finding(repo, tkt, "f", "in-progress")
+                    self._record_run(repo, tkt, "initial")
+                    self._rebuild_reviews(repo, tkt)
+                    self._fix_adopted_finding(repo, tkt, finding, added)
+                else:
+                    self._phase_status(repo, tkt, "reviewing")
+                    finding = self._finding(repo, tkt, "f", "open") if route == "triage" else ""
+                    self._record_run(repo, tkt, "initial")
+                    self._rebuild_reviews(repo, tkt)
+                    if finding:
+                        self._phase_status(repo, tkt, "triaging")
+                        self._decide(repo, finding, "cancelled")
+                        self._rebuild_reviews(repo, tkt)
+                    self._write(repo, added)
+
+                self._assert_axes(repo, tkt["path"], "in-progress", "closing", end_state)
+                self.assertEqual(self._review_runs(repo, tkt), [("closing", kind) for kind in runs])
+                self.assertEqual(self._listed_findings(repo, tkt), listed)
+                msg = self._ng(repo, "update_frontmatter.py", "--file", tkt["path"], "--set", "phase_status=working")
+                self.assertIn("同一フェーズ内での通常遷移外です", msg)
+
+                self.assertEqual(self._changed_files(repo, tkt["path"]), [f"src/{route}.txt"])
+                self._complete(repo, tkt)
+                self.assertEqual(sorted(self._changed_files(repo, tkt["path"])), sorted([f"src/{route}.txt", added]))
+                self._integrate(repo, policy, branch)
+                self.assertEqual(self._status(repo, "--ticket", tkt["id"])["recommended_next_skill"], "none")
+
+    def test_local_update_completion_after_closing_recheck(self) -> None:
+        self._check_completion_after_closing_review("local-update", "recheck")
+
+    def test_local_update_completion_after_closing_review_without_fix(self) -> None:
+        self._check_completion_after_closing_review("local-update", "triage", "nofinding")
+
+    def test_pr_only_completion_after_closing_recheck(self) -> None:
+        self._check_completion_after_closing_review("pr-only", "recheck")
+
+    def test_pr_only_completion_after_closing_review_without_fix(self) -> None:
+        self._check_completion_after_closing_review("pr-only", "triage", "nofinding")
+
+    def test_pr_only_reopen_completed_ticket_and_complete_again(self) -> None:
+        repo = self._repo("pr-only")
+        tkt, branch = self._start_ticket(repo, "pr-only", "reopen")
+        self._set(repo, tkt["path"], "phase=closing", "phase_status=working")
+        self._write(repo, "src/a.txt")
+        self._complete(repo, tkt)
+        self._commit(repo, "feat: reopen")
+
+        # 動作や AC に影響しない修正は、完了のまま直して変更ファイルだけを更新できる
+        self._write(repo, "src/typo.txt")
+        self._ok(repo, "update_changed_files.py", "--ticket", tkt["id"])
+        self._assert_axes(repo, tkt["path"], "done", "closing", "done")
+        self.assertEqual(self._changed_files(repo, tkt["path"]), ["src/a.txt", "src/typo.txt"])
+        self._assert_doctor_strict(repo)
+        self._commit(repo, "fix: typo")
+
+        reopen = (
+            "update_frontmatter.py", "--file", tkt["path"],
+            "--set", "status=in-progress", "--set", "phase=closing", "--set", "phase_status=working",
+        )
+        self.assertIn("終了済みチケット（done）からの状態変更には --force が必要です", self._ng(repo, *reopen))
+        self._ok(repo, *reopen, "--force")
+        self._assert_axes(repo, tkt["path"], "in-progress", "closing", "working")
+
+        finding = self._finding(repo, tkt, "from-pr", "in-progress")
+        self._record_run(repo, tkt, "initial")
+        self._rebuild_reviews(repo, tkt)
+        # 未解決の指摘が残っている間は、完了を確定し直せない
+        done = ("update_frontmatter.py", "--file", tkt["path"], "--set", "status=done", "--set", "phase_status=done")
+        self.assertIn("未解決のレビュー指摘", self._ng(repo, *done))
+        self._fix_adopted_finding(repo, tkt, finding, "src/b.txt")
+        self.assertNotIn("src/b.txt", self._changed_files(repo, tkt["path"]))
+        self._complete(repo, tkt)
+        self.assertEqual(self._changed_files(repo, tkt["path"]), ["src/a.txt", "src/b.txt", "src/typo.txt"])
+        self.assertEqual(self._listed_findings(repo, tkt), ["done"])
+        self._integrate(repo, "pr-only", branch)
+        self.assertEqual(self._next_skill(repo, tkt["id"]), "none")
+
+    # ------------------------------------------------ aico-ticket-status の読み替え
+
+    def _check_next_skill_without_findings(self, policy: str) -> None:
+        """指摘 0 件で終わるレビューと、完了後に戻したチケットの再確認・追加レビュー。"""
+        repo = self._repo(policy)
+        tkt, _ = self._start_ticket(repo, policy, "zero")
+        self._set(repo, tkt["path"], "phase=implementation", "phase_status=working")
+        self._phase_status(repo, tkt, "reviewing")
+        self._record_run(repo, tkt, "initial")
+        self._rebuild_reviews(repo, tkt)
+        # クロージングより前のフェーズでは読み替えない
+        self._assert_next(repo, tkt, "実装レビューの後", self.REVIEW)
+        self._set(repo, tkt["path"], "phase=closing", "phase_status=working")
+        self._assert_next(repo, tkt, "クロージング準備中", self.CLOSE)
+
+        self._phase_status(repo, tkt, "reviewing")
+        self._assert_next(repo, tkt, "初回レビューの前（最後の実施記録は実装フェーズ）", self.REVIEW)
+        self._record_run(repo, tkt, "initial")
+        self._rebuild_reviews(repo, tkt)
+        self._assert_next(repo, tkt, "指摘 0 件の記録後", self.REVIEW, self.CLOSE)
+        self._complete(repo, tkt)
+
+        self._ok(
+            repo, "update_frontmatter.py", "--file", tkt["path"], "--force",
+            "--set", "status=in-progress", "--set", "phase=closing", "--set", "phase_status=working",
+        )
+        self._assert_next(repo, tkt, "完了後に戻した直後", self.CLOSE)
+        finding = self._finding(repo, tkt, "human", "in-progress", "--next-round")
+        self._record_run(repo, tkt, "initial")
+        self._rebuild_reviews(repo, tkt)
+        self._phase_status(repo, tkt, "fixing")
+        self._assert_next(repo, tkt, "人間の指摘の修正中", self.FIX)
+        self._phase_status(repo, tkt, "re-reviewing")
+        self._assert_next(repo, tkt, "再確認の前", self.RECHECK)
+        self._set(repo, finding, "status=done")
+        self._assert_next(repo, tkt, "再確認の途中（指摘の更新後・実施記録の前）", self.RECHECK)
+        self._record_run(repo, tkt, "recheck")
+        self._assert_next(repo, tkt, "再確認の途中（指摘一覧の再生成前）", self.RECHECK)
+        self._rebuild_reviews(repo, tkt)
+        self._assert_next(repo, tkt, "再確認の後", self.RECHECK, self.CLOSE)
+
+        self._phase_status(repo, tkt, "reviewing")
+        self._assert_next(repo, tkt, "追加レビューの前（最後の実施記録は再レビュー）", self.REVIEW)
+        self._record_run(repo, tkt, "initial", "--next-round")
+        self._rebuild_reviews(repo, tkt)
+        self._assert_next(repo, tkt, "追加レビューの後", self.REVIEW, self.CLOSE)
+
+    def test_local_update_next_skill_around_closing_review_without_findings(self) -> None:
+        self._check_next_skill_without_findings("local-update")
+
+    def test_pr_only_next_skill_around_closing_review_without_findings(self) -> None:
+        self._check_next_skill_without_findings("pr-only")
+
+    def _check_next_skill_with_findings(self, policy: str) -> None:
+        """選別・修正・再確認（差し戻しと新規指摘を含む）を経て、全件が解消・見送りになるまで。"""
+        repo = self._repo(policy)
+        tkt, _ = self._start_ticket(repo, policy, "found")
+        self._set(repo, tkt["path"], "phase=closing", "phase_status=working")
+        self._phase_status(repo, tkt, "reviewing")
+        first = self._finding(repo, tkt, "first", "open")
+        second = self._finding(repo, tkt, "second", "open")
+        self._assert_next(repo, tkt, "指摘の作成後・実施記録の前", self.REVIEW)
+        self._record_run(repo, tkt, "initial")
+        self._rebuild_reviews(repo, tkt)
+        self._phase_status(repo, tkt, "triaging")
+        self._assert_next(repo, tkt, "選別の前", self.TRIAGE)
+        self._decide(repo, first, "cancelled")
+        self._assert_next(repo, tkt, "選別の途中", self.TRIAGE)
+        self._decide(repo, second, "in-progress")
+        self._rebuild_reviews(repo, tkt)
+        self._phase_status(repo, tkt, "fixing")
+        self._assert_next(repo, tkt, "修正中", self.FIX)
+
+        self._phase_status(repo, tkt, "re-reviewing")
+        self._record_run(repo, tkt, "recheck")
+        self._rebuild_reviews(repo, tkt)
+        self._phase_status(repo, tkt, "fixing")
+        self._assert_next(repo, tkt, "差し戻しの後", self.FIX)
+        self._phase_status(repo, tkt, "re-reviewing")
+        self._set(repo, second, "status=done")
+        # 指摘ファイルだけを見ると未解決 0 件だが、指摘一覧に残っているため、再確認の途中とわかる
+        self._assert_next(repo, tkt, "再確認の途中（解消した指摘の更新後・新規指摘の作成前）", self.RECHECK)
+        third = self._finding(repo, tkt, "third", "open", "--next-round")
+        self._assert_next(repo, tkt, "再確認の途中（新規指摘の作成後）", self.RECHECK)
+        self._record_run(repo, tkt, "recheck")
+        self._rebuild_reviews(repo, tkt)
+        self._phase_status(repo, tkt, "triaging")
+        self._assert_next(repo, tkt, "新規指摘の選別前", self.TRIAGE)
+        self._decide(repo, third, "cancelled")
+        self._assert_next(repo, tkt, "見送りの記録後・指摘一覧の再生成前", self.TRIAGE)
+        self._rebuild_reviews(repo, tkt)
+        self._assert_next(repo, tkt, "全件見送りの後", self.TRIAGE, self.CLOSE)
+
+        self.assertEqual(self._review_runs(repo, tkt), [("closing", k) for k in ("初回レビュー", "再レビュー", "再レビュー")])
+        self.assertEqual(self._listed_findings(repo, tkt), ["cancelled", "done", "cancelled"])
+        self._complete(repo, tkt)
+
+    def test_local_update_next_skill_around_closing_review_with_findings(self) -> None:
+        self._check_next_skill_with_findings("local-update")
+
+    def test_pr_only_next_skill_around_closing_review_with_findings(self) -> None:
+        self._check_next_skill_with_findings("pr-only")
+
+    # ------------------------------------------------ 中止
+
+    def _record_cancel(self, repo: Path, tkt: dict[str, Any]) -> None:
+        self._replace(repo / tkt["path"], "- **状況**：起票完了", "- **状況**：中止（理由：方針の変更）")
+        self._set(repo, tkt["path"], "status=cancelled")
+
+    def test_local_update_cancel_started_ticket_does_not_leak_deliverables(self) -> None:
+        """aico-ticket-cancel の手順 3：先に作業ブランチへコミットすれば、残さない成果物は統合ブランチに混ざらない。"""
+        for method in ("記録のみ取り込む", "統合ブランチ側で直接反映する"):
+            with self.subTest(method=method):
+                repo = self._repo("local-update")
+                tkt, branch = self._start_ticket(repo, "local-update", "started")
+                self._write(repo, "src/discarded.txt")
+                self._record_cancel(repo, tkt)
+                self._commit(repo, "docs: cancel")
+
+                git(repo, "checkout", "develop")
+                if method == "記録のみ取り込む":
+                    git(repo, "checkout", branch, "--", tkt["path"].rsplit("/", 1)[0])
+                else:
+                    self._record_cancel(repo, tkt)
+                self._ok(repo, "rebuild_indexes.py")
+                self._commit(repo, "docs: cancel")
+                changed = git(repo, "diff", "--name-only", "HEAD~1", "HEAD").stdout.splitlines()
+                self.assertIn(tkt["path"], changed)
+                self.assertEqual([p for p in changed if not p.startswith("management/")], [])
+                self.assertEqual(self._field(repo / tkt["path"], "status"), "cancelled")
+                self._assert_clean_after_merge(repo)
+
+    def _cancel(self, repo: Path, tkt: dict[str, Any], phase: str) -> None:
+        """pr-only で、中止を記録する。"""
+        self._record_cancel(repo, tkt)
+        self._assert_axes(repo, tkt["path"], "cancelled", phase, "working")
+        # 統合前はスクリプトが中止のスキルを返すが、aico-ticket-status は統合待ちと案内する
+        self.assertEqual(self._next_skill(repo, tkt["id"]), "aico-ticket-cancel")
+
+    def test_pr_only_cancel_started_ticket_on_working_branch(self) -> None:
+        """残さない成果物を取り消し、統合の前に変更ファイルを更新すれば、統合される成果物と一致すること。"""
+        for kept in ([], ["src/kept.txt"]):
+            with self.subTest(kept=kept):
+                repo = self._repo("pr-only")
+                tkt, branch = self._start_ticket(repo, "pr-only", "started")
+                self._set(repo, tkt["path"], "phase=implementation", "phase_status=working")
+                for rel in ("src/discarded.txt", *kept):
+                    self._write(repo, rel)
+                self._ok(repo, "update_changed_files.py", "--ticket", tkt["id"])
+                self._commit(repo, "feat: discarded")
+
+                git(repo, "rm", "-q", "src/discarded.txt")
+                self._cancel(repo, tkt, "implementation")
+                self._ok(repo, "update_changed_files.py", "--ticket", tkt["id"])
+                self.assertEqual(self._changed_files(repo, tkt["path"]), kept)
+                base = git(repo, "rev-parse", "develop").stdout.strip()
+                self._integrate(repo, "pr-only", branch)
+                changed = git(repo, "diff", "--name-only", base, "HEAD").stdout.splitlines()
+                self.assertIn(tkt["path"], changed)
+                self.assertEqual([p for p in changed if not p.startswith("management/04.tickets/")], kept)
+                self._assert_axes(repo, tkt["path"], "cancelled", "implementation", "working")
+                self.assertEqual(self._next_skill(repo, tkt["id"]), "none")
+
+    def test_pr_only_cancel_unstarted_ticket_before_and_after_merge(self) -> None:
+        repo = self._repo("pr-only")
+        with self.subTest(state="unmerged"):
+            self._branch(repo, "chore/backlog")
+            tkt = self._create_ticket(repo, "unmerged")
+            self._commit(repo, "docs: backlog")
+            # 別の管理用ブランチには記録がなく、中止できない
+            self._branch(repo, "chore/elsewhere")
+            msg = self._ng(repo, "update_frontmatter.py", "--file", tkt["path"], "--set", "status=cancelled")
+            self.assertIn("対象ファイルが存在しません", msg)
+            git(repo, "checkout", "chore/backlog")
+            self._cancel(repo, tkt, "drafting")
+            self._integrate(repo, "pr-only", "chore/backlog")
+            self.assertEqual(self._next_skill(repo, tkt["id"]), "none")
+
+        with self.subTest(state="merged"):
+            self._branch(repo, "chore/backlog2")
+            tkt = self._create_ticket(repo, "merged")
+            self._integrate(repo, "pr-only", "chore/backlog2")
+            self._branch(repo, "chore/cancel")
+            self._cancel(repo, tkt, "drafting")
+            self._integrate(repo, "pr-only", "chore/cancel")
+            self._assert_axes(repo, tkt["path"], "cancelled", "drafting", "working")
+            self.assertEqual(self._next_skill(repo, tkt["id"]), "none")
+
+        for committed in (True, False):
+            with self.subTest(state="discarded", committed=committed):
+                before = snapshot_tree(repo)
+                self._branch(repo, "feature/discard")
+                tkt = self._create_ticket(repo, "discard", "--branch", "feature/discard")
+                if committed:
+                    self._commit(repo, "docs: discard")
+                git(repo, "checkout", "develop")
+                git(repo, "branch", "-D", "feature/discard")
+                folder = (repo / tkt["path"]).parent
+                self.assertIs(folder.exists(), not committed)
+                if not committed:  # 未コミットのチケットフォルダは作業ツリーに残るため、合わせて削除する
+                    shutil.rmtree(folder)
+                self.assertEqual(
+                    {k: v[0] for k, v in snapshot_tree(repo).items()}, {k: v[0] for k, v in before.items()}
+                )
+                self._assert_clean_after_merge(repo)
+
+    def test_pr_only_discard_ticket_created_from_runbook_record(self) -> None:
+        """実施記録から引き継いだ起票をコミットせずに破棄すると、実施記録の followups も作業ツリーに残る。"""
+        repo = self._repo("pr-only")
+        self._branch(repo, "docs/ops")
+        self._ok(repo, "create_runbook.py", "--slug", "ops", "--title", "手順")
+        run = self._ok(repo, "create_runbook_record.py", "--runbook", "ops", "--slug", "run", "--title", "実施")
+        self._set(repo, run["path"], "status=done")
+        self._integrate(repo, "pr-only", "docs/ops")
+
+        self._branch(repo, "feature/discard")
+        source = ("--followup-from", f"ops/{run['id']}")
+        tkt = self._create_ticket(repo, "discard", "--branch", "feature/discard", *source)
+        self.assertEqual(self._refs(repo / run["path"], "followups"), [tkt["id"]])
+        git(repo, "checkout", "develop")
+        git(repo, "branch", "-D", "feature/discard")
+        shutil.rmtree((repo / tkt["path"]).parent)
+        self.assertEqual(git(repo, "diff", "--name-only").stdout.splitlines(), [run["path"]])
+        self.assertIn(f"followups '{tkt['id']}' が実在する記録ではありません", self._doctor_errors(repo))
+
+        git(repo, "checkout", "--", run["path"])
+        self._assert_clean_after_merge(repo)
 
 
 if __name__ == "__main__":

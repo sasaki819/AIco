@@ -26,6 +26,8 @@ description: 現状調査と仕様合意を行い、チケットの plan.md に�
    uv run <管理ルート>/scripts/create_ticket_note.py --ticket <チケットID> --slug <slug> --title "<件名>" --json
    ```
 3. プロジェクト固有の Markdown 規約・スキル（未定義かつ有効時のみ `aico-write-markdown` を適用、二重適用しない）に従って `plan.md`（合意した仕様・ステップ一覧 `- [ ]`・検証方針・判断ログ）を作成し、人間とすり合わせて承認を得る。
+   - `pr-only` では、1 つの PR / MR として 1 回でレビューできる大きさかも確認する。大きすぎる場合は、独立して完了できる単位への分割案を提示する。
+     - 分割に合意した分は AC から外し、`aico-create-ticket` で後続チケットに分ける。`## DoD（完了の定義）` に「後続チケットへ引き継いだ AC」の項目を加え、外した AC と後続チケットへのリンクを記録する。
 4. 次の行き先（計画レビュー実施 `planning / reviewing`、設計フェーズへ進行 `design / working`、設計不要なためスキップして実装フェーズへ進行 `implementation / working`、調査・評価専用チケットのため設計・実装をスキップしてクロージングへ進行 `closing / working`）を、`AGENTS.md` の選択肢提示ルールに沿って提示し、人間と合意する。
 5. `update_frontmatter.py` で合意した状態へ更新し、`index.md` の `## 現在地` を更新する。
    ```bash

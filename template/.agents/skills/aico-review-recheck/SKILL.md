@@ -16,7 +16,7 @@ description: 独立コンテキストのワーカーへ委譲して指摘修正�
 ## 前提条件
 
 - **チケット対象時**：作業ブランチ上であること、`status: in-progress`・`phase_status: re-reviewing` であること。
-- **Runbook 実施記録対象時**：統合ブランチ上であること、`review/findings/` に修正済みの `status: in-progress` 指摘が存在すること。
+- **Runbook 実施記録対象時**：`local-update` では統合ブランチ、`pr-only` では管理用ブランチ上であること、`review/findings/` に修正済みの `status: in-progress` 指摘が存在すること。
 
 ## 手順
 
@@ -28,16 +28,19 @@ description: 独立コンテキストのワーカーへ委譲して指摘修正�
    ```bash
    uv run <管理ルート>/scripts/create_review_finding.py --target <対象> --next-round --slug <slug> --title "<件名>" --severity <critical|major|minor> --reviewer "<実施者>" --json
    ```
-4. ワーカーは `record_review_run.py --kind recheck` で `review/index.md` の実施記録を追記し、`rebuild_indexes.py --scope reviews --target <対象>` で指摘一覧を再生成したうえで、親セッションへは解消／差し戻し／新規指摘の件数・各指摘の 1 行サマリ・実行環境・未確認事項のみを返却する（ワーカー側のサンドボックス制約等で編集不可の場合は、制約理由と再確認結果を明記して親セッションへ引き継ぐ）。
+4. ワーカーは `record_review_run.py --kind recheck` で `review/index.md` の実施記録を追記し、`rebuild_indexes.py --scope reviews --target <対象>` で指摘一覧を再生成したうえで、親セッションへは解消／差し戻し／新規指摘の件数・各指摘の 1 行サマリ・実行環境・未確認事項のみを返却する（ワーカー側のサンドボックス制約等で編集不可の場合は、制約理由と再確認結果を明記して親セッションへ引き継ぐ）。手順 3 で新規指摘を作成した場合は、`--round` に再確認の対象としたラウンドを指定する（省略すると、新規指摘のラウンドで記録される）。
+   ```bash
+   uv run <管理ルート>/scripts/record_review_run.py --target <対象> --kind recheck [--round <N>] --reviewer "<実施者>" --base-commit "<比較基点>" --env "<実行環境>" --unverified "<未確認事項>" --json
+   ```
 5. 親セッションはワーカーの返却結果を受け、チケット対象時は結果に応じて状態を更新する（Runbook 実施記録時は `phase_status` を更新しない）。
    - 新規指摘（`open`）あり → `phase_status: triaging`
    - 差し戻し（`in-progress`）あり（新規指摘なし）→ `phase_status: fixing`
-   - 当該フェーズの未解決指摘が 0 件 → 人間承認のうえ、合意した次フェーズの `working`（`closing` 時は `status: done`・`closing / done`）、または同一フェーズで別レビュアーによる追加ラウンド（例：人間指摘の修正後に独立 AI レビューを追加実施）を行う場合は `phase_status: reviewing` へ更新し `aico-review` へ進む
+   - 当該フェーズの未解決指摘が 0 件 → 人間承認のうえ、合意した次フェーズの `working`（`closing` の場合は変更せず、`aico-ticket-close` で完了を確定する）、または同一フェーズで別レビュアーによる追加ラウンド（例：人間指摘の修正後に独立 AI レビューを追加実施）を行う場合は `phase_status: reviewing` へ更新し `aico-review` へ進む
 
 ## 完了条件と状態更新
 
 - 独立再確認結果がすべての対象指摘および `review/index.md` へ記録され、指摘一覧が再生成されていること。
-- チケット対象時：新規指摘あり → `<phase> / triaging`、差し戻しあり → `<phase> / fixing`、全件確認完了 → 合意した次フェーズ `working`（`closing` 時は `status: done` / `closing / done`）または追加ラウンド実施時は `<phase> / reviewing`。
+- チケット対象時：新規指摘あり → `<phase> / triaging`、差し戻しあり → `<phase> / fixing`、全件確認完了 → 合意した次フェーズ `working`（`closing` 時は変更せず `aico-ticket-close` へ）または追加ラウンド実施時は `<phase> / reviewing`。
 - Runbook 実施記録対象時：解消指摘を `done`・新規指摘を `open` 作成（`phase_status` なし）。
 
 ## 報告形式

@@ -16,7 +16,7 @@ description: 人間が採用した（in-progress）レビュー指摘をすべ�
 ## 前提条件
 
 - **チケット対象時**：作業ブランチ上であること、`status: in-progress`・`phase_status: fixing` であること。
-- **Runbook 実施記録対象時**：統合ブランチ上であること、`review/findings/` に `status: in-progress` の指摘が存在すること。
+- **Runbook 実施記録対象時**：`local-update` では統合ブランチ、`pr-only` では管理用ブランチ上であること、`review/findings/` に `status: in-progress` の指摘が存在すること。
 
 ## 手順
 

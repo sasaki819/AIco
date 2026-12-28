@@ -17,7 +17,8 @@ description: 複数作業へ影響する重要な設計判断を ADR として�
 
 ## 前提条件
 
-- 原則として `integration_branch` 上であること（作業ブランチ上の議論から発生した場合は、統合ブランチへ切り替えて記録するか記録タイミングを人間へ確認する）。
+- **`local-update`**：原則として `integration_branch` 上であること（作業ブランチ上の議論から発生した場合は、統合ブランチへ切り替えて記録するか記録タイミングを人間へ確認する）。
+- **`pr-only`**：管理用ブランチ上であること。チケットの作業中に生じた ADR は、作業中のチケットと同じ作業ブランチで作成し、`--ticket` にそのチケットを指定する（参照は ADR の側だけに記録され、チケットの `adrs` への追加は不要）。ただし、早く共有したい場合と、既存 ADR を置換する場合は、「作業中の ADR を先に統合する場合」に従う。
 
 ## 手順
 
@@ -31,11 +32,23 @@ description: 複数作業へ影響する重要な設計判断を ADR として�
    ```bash
    uv run <管理ルート>/scripts/update_frontmatter.py --file <ADRパス> --set status=accepted [--supersedes <旧ADR_ID>] --json
    ```
-5. `rebuild_indexes.py` で一覧を再生成する。
+5. `local-update` では、`rebuild_indexes.py` で一覧を再生成する。
+
+### 作業中の ADR を先に統合する場合（`pr-only`）
+
+1. 作業途中の変更を作業ブランチへコミットし、最新の統合ブランチから管理用ブランチを作成して切り替える（導入先に Git worktree 等の方針がある場合はその方針に従う）。コミットせずに切り替えると、作業中の記録が ADR の PR / MR に混ざるおそれがある。
+   - コミットする前に、`plan.md` へ、未完了のステップとして「ADR（<件名>）の統合後に、`aico-create-adr` に従って、統合ブランチを取り込み、リンクを記録する」を加える。中断しても、残りの作業がわかるようにするためである。
+2. 管理用ブランチで、上の手順 1〜4 に従って ADR を作成する。作業中のチケットが未マージの場合は参照できないため、`--ticket` を指定しない。
+3. PR / MR で統合ブランチへ統合する。
+4. 作業ブランチへ戻り、最新の統合ブランチを取り込む。
+5. チケットに ADR の ID と本文のリンクを記録し、手順 1 で加えたステップを `- [x]` にする。
+   ```bash
+   uv run <管理ルート>/scripts/update_frontmatter.py --file <チケットindex.md> --add adrs=<ADR_ID> --json
+   ```
 
 ## 完了条件と状態更新
 
-- ADR 本文が完成し、`status`（`open` / `accepted`）および必要に応じた旧 ADR の `deprecated`・`superseded_by`・関連相互参照・一覧が整合していること。
+- ADR 本文が完成し、`status`（`open` / `accepted`）および必要に応じた旧 ADR の `deprecated`・`superseded_by`・関連する参照が整合していること。`local-update` では、一覧も整合していること。
 
 ## 報告形式
 

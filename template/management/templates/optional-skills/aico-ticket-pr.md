@@ -1,13 +1,13 @@
 ---
 name: aico-ticket-pr
-description: 作業ブランチの差分とチケット記録から Pull Request / Merge Request 用の Title と Description（Markdown）を出力する。
+description: 作業ブランチまたは管理用ブランチの差分とチケット記録から Pull Request / Merge Request 用の Title と Description（Markdown）を出力する。
 ---
 
 # aico-ticket-pr
 
 ## 目的
 
-作業ブランチの変更内容とチケット記録から、GitHub PR / GitLab MR の作成画面へそのまま貼り付けられる Title と Description（Markdown）を生成して出力する。リモートへの push や PR/MR の自動作成自体は行わない。  
+作業ブランチまたは管理用ブランチの変更内容とチケット記録から、GitHub PR / GitLab MR の作成画面へそのまま貼り付けられる Title と Description（Markdown）を生成して出力する。リモートへの push や PR/MR の自動作成自体は行わない。  
 本スキルは**完全オプショナル**であり、ローカルマージ運用や複数の PR/MR テンプレートを使い分けるプロジェクトでは利用しなくても AIco の全ワークフローを完結できる。
 
 ## 入力
@@ -22,8 +22,8 @@ description: 作業ブランチの差分とチケット記録から Pull Request
 
 ## 手順
 
-1. 対象チケットが特定できた場合は、`index.md`（概要・AC・DoD・変更ファイル・関連議事録／ADR）および `plan.md`（合意仕様・検証方針・判断ログ）を読み込む（チケットに紐づかない作業ブランチの場合は差分とコミット履歴のみで進める）。
-2. 比較先ブランチとの `git diff --name-status`・主要差分および `git log` を実物照合し、記録内容と実装差分に食い違いがないか確認する（差分要約・文面生成は推奨ワーカー `worker-middle` または `worker-low` へ委譲可）。
+1. 対象チケットが特定できた場合は、`index.md`（概要・AC・DoD・変更ファイル・関連議事録／ADR）および `plan.md`（合意仕様・検証方針・判断ログ）を読み込む（チケットに紐づかない作業ブランチや管理用ブランチの場合は差分とコミット履歴のみで進める）。
+2. 比較先ブランチから分岐した後の変更ファイル（`git diff --name-status <比較先ブランチ>...HEAD`）・主要差分および `git log` を実物照合し、記録内容と実装差分に食い違いがないか確認する（差分要約・文面生成は推奨ワーカー `worker-middle` または `worker-low` へ委譲可）。未コミットの変更がある場合は、それも含める。`...` を付けずに比べると、比較先だけにある変更が、削除として表示される。
 3. 以下の優先順で Description のテンプレートを決定する。
    1. ユーザーが明示指定したテンプレートファイル
    2. `aico-manifest.json` の `pr_template`（非空かつ実ファイルが存在する場合）
