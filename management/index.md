@@ -21,8 +21,8 @@
 
 | ID | タイトル | 状態 | フェーズ | 作業ブランチ | 更新日時 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| [20261227-010511-ticket-fix-guard-doctor-update-gaps](04.tickets/20261227-010511-ticket-fix-guard-doctor-update-gaps/index.md) | ブランチガード・診断・更新処理の既存不具合 7 件を修正する | open | drafting / working | feature/20261227-010511-ticket-fix-guard-doctor-update-gaps | 2026-12-27 01:05:11 |
-| [20261223-050409-ticket-docs-rebase-index-conflict-guide](04.tickets/20261223-050409-ticket-docs-rebase-index-conflict-guide/index.md) | 直接コミット型での rebase 一覧競合解消手順と本体 AGENTS.md 方針を追記する | open | drafting / working | feature/20261223-050409-ticket-docs-rebase-index-conflict-guide | 2026-12-23 05:04:09 |
-| [20261223-050409-ticket-dashboard-html-json-and-pages](04.tickets/20261223-050409-ticket-dashboard-html-json-and-pages/index.md) | Git 管理外 HTML ダッシュボード・AI 向け JSON 出力および Pages 公開例を追加する | open | drafting / working | feature/20261223-050409-ticket-dashboard-html-json-and-pages | 2026-12-23 05:04:09 |
+| [20261227-010511-ticket-fix-guard-doctor-update-gaps](04.tickets/20261227-010511-ticket-fix-guard-doctor-update-gaps/index.md) | ブランチガード・診断・更新処理などの既存不具合 14 件を修正する | open | drafting / working | feature/20261227-010511-ticket-fix-guard-doctor-update-gaps | 2026-12-29 03:30:02 |
+| [20261223-050409-ticket-docs-rebase-index-conflict-guide](04.tickets/20261223-050409-ticket-docs-rebase-index-conflict-guide/index.md) | 直接コミット型での rebase 一覧競合解消手順と本体 AGENTS.md 方針を追記する | open | drafting / working | feature/20261223-050409-ticket-docs-rebase-index-conflict-guide | 2026-12-29 03:30:02 |
+| [20261223-050409-ticket-dashboard-html-json-and-pages](04.tickets/20261223-050409-ticket-dashboard-html-json-and-pages/index.md) | Git 管理外 HTML ダッシュボード・AI 向け JSON 出力および Pages 公開例を追加する | open | drafting / working | feature/20261223-050409-ticket-dashboard-html-json-and-pages | 2026-12-29 03:30:02 |
 
 <!-- AICO:AUTO:END:active-tickets -->

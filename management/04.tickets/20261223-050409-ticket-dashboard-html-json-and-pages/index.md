@@ -3,14 +3,16 @@ id: 20261223-050409-ticket-dashboard-html-json-and-pages
 title: Git 管理外 HTML ダッシュボード・AI 向け JSON 出力および Pages 公開例を追加する
 status: open
 created: 2026-12-23 05:04:09
-updated: 2026-12-23 05:04:09
+updated: 2026-12-29 03:30:02
 phase: drafting
 phase_status: working
 branch: feature/20261223-050409-ticket-dashboard-html-json-and-pages
 parent: null
 children: []
-discussions: [20261223-034408-discussion-protected-branch-and-team-workflow]
-adrs: [20261223-050356-adr-pr-only-workflow-and-dashboard-policy]
+discussions:
+  - 20261223-034408-discussion-protected-branch-and-team-workflow
+adrs:
+  - 20261223-050356-adr-pr-only-workflow-and-dashboard-policy
 ---
 
 # Git 管理外 HTML ダッシュボード・AI 向け JSON 出力および Pages 公開例を追加する
@@ -32,7 +34,7 @@ adrs: [20261223-050356-adr-pr-only-workflow-and-dashboard-policy]
 ## DoR（着手合意）
 
 - **任せる範囲**：配布原本（`template/`）・仕様書／ユーザーガイド（`docs/`）・自動テスト（`tests/`）の調査・設計・実装・クロスプラットフォーム検証（AIco 本体ルート直下の運営領域は次版リリース自己適用へ委ねる）。
-- **未決事項**：サブコマンド名・スクリプト名・出力パス詳細・HTML 内の原本リンク方式（ローカル相対／Web URL 切替）・データ不変時の書込スキップ有無は `aico-ticket-plan` で確定する。先行チケット（`20261223-050409-ticket-pr-only-workflow-mode`）の逆参照共通ライブラリ完了後に着手する。
+- **未決事項**：サブコマンド名・スクリプト名・出力パス詳細・HTML 内の原本リンク方式（ローカル相対／Web URL 切替）・データ不変時の書込スキップ有無と、`management/index.md` の冒頭の文（「統合済み記録の一覧であり」が、集計を止める `pr-only` の案内文と合わない）の直し方は、`aico-ticket-plan` で確定する。先行チケット（`20261223-050409-ticket-pr-only-workflow-mode`）の逆参照共通ライブラリ完了後に着手する。
 - **着手合意**：未合意
 
 ## 現在地

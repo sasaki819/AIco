@@ -3,14 +3,17 @@ id: 20261223-050409-ticket-docs-rebase-index-conflict-guide
 title: 直接コミット型での rebase 一覧競合解消手順と本体 AGENTS.md 方針を追記する
 status: open
 created: 2026-12-23 05:04:09
-updated: 2026-12-23 05:04:09
+updated: 2026-12-29 03:30:02
 phase: drafting
 phase_status: working
 branch: feature/20261223-050409-ticket-docs-rebase-index-conflict-guide
 parent: null
 children: []
-discussions: [20261223-034408-discussion-protected-branch-and-team-workflow, 20261205-204527-discussion-git-rebase-and-index-conflict-handling]
-adrs: [20261223-050356-adr-pr-only-workflow-and-dashboard-policy]
+discussions:
+  - 20261223-034408-discussion-protected-branch-and-team-workflow
+  - 20261205-204527-discussion-git-rebase-and-index-conflict-handling
+adrs:
+  - 20261223-050356-adr-pr-only-workflow-and-dashboard-policy
 ---
 
 # 直接コミット型での rebase 一覧競合解消手順と本体 AGENTS.md 方針を追記する
@@ -29,7 +32,9 @@ adrs: [20261223-050356-adr-pr-only-workflow-and-dashboard-policy]
 ## DoR（着手合意）
 
 - **任せる範囲**：`docs/04.user-guide/`・`template/management/01.manual/`・本体 `AGENTS.md`（マーカー外）の更新と検証（独立チケットのため他チケットに依存せず着手可能）。
-- **未決事項**：ユーザーガイド内の追記先章の配置（FAQ／トラブルシューティング等）は `aico-ticket-plan` で確定する。
+- **未決事項**：次の 2 点は `aico-ticket-plan` で確定する。
+  - ユーザーガイド内の追記先章の配置（FAQ／トラブルシューティング等）
+  - 統合ブランチを rebase する場合の注意の書き方。未 push のコミットを含む作業ブランチを付け替えないと、統合時にチケットの記録が競合する。[関連チケット](../20261227-010511-ticket-pr-only-skills-and-docs/index.md) では、`04.user-guide.md` 5 章で merge を勧めたため、`--rebase-merges` を用いる方針と食い違わないようにする。
 - **着手合意**：未合意
 
 ## 現在地
@@ -59,3 +64,4 @@ adrs: [20261223-050356-adr-pr-only-workflow-and-dashboard-policy]
 - 議事録（主）：[20261223-034408-discussion-protected-branch-and-team-workflow](../../02.discussions/20261223-034408-discussion-protected-branch-and-team-workflow.md)
 - 議事録（引き継ぎ元）：[20261205-204527-discussion-git-rebase-and-index-conflict-handling](../../02.discussions/20261205-204527-discussion-git-rebase-and-index-conflict-handling.md)
 - ADR：[20261223-050356-adr-pr-only-workflow-and-dashboard-policy](../../03.adr/20261223-050356-adr-pr-only-workflow-and-dashboard-policy.md)
+- 関連チケット（同じガイドを変更）：[20261227-010511-ticket-pr-only-skills-and-docs](../20261227-010511-ticket-pr-only-skills-and-docs/index.md)
