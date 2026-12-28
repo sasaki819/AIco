@@ -3,7 +3,7 @@ id: 20261227-010511-ticket-fix-guard-doctor-update-gaps
 title: ブランチガード・診断・更新処理などの既存不具合 14 件を修正する
 status: open
 created: 2026-12-27 01:05:11
-updated: 2026-12-29 03:30:02
+updated: 2026-12-29 03:41:31
 phase: drafting
 phase_status: working
 branch: feature/20261227-010511-ticket-fix-guard-doctor-update-gaps
@@ -63,6 +63,11 @@ adrs: []
 | `aico-review-recheck`（共通） | 比較基点に何を書くかと、2 回目以降の再確認の結果を追記するか上書きするかを書く。 |
 | `tests/test_user_guide.py` | 子を探すコマンドの末尾の `--` と、`06.skills.md` の `aico-ticket-start` にある削除前の確認が抜けた場合も、検出する。 |
 | スキルまたはガイド（共通） | 統合した後に手元に残るブランチの片付けを案内するか（いまは、導入先の運用に任せている）。 |
+| `aico-create-adr`（`pr-only`） | 作業ブランチに作成済みの ADR を、後から先に統合する場合の手順を書く。 |
+| `aico-ticket-close`（`local-update`） | 完了後に PR / MR で修正を求められた場合の手順を書く（いまは `pr-only` の場合だけを書いている）。 |
+| `aico-ticket-cancel`（`local-update`） | 着手済みのチケットを中止したときの、`## 変更ファイル` の扱いを書く。 |
+| `aico-ticket-status`・`aico-review`（共通） | 「統合ブランチとの差分」を、分岐した後の変更だけを比べる形（`git diff <統合ブランチ>...HEAD`）で明記する。直接比べると、統合ブランチだけにある別の作業の変更が混ざる。 |
+| `04.user-guide.md` 5 章 | `git worktree add` の例は、起票した直後に実行すると、作業ブランチがまだないため失敗する。ブランチも作る形（`-b`）に直す。 |
 
 ## AC（受け入れ条件）
 
