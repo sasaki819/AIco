@@ -60,7 +60,13 @@ reviewer: worker-high
 
 ## 修正内容
 
-<!-- 実施した修正の概要と関連コミットを記録する -->
+- **修正概要**：指摘の表の 4 か所に、自動テストを加えた。動作は変えていない。
+  - 書き込む前の確認：`test_other_scripts_stop_and_name_the_file` に、`--remove`（ID とパス）と `--set-null parent` の場合を加えた。
+  - 自己参照と親子の片側だけの記録が重なった場合：`test_self_reference_is_not_taken_for_another_parent`
+  - 書かれている値と同じ値の指定：`test_missing_references_stop_only_new_values`
+  - 管理ルートの名前に空白がある場合の案内：`test_command_can_be_run_as_shown_under_a_root_with_spaces`
+- **確認**：指摘の表にある 4 つの壊し方を写しで再現し、どれも検出することを確かめた。
+- **関連コミット**：`fa66866`
 
 ## 独立再確認結果
 

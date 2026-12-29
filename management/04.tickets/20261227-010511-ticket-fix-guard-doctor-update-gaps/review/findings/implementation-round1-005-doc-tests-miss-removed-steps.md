@@ -50,7 +50,13 @@ reviewer: worker-high
 
 ## 修正内容
 
-<!-- 実施した修正の概要と関連コミットを記録する -->
+- **修正概要**：`tests/test_user_guide.py` に、次の 4 つの検査を加えた。
+  - 子を探す前の `git fetch` が、`aico-ticket-close`・`aico-ticket-cancel`・`06.skills.md` にあること。
+  - ガイド 5 章で、`git worktree add` の例を、起票をコミットした後に実行すると書いていること。
+  - 引数のない `git fetch` は、「リモートがある場合は、先に `git fetch` する」と「`git fetch` するまで見つからない」の形だけで使うこと。
+  - 「手順 N」と書いた参照のうち、このチケットで書いた `aico-ticket-close`・`aico-ticket-cancel`・`aico-archive` の 9 か所が、意図した手順を指すこと。
+- **確認**：指摘の表にある 4 つの壊し方を写しで再現し、どれも検出することを確かめた。
+- **関連コミット**：`fa66866`
 
 ## 独立再確認結果
 

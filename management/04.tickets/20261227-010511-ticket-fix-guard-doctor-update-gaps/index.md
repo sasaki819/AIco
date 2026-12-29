@@ -3,9 +3,9 @@ id: 20261227-010511-ticket-fix-guard-doctor-update-gaps
 title: ブランチガード・診断・更新処理などの既存不具合を修正する
 status: in-progress
 created: 2026-12-27 01:05:11
-updated: 2026-12-29 22:22:57
+updated: 2026-12-29 23:01:47
 phase: implementation
-phase_status: fixing
+phase_status: re-reviewing
 branch: feature/20261227-010511-ticket-fix-guard-doctor-update-gaps
 parent: null
 children: []
@@ -101,7 +101,7 @@ adrs: []
 - [ ] 17：Runbook 実施記録に未解決のレビュー指摘が残っているとき、`update_frontmatter.py` が `done` への更新を拒否し、`doctor.py` が `ERROR` として検出すること。
 - [ ] 18：表の 4 つの場合に、原因とファイル名を示し、案内どおりにすると直ること。
 - [ ] 19：`local-update` で、作業中に統合ブランチで作成した記録へリンクするときは、先に統合ブランチを取り込む必要があることが、`aico-ticket-close` からわかること。
-- [ ] 20：表の 3 つの場合に、`install.py` が、どのファイルも変えずに、原因とファイル名を示して停止すること。案内どおりにすると導入できること。
+- [ ] 20：表の 3 つの場合に、`install.py` が、どのファイルも変えずに、原因とファイル名を示して停止すること。導入済みの場合を除き、案内どおりにすると導入できること。
 - [ ] 「改善の候補」のうち、このチケットで行う 6 件を反映すること。
 - [ ] 確定した動作に合わせて、仕様書（`docs/03.spec/`）とユーザーガイド（`docs/04.user-guide/`、および同期先の `template/management/01.manual/`）の関連箇所を更新すること。
 - [ ] 不具合 1〜20 のそれぞれについて、再発を検出する自動テストを追加し、Linux および Windows 11（管理者／通常権限）で全件通過し `tools/aico doctor --strict` が通ること。
@@ -120,9 +120,9 @@ adrs: []
 
 ## 現在地
 
-- **状況**：実装レビューの指摘 12 件（major 2・minor 10）をすべて採用し、修正している。`install.py` の不具合（20）も、合わせて直す
+- **状況**：実装レビューの指摘 12 件（major 2・minor 10）と、`install.py` の不具合（20）を直した。独立した再確認を行っている
 - **ブロッカー（確認待ち）**：なし
-- **次に取る行動**：修正と検証を終えた後、独立した再確認へ進む（[plan.md](plan.md) のステップ 6）
+- **次に取る行動**：再確認で未解決の指摘がなければ、Linux と Windows 11 での最終確認へ進む（[plan.md](plan.md) のステップ 7）
 
 ## 変更ファイル
 
