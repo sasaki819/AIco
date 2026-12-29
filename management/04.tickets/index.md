@@ -6,6 +6,8 @@
 
 | ID | タイトル | 状態 | フェーズ | 作業ブランチ | 親チケット | 更新日時 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| [20261229-115736-ticket-warn-stale-base-and-started-tickets](20261229-115736-ticket-warn-stale-base-and-started-tickets/index.md) | 変更ファイルの更新と状況確認で、古い統合ブランチ・別チケットの混入・着手済みを知らせる | open | drafting / working | feature/20261229-115736-ticket-warn-stale-base-and-started-tickets | - | 2026-12-29 11:57:36 |
+| [20261229-115736-ticket-fill-skill-procedure-gaps](20261229-115736-ticket-fill-skill-procedure-gaps/index.md) | スキルに書かれていない手順と案内 13 件を補う | open | drafting / working | feature/20261229-115736-ticket-fill-skill-procedure-gaps | - | 2026-12-29 11:57:36 |
 | [20261227-010511-ticket-fix-guard-doctor-update-gaps](20261227-010511-ticket-fix-guard-doctor-update-gaps/index.md) | ブランチガード・診断・更新処理などの既存不具合 14 件を修正する | open | drafting / working | feature/20261227-010511-ticket-fix-guard-doctor-update-gaps | - | 2026-12-29 03:41:31 |
 | [20261223-050409-ticket-docs-rebase-index-conflict-guide](20261223-050409-ticket-docs-rebase-index-conflict-guide/index.md) | 直接コミット型での rebase 一覧競合解消手順と本体 AGENTS.md 方針を追記する | open | drafting / working | feature/20261223-050409-ticket-docs-rebase-index-conflict-guide | - | 2026-12-29 03:30:02 |
 | [20261223-050409-ticket-dashboard-html-json-and-pages](20261223-050409-ticket-dashboard-html-json-and-pages/index.md) | Git 管理外 HTML ダッシュボード・AI 向け JSON 出力および Pages 公開例を追加する | open | drafting / working | feature/20261223-050409-ticket-dashboard-html-json-and-pages | - | 2026-12-29 03:30:02 |
