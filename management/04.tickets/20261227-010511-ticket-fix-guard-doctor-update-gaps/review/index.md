@@ -59,5 +59,6 @@
 | [implementation-round2-011-install-rejects-claude-md-without-final-newline](findings/implementation-round2-011-install-rejects-claude-md-without-final-newline.md) | install.py が、末尾に改行のない CLAUDE.md を「独自記述が含まれている」として止める | minor | done | 2026-12-30 00:22:37 |
 | [implementation-round3-001-unspecified-path-refs-treated-as-added](findings/implementation-round3-001-unspecified-path-refs-treated-as-added.md) | 指定していない参照がパスで書かれていると、新しく加えた参照として扱われ、相手の親を書き換えるか、更新が止まる | minor | open | 2026-12-30 00:21:40 |
 | [implementation-round3-002-tests-miss-ok-message-and-kept-paths](findings/implementation-round3-002-tests-miss-ok-message-and-kept-paths.md) | 読み込めない SKILL.md があるのに「正常」とも表示するなど、今回直した箇所の 4 通りの壊し方を自動テストが検出しない | minor | open | 2026-12-30 00:21:40 |
+| [implementation-round3-003-doctor-checks-other-skill-md-than-sync](findings/implementation-round3-003-doctor-checks-other-skill-md-than-sync.md) | スキルの本文ではない SKILL.md について、doctor.py が確かめる範囲が、同期の処理と違う | minor | open | 2026-12-30 00:36:05 |
 
 <!-- AICO:AUTO:END:findings -->
