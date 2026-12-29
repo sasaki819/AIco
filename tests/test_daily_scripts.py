@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
@@ -4262,6 +4263,14 @@ class TestRecordUpdates(_PolicyScriptsTestCase):
                 assert_id(record["path"], key, target)
                 # 同じ記録を、もう一度パスで指定しても変わらない
                 self.assertEqual(self._ok(repo, *command)["changed_files"], [])
+                # 以前の版でパスのまま書かれた参照も、同じパスを指定すれば ID に直る
+                self._set_line(repo / record["path"], key, target["path"] if flag == "--set" else f"[{target['path']}]")
+                self.assertEqual(self._ok(repo, *command)["data"]["updated_fields"][key], updated)
+                assert_id(record["path"], key, target)
+                if flag == "--add":  # 外すときも、パスで指定できる
+                    removed = self._ok(repo, *command[:3], "--remove", command[4])
+                    self.assertEqual(removed["data"]["updated_fields"][key], [])
+                    self._ok(repo, *command)
 
         with self.subTest("same record as an ID and as a path"):
             both = ("--discussion", disc["id"], "--discussion", disc["path"])
@@ -4274,6 +4283,59 @@ class TestRecordUpdates(_PolicyScriptsTestCase):
             self.assertEqual(self._refs(repo / child["path"], "adrs"), [adr["id"]])
         proc = run_script(repo, "doctor.py", "--json", clear_ci_env=True)
         self.assertEqual(parse_json_output(proc)["errors"], [], proc.stdout)
+
+    def test_missing_references_stop_only_new_values(self) -> None:
+        """実在しない参照や自己参照が書かれていても、同じ値の指定では停止しないこと。実在しない参照は、書かれている値のまま外せること。"""
+        repo = self._repo("local-update")
+        adr = self._create(repo, "adr", "a", "--status", "accepted")["path"]
+        self._ok(repo, "create_runbook.py", "--slug", "ops", "--title", "手順")
+        run = self._ok(repo, "create_runbook_record.py", "--runbook", "ops", "--slug", "run", "--title", "run")["path"]
+        update = "update_frontmatter.py"
+        for missing in ("20260101-000000-adr-x", "management/03.adr/20260101-000000-adr-x.md"):
+            with self.subTest(missing=missing):
+                self._set_line(repo / adr, "superseded_by", missing)
+                self._set_line(repo / run, "followups", f"[{missing}]")
+                for rel, flag in ((adr, "--set"), (run, "--add")):
+                    key = "superseded_by" if rel == adr else "followups"
+                    result = self._ok(repo, update, "--file", rel, flag, f"{key}={missing}", "--set", f"title={missing[:9]}")
+                    self.assertEqual(set(result["data"]["updated_fields"]) - {"updated"}, {"title"})
+                    before = snapshot_tree(repo)
+                    self.assertIn("見つかりません", self._ng(repo, update, "--file", rel, flag, f"{key}={missing}-other"))
+                    self.assertEqual(snapshot_tree(repo), before)
+                self._ok(repo, update, "--file", adr, "--set-null", "superseded_by")
+                self._ok(repo, update, "--file", run, "--remove", f"followups={missing}")
+                self.assertEqual(self._refs(repo / run, "followups"), [])
+        ticket = self._create(repo, "ticket", "t")
+        for flag, key, line in (("--set", "parent", "{}"), ("--add", "children", "[{}]")):
+            with self.subTest(key=key):
+                args = ("--file", ticket["path"], flag, f"{key}={ticket['id']}")
+                self.assertIn(f"自身を {key} に", self._ng(repo, update, *args))
+                self._set_line(repo / ticket["path"], key, line.format(ticket["id"]))
+                result = self._ok(repo, update, *args, "--set", f"title={key}")
+                self.assertEqual(set(result["data"]["updated_fields"]) - {"updated"}, {"title"})
+
+    def test_single_value_under_a_list_key_is_one_id(self) -> None:
+        """配列の項目に単一の値が書かれていても、相手の記録を更新するときに、その値を 1 つの ID として扱うこと。"""
+        repo = self._repo("local-update")
+        disc = self._create(repo, "discussion", "d")
+        old, new = (self._create(repo, "ticket", s) for s in ("old", "new"))
+        self._ok(repo, "create_runbook.py", "--slug", "ops", "--title", "手順")
+        run = self._ok(repo, "create_runbook_record.py", "--runbook", "ops", "--slug", "run", "--title", "run")
+        update, link = "update_frontmatter.py", f"discussions={disc['id']}"
+        self._ok(repo, update, "--file", old["path"], "--add", link)
+        followup = ("--followup-from", f"ops/{run['id']}")
+        # (スクリプト, 引数, 単一の値を書いておく記録, 項目, 実行した後の値)
+        for script, args, holder, key, expected in (
+            (update, ("--file", new["path"], "--add", link), disc, "tickets", [old["id"], new["id"]]),
+            (update, ("--file", old["path"], "--remove", link), disc, "tickets", []),
+            ("create_ticket.py", ("--slug", "n", "--title", "n", *followup), run, "followups", [old["id"], self.NEW]),
+            ("create_discussion.py", ("--slug", "n", "--title", "n", *followup), run, "followups", [old["id"], self.NEW]),
+        ):
+            with self.subTest(script=script, args=args):
+                self._set_line(repo / holder["path"], key, old["id"])
+                result = self._ok(repo, script, *args)
+                values = [result["id"] if v is self.NEW else v for v in expected]
+                self.assertEqual(self._refs(repo / holder["path"], key), values)
 
     def test_files_other_than_records_are_rejected(self) -> None:
         repo = self._repo("local-update")
@@ -4938,6 +5000,52 @@ class TestDoctorSelfReferences(_DoctorTestCase):
                         _, data = self._doctor(repo)
                         self.assertEqual(self._items(data, self.CAT6, "ERROR", "WARN"), [])
 
+    def test_self_reference_is_not_taken_for_another_parent(self) -> None:
+        """自己参照が重なっていても、片側だけの親子関係は、init --sync-refs で直せる欠落として案内すること。"""
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._base_repo(Path(td) / "proj")
+            ids, paths = self._relation_records(repo)
+            p1, p2, rel = ids["p1"], ids["p2"], paths["p1"].relative_to(repo).as_posix()
+            self._apply_relations(paths, {"p1": {"parent": p2, "children": f"[{p1}]"}})
+            _, data = self._doctor(repo)
+            self.assertEqual(
+                {e["message"]: e["remediation"] for e in self._items(data, self.CAT6, "ERROR", "WARN")},
+                {
+                    f"{rel}: children が自分自身を参照しています: {p1}": (
+                        f"tools/aico update_frontmatter --file {rel} --remove children={p1} を実行してください"
+                    ),
+                    f"{rel}: parent '{p2}' の children に '{p1}' が含まれていません": self.REM_MISSING,
+                },
+            )
+            for script, *args in (
+                ("update_frontmatter.py", "--file", rel, "--remove", f"children={p1}"),
+                ("init.py", "--sync-refs"),
+            ):
+                proc = run_script(repo, script, *args, clear_ci_env=True)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            _, data = self._doctor(repo)
+            self.assertEqual(self._items(data, self.CAT6, "ERROR", "WARN"), [])
+
+    def test_command_can_be_run_as_shown_under_a_root_with_spaces(self) -> None:
+        """管理ルートの名前に空白があっても、案内したコマンドを、そのまま実行できること。"""
+        with tempfile.TemporaryDirectory() as td:
+            root = "aico records"
+            repo = setup_installed_repo(Path(td) / "proj", tools="claude", management_root=root)
+            run = functools.partial(run_script, repo, management_root=root, clear_ci_env=True)
+            created = parse_json_output(run("create_ticket.py", "--slug", "t", "--title", "t", "--json"))
+            self._set_fields(repo / created["path"], parent=created["id"])
+
+            def shown() -> list[str]:
+                remediations = parse_json_output(run("doctor.py", "--json"))["data"]["remediations"]
+                return [fix for message, fix in remediations.items() if "自分自身を参照しています" in message]
+
+            (fix,) = shown()
+            tool, script, *args = shlex.split(fix.removesuffix(" を実行してください"))
+            self.assertEqual((tool, script), ("tools/aico", "update_frontmatter"))
+            proc = run(f"{script}.py", *args)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertEqual(shown(), [])
+
 
 class TestDoneWithUnresolvedFindings(_DoctorTestCase):
     """未解決の指摘が残る記録を完了にできず、すでに完了なら診断で検出すること（Spec 07 4.3 節、5.3 節）。"""
@@ -5256,16 +5364,17 @@ class TestDoctorUnreadableFiles(_DoctorTestCase):
         )
         agents.write_bytes(agents_raw)
 
-        rebuild = "CLAUDE.md を削除してから tools/aico sync_agents を実行してください"
+        rebuild = "必要な記述を AGENTS.md のマーカー外へ移し、CLAUDE.md を削除してから"
+        stopped = [f"CLAUDE.md: {issue} -> {rebuild}再実行してください"]
         for own_rules in (b"", b"# own rules\n"):
             with self.subTest(own_rules=own_rules):
                 claude.write_bytes(bom + claude_raw + own_rules)
-                (found,) = problems().items()
-                self.assertEqual(found[0], f"CLAUDE.md: {issue}")
-                self.assertTrue(found[1].endswith(rebuild), found)
+                self.assertEqual(
+                    problems(), {f"CLAUDE.md: {issue}": f"{rebuild} tools/aico sync_agents を実行してください"}
+                )
                 proc = run_script(repo, "sync_agents.py", "--json", clear_ci_env=True)
                 self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-                self.assertEqual(parse_json_output(proc)["errors"], [f"CLAUDE.md: {issue}"])
+                self.assertEqual(parse_json_output(proc)["errors"], stopped)
                 claude.unlink()
                 self.assertEqual(run_script(repo, "sync_agents.py", clear_ci_env=True).returncode, 0)
                 self.assertEqual(claude.read_bytes(), claude_raw)
@@ -5284,6 +5393,53 @@ class TestDoctorUnreadableFiles(_DoctorTestCase):
             {f"CLAUDE.md を削除せず保護しました（{issue}）": "CLAUDE.md の内容を確認し、不要であれば削除してください"},
         )
 
+        # claude を使う設定へ戻すときは、書き込む前に停止し、案内どおりにすると進められる
+        before = snapshot_tree(repo)
+        proc = run_script(repo, "init.py", "--tools", "claude", "--json", clear_ci_env=True)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertEqual(parse_json_output(proc)["errors"], stopped)
+        self.assertEqual(snapshot_tree(repo), before)
+        claude.unlink()
+        proc = run_script(repo, "init.py", "--tools", "claude", clear_ci_env=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(claude.read_bytes(), claude_raw)
+
+    def test_own_skill_left_unsynced_is_reported(self) -> None:
+        """SKILL.md を読み込めない独自スキルは、同期先の写しを残し、同期していないことを知らせること。"""
+        repo = self._copy("unsynced")
+        rel = self._files["own_skill"]
+        copy, other = (repo / ".claude" / "skills" / name / "SKILL.md" for name in ("own-skill", "aico-review"))
+        copied, other_raw = copy.read_bytes(), other.read_bytes()
+        self._break(repo / rel, "encoding")
+        other.unlink()  # ほかのスキルの同期は続ける
+        notice = f"同期できません: .claude/skills/own-skill/SKILL.md（{rel}: UTF-8 として読み込めません"
+
+        def sync(*args: str) -> tuple[int, dict[str, Any]]:
+            proc = run_script(repo, "sync_agents.py", "--json", *args, clear_ci_env=True)
+            return proc.returncode, parse_json_output(proc)
+
+        rc, data = sync("--check")
+        self.assertEqual((rc, len(data["errors"]), data["data"]["drift_count"]), (1, 2, 2), data)
+        self.assertIn("要作成／更新: .claude/skills/aico-review/SKILL.md", data["errors"])
+        self.assertTrue(data["errors"][-1].startswith(notice), data)
+        rc, data = sync()
+        self.assertEqual((rc, data["changed_files"]), (0, [".claude/skills/aico-review/SKILL.md"]), data)
+        (warning,) = data["warnings"]
+        self.assertTrue(warning.startswith(notice), data)
+        self.assertEqual((copy.read_bytes(), other.read_bytes()), (copied, other_raw))
+        text = run_script(repo, "sync_agents.py", clear_ci_env=True)
+        self.assertNotIn("最新", text.stdout)
+        self.assertIn(notice, text.stderr)
+
+        # 診断は、原因のファイルを 1 回だけ報告する
+        self.assertEqual(self._problems(self._doctor(repo)[1]), [(self.CAT4, "ERROR", rel)])
+        # スキルを同期しない場合は、知らせない
+        self.assertEqual(sync("--check", "--only", "workers")[0], 0)
+        path = repo / "management" / "aico-manifest.json"
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        path.write_text(json.dumps({**manifest, "tools": ["codex"]}, ensure_ascii=False), encoding="utf-8", newline="\n")
+        self.assertEqual((sync()[1]["warnings"], sync("--check")[0]), ([], 0))
+
     def test_unreadable_manifest_is_named(self) -> None:
         repo = self._copy("manifest")
         path = repo / "management" / "aico-manifest.json"
@@ -5300,6 +5456,12 @@ class TestDoctorUnreadableFiles(_DoctorTestCase):
     def test_other_scripts_stop_and_name_the_file(self) -> None:
         repo = self._copy("scripts")
         ticket = (repo / self._files["ticket"]).parent.name
+        adr = Path(self._files["adr"]).stem
+        parent, _ = self._create(repo, "create_ticket.py", "--slug", "p", "--title", "p")
+        linked = ("--file", self._files["ticket"], "--set", f"parent={parent}", "--add", f"adrs={adr}")
+        for script, *args in (("update_frontmatter.py", *linked), ("rebuild_indexes.py",)):
+            proc = run_script(repo, script, *args, clear_ci_env=True)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         for key, how in (("discussion", "syntax"), ("discussion", "encoding"), ("discussion", "bom"), ("finding", "syntax")):
             path = repo / self._files[key]
             original = path.read_bytes()
@@ -5310,6 +5472,9 @@ class TestDoctorUnreadableFiles(_DoctorTestCase):
                 ("create_ticket.py", "--slug", "x", "--title", "x", "--parent", ticket),
                 ("update_frontmatter.py", "--file", self._files[key], "--set", "title=改題"),
                 ("update_frontmatter.py", "--file", self._files["ticket"], "--add", "adrs=" + self._files["adr"]),
+                ("update_frontmatter.py", "--file", self._files["ticket"], "--remove", f"adrs={adr}"),
+                ("update_frontmatter.py", "--file", self._files["ticket"], "--remove", "adrs=" + self._files["adr"]),
+                ("update_frontmatter.py", "--file", self._files["ticket"], "--set-null", "parent"),
             ):
                 if key == "finding" and script != "rebuild_indexes.py" and self._files[key] not in args:
                     continue  # 指摘を読まない処理
@@ -6054,96 +6219,207 @@ class TestPolicyProcedures(_PolicyScriptsTestCase):
         self.assertRegex(git(repo, "show", f"develop:{child['path']}").stdout, r"(?m)^status: done$")
 
     def _check_archive_with_unmerged_references(self, policy: str) -> None:
-        """aico-archive に書かれたコマンドと確かめ方で、未統合のブランチが加えた参照だけを見つけられること。
+        """aico-archive の手順どおりに進めれば、未統合のブランチや、統合されたばかりのブランチがあっても、リンクが切れないこと。
 
-        そのブランチを統合してからアーカイブすればリンクが切れないことと、先にアーカイブして切れたリンクを、
-        書かれた直し方で解消できることも確かめる。
+        参照を加えたブランチと、対象記録そのものを変えたブランチを、書かれたコマンドと確かめ方で見つけられることと、
+        先にアーカイブして切れたリンクを、書かれた直し方で解消できることも確かめる。
         """
-        list_branches, find_references = self._written_git_commands("aico-archive")
+        list_branches, find_references, find_edits = self._written_git_commands("aico-archive")
         repo = self._repo(policy)
         other = self._share(repo)
         if policy == "pr-only":
             self._branch(repo, "chore/records")
         disc = self._ok(repo, "create_discussion.py", "--slug", "old", "--title", "旧議事録")
         self._set(repo, disc["path"], "status=done")
+        adr = self._ok(repo, "create_adr.py", "--slug", "decision", "--title", "決定")
+        self._set(repo, adr["path"], "status=accepted")
         if policy == "pr-only":
             self._integrate(repo, policy, "chore/records")
         else:
             self._ok(repo, "rebuild_indexes.py")
-            self._commit(repo, "docs: discussion")
-        link = f"\n- 議事録：[{disc['id']}](../../02.discussions/{disc['id']}.md)\n"
+            self._commit(repo, "docs: records")
+        to_disc = f"(../../02.discussions/{disc['id']}.md)"
 
         # 参照を加えて統合したブランチ（3 通り）と、未統合のブランチ（別の作業者が push したもの、手元だけにあるもの、
-        # 参照を加えていないもの）
+        # 参照を加えていないもの、対象記録にリンクを加えたもの）
         tickets: dict[str, dict[str, Any]] = {}
+
+        def complete(tree: Path, slug: str) -> None:
+            git(tree, "checkout", f"feature/{slug}")
+            self._set(tree, tickets[slug]["path"], "phase=closing", "phase_status=working")
+            self._complete(tree, tickets[slug])
+            self._commit(tree, f"docs: complete {slug}")
+
         for how in ("merge", "squash", "rebase"):
             tickets[how], branch = self._start_ticket(repo, policy, how)
-            self._append(repo / tickets[how]["path"], link)
-            self._set(repo, tickets[how]["path"], "phase=closing", "phase_status=working")
-            self._complete(repo, tickets[how])
-            self._commit(repo, f"docs: {how}")
+            self._append(repo / tickets[how]["path"], f"\n- 議事録：[{disc['id']}]{to_disc}\n")
+            complete(repo, how)
             git(repo, "push", "origin", "develop")
             self._integrate_by_pull_request(repo, other, branch, how)
-        for slug, tree, added in (("theirs", other, link), ("mine", repo, link), ("unrelated", repo, "")):
+        for slug, tree in (("theirs", other), ("mine", repo), ("unrelated", repo)):
             tickets[slug], branch = self._start_ticket(tree, policy, slug)
-            self._append(tree / tickets[slug]["path"], added)
+            if slug != "unrelated":
+                self._append(tree / tickets[slug]["path"], f"\n- 議事録：[{disc['id']}]{to_disc}\n")
             self._commit(tree, f"docs: {slug}")
-            git(other, "push", "origin", "develop")  # local-update では、起票を先に共有する
-            git(repo, "checkout", "develop")
-            git(repo, "pull", "--ff-only")
+            git(tree, "push", "origin", "develop")  # local-update では、起票を先に共有する
+            for each in (repo, other):
+                git(each, "checkout", "develop")
+                git(each, "pull", "--ff-only")
         git(other, "push", "origin", "feature/theirs")
+        self._branch(repo, "docs/edits")
+        self._append(repo / disc["path"], f"\n- [決定](../03.adr/{adr['id']}.md)\n")
+        self._commit(repo, "docs: edits")
+        archive_branch = "develop" if policy == "local-update" else "chore/archive"
+        git(repo, "checkout", "develop")
         if policy == "pr-only":
-            self._branch(repo, "chore/archive")
-        else:
-            git(repo, "checkout", "develop")
+            self._branch(repo, archive_branch)
 
-        def find() -> set[str]:
-            values = {"記録ID": disc["id"], "管理ルート": "management"}
+        def find(command: str) -> set[str]:
+            values = {"記録ID": disc["id"], "管理ルート": "management", "対象記録のパス": disc["path"]}
             branches = self._run_written(repo, list_branches, {})
-            return {b for b in branches if self._run_written(repo, find_references, {**values, "ブランチ": b})}
+            return {b for b in branches if self._run_written(repo, command, {**values, "ブランチ": b})}
+
+        def refresh() -> None:
+            """手順 1：アーカイブを実行するブランチを最新にする。"""
+            git(repo, "fetch")
+            if policy == "local-update":
+                git(repo, "pull", "--ff-only")
+            else:
+                git(repo, "fetch", "origin", "develop:develop")
+                git(repo, "merge", "--no-edit", "develop")
+
+        pull_requests: set[str] = set()  # 統合済みの PR / MR（チケットのないブランチは、PR / MR 一覧で確かめる）
 
         def is_integrated(branch: str) -> bool:
-            """統合ブランチにある、そのブランチのチケットの status が done / cancelled か。"""
-            shown = run_cmd(["git", "show", f"develop:{tickets[branch.rsplit('/', 1)[1]]['path']}"], repo)
-            return shown.returncode == 0 and re.search(r"(?m)^status: (?:done|cancelled)$", shown.stdout) is not None
+            name = branch.removeprefix("origin/")
+            if name in pull_requests:
+                return True
+            tkt = tickets.get(name.removeprefix("feature/"))
+            shown = tkt and run_cmd(["git", "show", f"develop:{tkt['path']}"], repo)
+            return bool(shown) and re.search(r"(?m)^status: (?:done|cancelled)$", shown.stdout) is not None
 
         rewritten = {f"{remote}feature/{how}" for remote in ("", "origin/") for how in ("squash", "rebase")}
-        self.assertEqual(find(), {*rewritten, "feature/mine"})
-        git(repo, "fetch")
-        found = find()
-        self.assertEqual(found, {*rewritten, "feature/mine", "origin/feature/theirs"})
-        unmerged = {b for b in found if not is_integrated(b)}
-        self.assertEqual(unmerged, {"feature/mine", "origin/feature/theirs"})
+        self.assertEqual(find(find_references), {*rewritten, "feature/mine"})  # git fetch するまで、theirs は見つからない
+        refresh()
+        self.assertEqual(find(find_references), {*rewritten, "feature/mine", "origin/feature/theirs"})
+        self.assertEqual(find(find_edits), {"docs/edits"})
+        unmerged = {b for b in find(find_references) | find(find_edits) if not is_integrated(b)}
+        self.assertEqual(unmerged, {"feature/mine", "origin/feature/theirs", "docs/edits"})
 
-        # 未統合のブランチを統合してからアーカイブすると、リンクは切れない
-        ordered = repo.parent / "ordered"
-        shutil.copytree(repo, ordered, symlinks=True)
-        for branch in sorted(unmerged):
-            self._merge(ordered, branch)
+        # 先にアーカイブすると、統合した後にリンクが切れる。書かれた直し方で解消する
+        early = repo.parent / "early"
+        shutil.copytree(repo, early, symlinks=True)
+        moved = early / self._ok(early, "archive_record.py", "--target", disc["id"])["path"]
+        self._commit(early, "docs: archive")
         if policy == "pr-only":
-            git(ordered, "checkout", "chore/archive")
-            git(ordered, "merge", "--ff-only", "develop")
-        self._ok(ordered, "archive_record.py", "--target", disc["id"])
-        self._assert_doctor_strict(ordered)
+            self._merge(early, archive_branch)
+        for branch, path, old, new in (
+            ("feature/mine", early / tickets["mine"]["path"], to_disc, to_disc.replace("discussions/", "discussions/archived/")),
+            ("docs/edits", moved, f"(../03.adr/{adr['id']}.md)", f"(../../03.adr/{adr['id']}.md)"),
+        ):
+            if policy == "pr-only":  # PR / MR を出す前に、最新の統合ブランチを取り込み、そのブランチで直す
+                git(early, "checkout", branch)
+                self._assert_doctor_strict(early)  # 取り込むまでは、リンクが切れることがわからない
+                git(early, "merge", "--no-edit", "develop")
+            else:
+                self._merge(early, branch)
+                self._ok(early, "rebuild_indexes.py")
+            self.assertIn(f"リンク先が存在しません: {old.strip('()')}", self._doctor_errors(early))
+            self._replace(path, old, new)
+            self._assert_doctor_strict(early)
+            self._commit(early, f"docs: fix the link of {branch}")
+            if policy == "pr-only":
+                self._merge(early, branch)
+                self._assert_clean_after_merge(early)
 
-        # 先にアーカイブすると、統合した後にリンクが切れる。リンク先を archived/ のパスに直すと解消する
-        self._ok(repo, "archive_record.py", "--target", disc["id"])
-        self._commit(repo, "docs: archive")
-        if policy == "pr-only":
-            self._merge(repo, "chore/archive")
-        self._merge(repo, "feature/mine")
+        # 未統合のブランチを、別の作業者が統合した。手元は、まだ古い
+        for slug, tree in (("mine", repo), ("theirs", other)):
+            complete(tree, slug)
+            git(tree, "push", "origin", f"feature/{slug}")
+        git(repo, "push", "origin", "docs/edits")
+        git(repo, "checkout", archive_branch)
+        git(other, "checkout", "develop")
+        git(other, "fetch")
+        for branch in ("feature/mine", "feature/theirs", "docs/edits"):
+            git(other, "merge", "--squash", f"origin/{branch}")
+            self._commit(other, f"feat: {branch}")
+            pull_requests.add(branch)
         if policy == "local-update":
-            self._ok(repo, "rebuild_indexes.py")
-        self.assertIn(f"02.discussions/{disc['id']}.md", self._doctor_errors(repo))
-        mine = repo / tickets["mine"]["path"]
-        self._replace(mine, f"(../../02.discussions/{disc['id']}.md)", f"(../../02.discussions/archived/{disc['id']}.md)")
-        self._assert_doctor_strict(repo)
+            self._ok(other, "rebuild_indexes.py")
+            self._commit(other, "docs: rebuild indexes")
+        git(other, "push", "origin", "develop")
+
+        # 管理用ブランチへ統合ブランチを取り込まずにアーカイブすると、統合されたばかりの参照が切れる
+        if policy == "pr-only":
+            stale = repo.parent / "stale"
+            shutil.copytree(repo, stale, symlinks=True)
+            git(stale, "fetch", "origin", "develop:develop")
+            self._ok(stale, "archive_record.py", "--target", disc["id"])
+            self._assert_doctor_strict(stale)
+            self._commit(stale, "docs: archive")
+            self._merge(stale, archive_branch)
+            self.assertIn(f"リンク先が存在しません: {to_disc.strip('()')}", self._doctor_errors(stale))
+
+        # 手順 1 からやり直してアーカイブすると、リンクは切れない
+        refresh()
+        self.assertEqual({b for b in find(find_references) | find(find_edits) if not is_integrated(b)}, set())
+        self._ok(repo, "archive_record.py", "--target", disc["id"])
+        if policy == "pr-only":
+            self._integrate(repo, policy, archive_branch)
+        else:
+            self._commit(repo, "docs: archive")
+            self._assert_clean_after_merge(repo)
 
     def test_local_update_archive_with_unmerged_references(self) -> None:
         self._check_archive_with_unmerged_references("local-update")
 
     def test_pr_only_archive_with_unmerged_references(self) -> None:
         self._check_archive_with_unmerged_references("pr-only")
+
+    def test_local_update_cancel_is_reflected_without_broken_links_or_lost_references(self) -> None:
+        """作業中に、統合ブランチで参照の追加とアーカイブがあったチケットの中止を、書かれた確かめ方と直し方で反映できること。"""
+        repo = self._repo("local-update")
+        disc = self._ok(repo, "create_discussion.py", "--slug", "old", "--title", "旧議事録")
+        self._set(repo, disc["path"], "status=done")
+        self._ok(repo, "rebuild_indexes.py")
+        self._commit(repo, "docs: discussion")
+        tkt, branch = self._start_ticket(repo, "local-update", "work")
+        to_disc = f"(../../02.discussions/{disc['id']}.md)"
+        self._append(repo / tkt["path"], f"\n- 議事録：[{disc['id']}]{to_disc}\n")
+        self._commit(repo, "docs: work")
+
+        git(repo, "checkout", "develop")
+        adr = self._ok(repo, "create_adr.py", "--slug", "decision", "--title", "決定", "--ticket", tkt["id"])
+        self._set(repo, adr["path"], "status=accepted")
+        self._ok(repo, "archive_record.py", "--target", disc["id"])
+        self._commit(repo, "docs: adr and archive")
+        self._assert_doctor_strict(repo)
+
+        git(repo, "checkout", branch)
+        self._set(repo, tkt["path"], "status=cancelled")
+        self._set_updated(repo, "2026-01-01 00:00:00", tkt)
+        self._commit(repo, "docs: cancel")
+        git(repo, "checkout", "develop")
+        for how in ("merge", "records"):
+            with self.subTest(how):
+                work = repo.parent / how
+                shutil.copytree(repo, work, symlinks=True)
+                if how == "merge":
+                    self._merge(work, branch)
+                else:  # 記録のみ取り込む
+                    git(work, "checkout", branch, "--", Path(tkt["path"]).parent.as_posix())
+                errors = self._doctor_errors(work)
+                self.assertIn(f"リンク先が存在しません: {to_disc.strip('()')}", errors)
+                lost = f"チケット '{tkt['id']}' の adrs に '{adr['id']}' が含まれていません"
+                self.assertEqual(lost in errors, how == "records", errors)
+
+                self._replace(work / tkt["path"], to_disc, to_disc.replace("discussions/", "discussions/archived/"))
+                if how == "records":
+                    self._ok(work, "update_frontmatter.py", "--file", tkt["path"], "--add", f"adrs={adr['id']}")
+                self._ok(work, "rebuild_indexes.py")  # --add で更新日時が変わるため、直した後に再生成する
+                self._assert_doctor_strict(work)
+                self._assert_axes(work, tkt["path"], "cancelled", "planning", "working")
+                self.assertEqual(self._refs(work / tkt["path"], "adrs"), [adr["id"]])
 
     # ------------------------------------------------ 作業中の ADR と、区切って閉じる場合
 

@@ -253,6 +253,11 @@ SHARED_RULES = {
         (SPEC_SKILLS, "#### `aico-ticket-close`", r"`children` だけに頼らず、`parent` に本チケットのIDを持つ記録を探して確かめる（探し方は `aico-ticket-cancel` と同じ）"),
         (SPEC_SKILLS, "#### `aico-ticket-cancel`", r"`children` だけに頼らず、`parent` に本チケットのIDを持つ記録を、次の2つのコマンドの両方で探す"),
     ),
+    "子を探す前に、リモートがあれば git fetch する。別の clone から push された子は、それまで見つからない（両方の統合ポリシー）": (
+        ("aico-ticket-close", "### 1. 作業ブランチ側（クロージング準備）", r"子の有無\*\*：.*リモートがある場合は、先に `git fetch` する"),
+        ("aico-ticket-cancel", "### 1. 中止確定", r"2 つ目は、すべてのブランチを調べる。.*リモートがある場合は、先に `git fetch` する"),
+        (SPEC_SKILLS, "#### `aico-ticket-cancel`", r"すべてのブランチ：.*リモートがある場合は、先に `git fetch` する"),
+    ),
     "親チケットを完了するときの子の結果は、最新の統合ブランチの記録で確かめる（両方の統合ポリシー）": (
         ("aico-ticket-close", "### 1. 作業ブランチ側（クロージング準備）", r"子の結果\*\*：最新の統合ブランチの記録で確かめる"),
         (SPEC_SKILLS, "#### `aico-ticket-close`", r"子の結果は、最新の統合ブランチの記録で確かめる"),
@@ -404,23 +409,46 @@ SHARED_RULES = {
         (SPEC_BRANCHING, "### 3.1. 直接コミット型（`local-update`）", r"作業中に統合ブランチで作成した記録（ADR・子チケットなど）へリンクする場合は、先に、途中の変更をコミットして、作業ブランチへ統合ブランチを取り込む"),
         (SPEC_SKILLS, "#### `aico-ticket-close`", r"`local-update` で、作業中に統合ブランチで作成した記録（ADR・子チケットなど）へリンクする場合は、先に、作業ブランチへ統合ブランチを取り込む"),
     ),
+    "競合の解消は、統合している途中に行い、一覧の再生成とリンクの確認は、統合した後に行う（local-update）": tuple(
+        (doc, heading, pattern)
+        for doc, heading in (("aico-ticket-close", "## 前提条件"), (SPEC_SKILLS, "#### `aico-ticket-close`"))
+        for pattern in (
+            r"競合の解消.*：作業ブランチを統合している途中、または、作業ブランチへ統合ブランチを取り込んでいる途中であること",
+            r"一覧の再生成と、リンクの確認.*：対象チケットがすでに.*マージされ、? ?`status: done`（または `cancelled`）であること",
+        )
+    ),
     "統合を案内するときに、競合の直し方の場所も示す（local-update）": (
         ("aico-ticket-close", "### 1. 作業ブランチ側（クロージング準備）", r"競合した場合は、「2\. 統合ブランチ側」の手順 1 のとおり解消する"),
     ),
-    "アーカイブする前に、未統合のブランチが加えた参照を確かめ、あれば、そのブランチを先に統合する": tuple(
+    "アーカイブする前に、実行するブランチを最新にする（pr-only では、管理用ブランチへ統合ブランチも取り込む）": tuple(
         (doc, heading, pattern)
         for doc, heading in (("aico-archive", "## 手順"), (SPEC_SKILLS, "#### `aico-archive`"))
         for pattern in (
-            r"未統合のブランチが、対象記録への参照を加えていないかを確かめる",
-            r"リモートがある場合は、先に `git fetch` する",
+            r"^ *1\. アーカイブを実行するブランチを最新にする",
+            r"リモートがある場合は、先に `git fetch` する。.*続けて、ローカルの統合ブランチを最新にする",
+            r"`pr-only` では、さらに、統合ブランチを管理用ブランチへ取り込む",
+        )
+    ),
+    "アーカイブする前に、参照を加えたか対象記録を変えた未統合のブランチを探し、あれば、先に統合して最初からやり直す": tuple(
+        (doc, heading, pattern)
+        for doc, heading in (("aico-archive", "## 手順"), (SPEC_SKILLS, "#### `aico-archive`"))
+        for pattern in (
+            r"^ *2\. 未統合のブランチが、対象記録への参照を加えていないか、対象記録そのものを変えていないかを確かめる",
             r"見つかったブランチが統合済みであれば除く。.*`status`（`done` / `cancelled`）か、PR / MR 一覧で確かめる",
-            r"未統合のブランチが参照を加えていれば、そのブランチを統合してからアーカイブする",
+            r"未統合のブランチが参照を加えているか、対象記録を変えていれば、そのブランチを統合し、手順 ?1 ?からやり直す",
             r"作業中でまだ統合できない場合は、完了を待つか、先にアーカイブして後で直すかを、人間に確認する",
         )
     ),
-    "先にアーカイブして切れたリンクは、リンク先を archived/ のパスに直す": tuple(
-        (doc, heading, r"`doctor\.py` がリンク切れを `ERROR` で示す。リンク先を `archived/` のパスに直す")
+    "先にアーカイブして切れたリンクは、リンク先を archived/ のパスにするか、../ を加えて直す。pr-only では、PR / MR を出す前に直す": tuple(
+        (doc, heading, pattern)
         for doc, heading in (("aico-archive", "## 手順"), (SPEC_SKILLS, "#### `aico-archive`"))
+        for pattern in (
+            r"対象記録へのリンク\*\*：リンク先を `archived/` のパスに直す",
+            r"対象記録に書かれたリンク\*\*：記録が ?1 ?階層深くなったため、リンク先に `\.\./` を ?1 ?つ加える",
+            r"`local-update` では、統合した後に、統合ブランチで直す。"
+            r"`pr-only` では、PR / MR を出す前に、最新の統合ブランチを取り込み、そのブランチで直す",
+            r"統合した後に気づいた場合は、管理用ブランチで直す",
+        )
     ),
     "作業ブランチを統合した後に、リンク切れがないことを確かめ、archived/ のパスに直す（local-update）": tuple(
         (doc, heading, r"`doctor\.py` で、リンク切れがないことを確かめる。.*リンク先を `archived/` のパスに直す")
@@ -428,6 +456,37 @@ SHARED_RULES = {
             ("aico-ticket-close", "### 2. 統合ブランチ側（統合と一覧再生成、`local-update` のみ）"),
             (SPEC_SKILLS, "#### `aico-ticket-close`"),
         )
+    ),
+    "PR / MR を出す前に、最新の統合ブランチを取り込み、リンク切れがないことを確かめる。統合した後に気づいたら、管理用ブランチで直す（pr-only）": (
+        ("aico-ticket-close", "### 1. 作業ブランチ側（クロージング準備）", r"\*\*`pr-only`\*\*：コミットした後、PR / MR を出す前に、最新の統合ブランチを作業ブランチへ取り込み、`doctor\.py` で、リンク切れがないことを確かめる"),
+        ("aico-ticket-close", "### 1. 作業ブランチ側（クロージング準備）", r"切れていれば、リンク先を `archived/` のパスに直してコミットする。統合した後に気づいた場合は、管理用ブランチで直す"),
+        ("aico-ticket-cancel", "### 1. 中止確定", r"\*\*`pr-only`\*\*：.*PR / MR を出す前に、.*最新の統合ブランチを取り込み、リンク切れがないことを確かめる"),
+        (POLICY_BRANCHING, "#### PR 型（`pr-only`）", r"^\| \*\*管理用ブランチ\*\* \|[^|]*統合した後に見つかった、記録のリンク切れの修正"),
+        (SPEC_BRANCHING, "#### 基本形（1 PR 完結）", r"PR / MR を出す前に、最新の統合ブランチを作業ブランチへ取り込み、`doctor\.py` で、リンク切れがないことを確かめる"),
+        (SPEC_BRANCHING, "#### 基本形（1 PR 完結）", r"統合した後に気づいた場合は、管理用ブランチで直し"),
+        (SPEC_BRANCHING, "#### 中止", r"PR / MR を出す前に、基本形の手順5と同じく、最新の統合ブランチを取り込み、リンク切れがないことを確かめる"),
+        (SPEC_SKILLS, "#### `aico-ticket-close`", r"`pr-only` では、コミットした後、PR / MR を出す前に、最新の統合ブランチを作業ブランチへ取り込み、`doctor\.py` で、リンク切れがないことを確かめる"),
+        (SPEC_SKILLS, "#### `aico-ticket-cancel`", r"PR / MR を出す前に、`aico-ticket-close` と同じく、最新の統合ブランチを取り込み、リンク切れがないことを確かめる"),
+        (GUIDE_PR_ONLY, "### Step 3：完了を確定して PR / MR を出す", r"最新の統合ブランチを取り込んで確かめてから push し"),
+        (GUIDE_PR_ONLY, "### Step 3：完了を確定して PR / MR を出す", r"git pull --ff-only\n[\s\S]*git merge main\ntools/aico doctor\n\ngit push -u origin HEAD$"),
+        (GUIDE_PR_ONLY, "### Step 3：完了を確定して PR / MR を出す", r"リンク先を `archived/` のパスに直してコミットします。統合した後に気づいた場合は、管理用ブランチで直します"),
+        (GUIDE_PR_ONLY, "## 7. チケットを中止する", r"PR / MR を出す前に、4 章の Step 3 と同じく、最新の統合ブランチを取り込み"),
+    ),
+    "中止を統合ブランチへ反映した後に、リンク切れと、片側だけの相互参照がないことを確かめて直す（local-update）": tuple(
+        (doc, heading, pattern)
+        for doc, heading in (
+            ("aico-ticket-cancel", "### 2. 統合ブランチ側（反映後の確認と一覧再生成、`local-update` のみ）"),
+            (SPEC_SKILLS, "#### `aico-ticket-cancel`"),
+        )
+        for pattern in (
+            r"`doctor\.py` で、リンク切れと、片側だけの相互参照がないことを確かめる",
+            r"リンク切れ\*\*：.*リンク先を `archived/` のパスに直す",
+            r"片側だけの相互参照\*\*：記録のみ取り込んだときに、.*消えた ?ID ?を、`update_frontmatter\.py --add` で加え直す",
+        )
+    ),
+    "中止を統合ブランチへ反映するときの競合は、完了を統合するときと同じ方法で解消する（local-update）": (
+        ("aico-ticket-cancel", "### 1. 中止確定", r"\*\*`local-update`\*\*：.*競合した場合は、`aico-ticket-close` の「2\. 統合ブランチ側」の手順 1 のとおり解消する"),
+        (SPEC_SKILLS, "#### `aico-ticket-cancel`", r"競合した場合は、`04`章3\.1節に従って解消する"),
     ),
     "手順書を改訂したときは、本文を直した後に、updated を現在日時にする": tuple(
         (doc, heading, r"改訂時は、本文を直した後に、`update_frontmatter\.py[^`]*` で `updated` を現在日時にする")
@@ -1311,8 +1370,9 @@ class TestIntegrationPolicyDocs(unittest.TestCase):
     def test_integration_branch_is_updated_only_by_commands_that_stop_on_divergence(self) -> None:
         """統合ブランチを最新にするコマンドが、どの文書でも、リモートと分岐していれば止まる形であること。
 
-        引数のない `git fetch` は、手元の統合ブランチを変えない。ほかのブランチを探す前に行う場合だけに使い、最新にする手順には使わない。
+        引数のない `git fetch` は、手元の統合ブランチを変えない。ほかのブランチを探す前に行う、下の形の文だけに使う。
         """
+        before_search = re.compile(r"リモートがある場合は、先に `git fetch` する|`git fetch` するまで見つからない")
         stops = re.compile(r"git pull --ff-only(?![\w-])|git fetch origin ([^\s:`]+):\1(?![\w-])")
         forced = re.compile(r" (?:--force|-f)(?![\w-])")
         paths = [REPO_ROOT / AGENTS_MD, REPO_ROOT / "README.md", *_distributed_skills().values()]
@@ -1324,8 +1384,7 @@ class TestIntegrationPolicyDocs(unittest.TestCase):
             for no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
             # CI で統合ブランチの参照だけを取得する説明と、タグの衝突の説明は対象外
             if not re.search(r"refs/remotes/|タグ上書き", line)
-            for m in re.finditer(r"git (?:pull|fetch|reset --hard)(?![\w-])[^`]*", line)
-            if m.group(0) != "git fetch" or "最新" in line
+            for m in re.finditer(r"git (?:pull|fetch|reset --hard)(?![\w-])[^`]*", before_search.sub("", line))
         ]
         self.assertGreater(len(commands), 10)
         self.assertEqual([c for c in commands if not stops.match(c[1]) or forced.search(c[1])], [])
@@ -1367,6 +1426,12 @@ class TestIntegrationPolicyDocs(unittest.TestCase):
         ]
         self.assertGreaterEqual(len(commands), 2)
         self.assertEqual([c for c in commands if not re.fullmatch(r"git worktree add -b \S+ \.\./\S+ main", c)], [])
+        # 起票をコミットする前に実行すると、新しい作業フォルダに、チケットの記録が入らない
+        self._assert_in_order(
+            _section((REPO_ROOT / GUIDE_COMMON).read_text(encoding="utf-8"), "## 5. 並列運用と `git worktree` の実践（任意）"),
+            "直接コミット型では、統合ブランチで起票をコミットした後に、次の例のとおり実行してください",
+            "git worktree add -b ",
+        )
 
     def test_shared_rule_checker_rejects_negated_statements(self) -> None:
         """上の検査が、要となる語を残したまま後ろで否定した文を、同じ決まりとみなさないこと。"""
@@ -1511,7 +1576,7 @@ class TestIntegrationPolicyDocs(unittest.TestCase):
         )
 
     def test_search_commands_in_skills_match_spec(self) -> None:
-        """子と、未統合のブランチが加えた参照を探すコマンドが、スキルと仕様書で同じであること（末尾の `--` も含む）。
+        """子と、アーカイブの前に統合するブランチを探すコマンドが、スキルと仕様書で同じであること（末尾の `--` も含む）。
 
         コマンドの動作は、test_daily_scripts.py の TestPolicyProcedures で、スキルに書いたとおりに実行して検査する。
         """
@@ -1522,6 +1587,7 @@ class TestIntegrationPolicyDocs(unittest.TestCase):
         references = [
             "git branch -a --format='%(refname:short)' --no-merged HEAD",
             "git diff --name-only -G'<記録ID>' HEAD...<ブランチ> -- <管理ルート>",
+            "git diff --name-only HEAD...<ブランチ> -- <対象記録のパス>",
         ]
         spec = (REPO_ROOT / SPEC_SKILLS).read_text(encoding="utf-8")
         for skill, commands in (
@@ -1536,6 +1602,54 @@ class TestIntegrationPolicyDocs(unittest.TestCase):
                 if skill != "aico-ticket-close":  # 仕様書では、探し方を aico-ticket-cancel にまとめている
                     written = re.findall(r"`(git (?:grep|branch|diff) [^`]+)`", _section(spec, f"#### `{skill}`"))
                     self.assertEqual(written, commands)
+
+    def test_step_numbers_point_to_the_intended_steps(self) -> None:
+        """「手順 N」と書いた箇所が、意図した手順を指していること（手順を加えたり並べ替えたりしたときの直し忘れを見つける）。"""
+
+        def steps(text: str, heading: str) -> dict[str, str]:
+            """番号付きの手順を、{番号: 子項目を含む全文} で返す。"""
+            parts = re.split(r"^(\d+)\. ", _section(text, heading), flags=re.MULTILINE)
+            return dict(zip(parts[1::2], parts[2::2]))
+
+        close, cancel, archive = (self.skills[name] for name in ("aico-ticket-close", "aico-ticket-cancel", "aico-archive"))
+        prepare = steps(close, "### 1. 作業ブランチ側（クロージング準備）")
+        integrate = steps(close, "### 2. 統合ブランチ側（統合と一覧再生成、`local-update` のみ）")
+        conflict = r"競合した場合は、項目ごとに、次のとおり解消する"
+        after = (r"`rebuild_indexes\.py` を実行", r"`doctor\.py` で、リンク切れがないことを確かめる")
+        for text, reference, count, target, topics in (
+            # 参照を書いた文書, 参照の文, 参照の数, 参照先の手順, 参照先に必要な記述（番号ごと）
+            (
+                close + cancel,
+                r"競合した場合[はも]、(?:`aico-ticket-close` の)?「2\. 統合ブランチ側」の手順 (\d) のとおり解消する",
+                3,
+                integrate,
+                (conflict,),
+            ),
+            (close, r"手順 (\d)（競合の解消）", 1, integrate, (conflict,)),
+            (close, r"手順 (\d)・(\d)（一覧の再生成と、リンクの確認）", 1, integrate, after),
+            (close, r"一覧の鮮度の警告とリンク切れは、この後の手順 (\d)・(\d) で直す", 1, integrate, after),
+            (
+                cancel,
+                r"「1\. 作業ブランチ側（クロージング準備）」の手順 (\d) と同じく、最新の統合ブランチを取り込み",
+                1,
+                prepare,
+                (r"PR / MR を出す前に、最新の統合ブランチを作業ブランチへ取り込み",),
+            ),
+            (
+                cancel,
+                r"一覧の鮮度の警告は、手順 (\d) で直す",
+                1,
+                steps(cancel, "### 2. 統合ブランチ側（反映後の確認と一覧再生成、`local-update` のみ）"),
+                (r"`rebuild_indexes\.py` を実行",),
+            ),
+            (archive, r"手順 (\d) からやり直す", 1, steps(archive, "## 手順"), (r"^アーカイブを実行するブランチを最新にする",)),
+        ):
+            found = [m.groups() for m in re.finditer(reference, text)]
+            with self.subTest(reference=reference):
+                self.assertEqual(len(found), count)
+                for numbers in found:
+                    for number, topic in zip(numbers, topics, strict=True):
+                        self.assertRegex(target.get(number, ""), topic, f"手順 {number}")
 
     def test_runbook_completion_table_matches_spec(self) -> None:
         """完了条件の結果と status の対応が、スキルと仕様書で同じであること。"""

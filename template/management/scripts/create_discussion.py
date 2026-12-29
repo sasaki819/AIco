@@ -22,7 +22,7 @@ from _lib.fs import ensure_not_exists, write_text_atomic
 from _lib.manifest import resolve_context
 from _lib.naming import argparse_slug, argparse_title, format_id_datetime, format_timestamp, now_local
 from _lib.templates import render_template
-from _lib.validation import require_integration_branch, resolve_target, rewrite_record
+from _lib.validation import ref_ids, require_integration_branch, resolve_target, rewrite_record
 
 
 def main() -> int:
@@ -77,7 +77,7 @@ def main() -> int:
 
     if followup_rec is not None:
         new_data = dict(followup_rec.data)
-        fups = list(new_data.get("followups") or [])
+        fups = ref_ids(new_data.get("followups"))
         if rec_id not in fups:
             fups.append(rec_id)
             new_data["followups"] = fups

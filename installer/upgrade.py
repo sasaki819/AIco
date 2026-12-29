@@ -1332,6 +1332,18 @@ def _run_upgrade(
     agents_err = _validate_utf8_file(agents_dst, repo_root, reject_bom=False)
     if agents_err:
         raise UpgradeError(f"{agents_err} -> {ENCODING_FIX}")
+    # sync_agents.py refuses to replace the same CLAUDE.md, but only in step 4, after the other files are replaced
+    claude_dst = repo_root / "CLAUDE.md"
+    cur_tools = cur_manifest.get("tools")
+    if isinstance(cur_tools, list) and "claude" in cur_tools and claude_dst.is_file():
+        claude_err = _validate_utf8_file(claude_dst, repo_root, reject_bom=True)
+        if not claude_err and claude_dst.read_text(encoding="utf-8").strip() != "@AGENTS.md":
+            claude_err = "CLAUDE.md: '@AGENTS.md' 以外の独自記述が含まれています"
+        if claude_err:
+            raise UpgradeError(
+                f"{claude_err} -> 必要な記述を AGENTS.md のマーカー外へ移し、CLAUDE.md を削除してコミットしてから "
+                "tools/aico update を実行してください"
+            )
     new_block = _extract_managed_block((template_dir / "AGENTS.md").read_text(encoding="utf-8"))
     new_agents = _replace_managed_block(agents_dst.read_text(encoding="utf-8"), new_block)
     if _write_text_atomic(agents_dst, new_agents, dry_run=dry_run):

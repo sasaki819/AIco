@@ -162,6 +162,38 @@ status: open"""
                 # CRLF records become LF, and nothing else changes
                 self.assertEqual(self._rewrite(new_data, self.TEXT.replace("\n", "\r\n")), expected)
 
+    def test_comments_beside_lists(self) -> None:
+        """A comment, indented or not, neither ends a list nor makes the record unreadable."""
+        text = """\
+---
+adrs: []
+  # indented, below an empty list
+children:
+  # before the first
+  - a
+# between, not indented
+  - b
+  # after the last
+updated: 2026-01-01 00:00:00
+---
+
+# Heading
+"""
+        data = {"adrs": [], "children": ["a", "b"], "updated": "2026-01-01 00:00:00"}
+        self.assertEqual(frontmatter.parse_frontmatter(text)[0], data)
+        children = text[text.index("children:") : text.index("  # after the last")]
+        for key, value, before, after in (
+            ("adrs", ["r1"], "adrs: []\n", "adrs:\n  - r1\n"),
+            # comments inside a list go with its old lines, the one after it stays
+            ("children", ["a", "b", "c"], children, "children:\n  - a\n  - b\n  - c\n"),
+            ("children", [], children, "children: []\n"),
+        ):
+            with self.subTest(key=key, value=value):
+                new_data = {**data, key: value}
+                result = frontmatter.rewrite_frontmatter(text, new_data, self.ORDER)
+                self.assertEqual(result, text.replace(before, after))
+                self.assertEqual(frontmatter.parse_frontmatter(result)[0], new_data)
+
     def test_unchanged_added_and_removed_keys(self) -> None:
         data, _ = frontmatter.parse_frontmatter(self.TEXT)
         assert data is not None

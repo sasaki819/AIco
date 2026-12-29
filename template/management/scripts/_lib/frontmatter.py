@@ -152,9 +152,9 @@ def _scan_entries(lines: list[str], end_idx: int) -> dict[str, _Entry]:
             items: list[str] = []
             for j in range(i + 1, end_idx):
                 sub = lines[j]
-                if not sub.strip():
-                    continue
                 stripped = sub.lstrip()
+                if not stripped or stripped.startswith("#"):
+                    continue
                 if stripped.startswith("- ") or stripped == "-":
                     item_raw = stripped[2:].strip() if stripped.startswith("- ") else ""
                     val = _unquote_scalar(item_raw)

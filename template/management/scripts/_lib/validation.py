@@ -795,6 +795,13 @@ def count_unresolved_findings(
     return open_f, ip_f, all_f
 
 
+def ref_ids(value: Any) -> list[str]:
+    """Return a new list of the IDs written under a reference key, either a list or a single ID."""
+    if isinstance(value, list):
+        return list(value)
+    return [value] if value else []
+
+
 def rewrite_record(rec: RecordInfo, new_data: dict[str, Any]) -> str:
     """Return the text of an existing record with only the changed frontmatter keys rewritten."""
     return rewrite_frontmatter(read_text_utf8(rec.path), new_data, SCHEMA_KEYS[rec.kind]["order"])
@@ -863,7 +870,7 @@ def sync_bidirectional_ref(
         new_dst_data = dict(dst.data)
         changed = False
         if dst_mode == "list":
-            cur_list = list(new_dst_data.get(dst_key) or [])
+            cur_list = ref_ids(new_dst_data.get(dst_key))
             if source_id not in cur_list:
                 cur_list.append(source_id)
                 new_dst_data[dst_key] = cur_list
@@ -885,7 +892,7 @@ def sync_bidirectional_ref(
         new_dst_data = dict(dst.data)
         changed = False
         if dst_mode == "list":
-            cur_list = list(new_dst_data.get(dst_key) or [])
+            cur_list = ref_ids(new_dst_data.get(dst_key))
             if source_id in cur_list:
                 cur_list = [x for x in cur_list if x != source_id]
                 new_dst_data[dst_key] = cur_list

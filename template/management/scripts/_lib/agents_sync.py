@@ -47,6 +47,8 @@ class SyncPlan:
     errors: list[str] = field(default_factory=list)
     # Unreadable or marker-corrupted SKILL.md of aico-* skills: (repo-relative path, problems)
     skill_md_errors: list[tuple[str, list[str]]] = field(default_factory=list)
+    # Copies left as they are because the SKILL.md of a project's own skill is unreadable
+    unsynced: list[str] = field(default_factory=list)
 
 
 def _logical_rel(path: Path, base: Path) -> str:
@@ -650,17 +652,17 @@ def _plan_skills_and_overlays(
     *,
     seen_deletes: set[Path],
     seen_delete_dirs: set[Path],
-) -> dict[str, str | None]:
+) -> dict[str, str | UnreadableFileError]:
     """Plan optional skill deploy/removal and overlay injection/removal in a single pass.
 
-    Returns effective skills file map for downstream tool mirroring. None stands for a SKILL.md that
+    Returns effective skills file map for downstream tool mirroring. An error stands for a SKILL.md that
     exists but cannot be read, whose mirrored copies must be left alone.
     """
     src_skills = repo / ".agents" / "skills"
     opt_tpl_dir = mgmt / "templates" / "optional-skills"
     optional_set = set(OPTIONAL_SKILLS)
 
-    effective_skills: dict[str, str | None] = {}
+    effective_skills: dict[str, str | UnreadableFileError] = {}
     if src_skills.is_dir() and not src_skills.is_symlink():
         for p in sorted(src_skills.rglob("*")):
             if "__pycache__" in p.parts or p.suffix.lower() in BYTECODE_CACHE_EXTS:
@@ -669,10 +671,10 @@ def _plan_skills_and_overlays(
                 rel = _logical_rel(p, src_skills)
                 try:
                     effective_skills[rel] = read_text_utf8(p).removeprefix("\ufeff")
-                except AicoError:
-                    # Handled per-skill or in doctor.py UTF-8 validation
+                except UnreadableFileError as exc:
+                    # Handled per-skill, on mirroring, or in doctor.py UTF-8 validation
                     if p.name == "SKILL.md":
-                        effective_skills[rel] = None
+                        effective_skills[rel] = exc
 
     core_aico_skills = (
         sorted(
@@ -815,7 +817,8 @@ def _plan_skills_and_overlays(
 
 
 def _plan_skills_mirror_from_map(
-    effective_skills: dict[str, str | None],
+    repo: Path,
+    effective_skills: dict[str, str | UnreadableFileError],
     dst_dir: Path,
     plan: SyncPlan,
     *,
@@ -831,9 +834,12 @@ def _plan_skills_mirror_from_map(
             root_blocked = True
 
     for rel, content in sorted(effective_skills.items()):
-        if content is None:
-            continue
         dst_file = dst_dir / rel
+        if isinstance(content, UnreadableFileError):
+            plan.unsynced.append(
+                f"同期できません: {_logical_rel(dst_file, repo)}（{_logical_rel(content.path, repo)}: {content.reason}）"
+            )
+            continue
         blocked = root_blocked or _mark_ancestor_conflicts(dst_dir, rel, plan, seen_deletes)
         if not root_blocked and dst_file.is_symlink():
             _add_delete(plan, dst_file, seen_deletes)
@@ -911,6 +917,7 @@ def plan_sync(ctx: AicoContext, *, only: str = "all", collect_errors: bool = Fal
         ):
             if tool in enabled:
                 _plan_skills_mirror_from_map(
+                    repo,
                     effective_skills,
                     dst,
                     plan,
@@ -1007,18 +1014,20 @@ def plan_sync(ctx: AicoContext, *, only: str = "all", collect_errors: bool = Fal
             "CLAUDE.md に '@AGENTS.md' 以外の独自記述が含まれています。"
             "独自内容を AGENTS.md のマーカー外へ退避してから再実行してください"
         )
+        fix = ""
         kept = "CLAUDE.md に独自記述が含まれているため削除せず保護しました"
         try:
             replaceable = not claude_md.is_file() or _is_aico_managed_claude_md(claude_md)
         except UnreadableFileError as exc:
             replaceable = False
             problem = f"CLAUDE.md: {exc.reason}"
+            fix = " -> 必要な記述を AGENTS.md のマーカー外へ移し、CLAUDE.md を削除してから再実行してください"
             kept = f"CLAUDE.md を削除せず保護しました（{exc.reason}）"
         if "claude" in enabled:
             if not replaceable:
                 if not collect_errors:
-                    raise AicoError(problem)
-                plan.errors.append(problem)
+                    raise AicoError(problem + fix)
+                plan.errors.append(problem)  # doctor.py adds its own remediation
             elif not _file_matches_text(claude_md, CLAUDE_MD_EXPECTED):
                 plan.writes.append((claude_md, CLAUDE_MD_EXPECTED))
         elif claude_md.is_file():
@@ -1082,7 +1091,10 @@ def apply_sync(
     dry_run: bool = False,
     plan: SyncPlan | None = None,
 ) -> tuple[list[str], list[str], list[str]]:
-    """Apply agent synchronization. Returns (changed_files, deleted_files, warnings)."""
+    """Apply agent synchronization. Returns (changed_files, deleted_files, warnings).
+
+    The warnings include the copies that could not be synchronized (SyncPlan.unsynced).
+    """
     if plan is None:
         plan = plan_sync(ctx, only=only)
     changed: list[str] = []
@@ -1132,7 +1144,7 @@ def apply_sync(
         if write_text_atomic(path, content, dry_run=dry_run):
             changed.append(_logical_rel(path, ctx.repo_root))
 
-    return changed, deleted, plan.warnings
+    return changed, deleted, plan.warnings + plan.unsynced
 
 
 def _plan_to_drifts(ctx: AicoContext, plan: SyncPlan) -> list[str]:
@@ -1149,15 +1161,15 @@ def _plan_to_drifts(ctx: AicoContext, plan: SyncPlan) -> list[str]:
 def check_sync_drift(ctx: AicoContext, *, only: str = "all") -> tuple[list[str], list[str]]:
     """Check synchronization drift without modifying files (fail-closed). Returns (drift_items, warnings)."""
     plan = plan_sync(ctx, only=only, collect_errors=False)
-    return _plan_to_drifts(ctx, plan), plan.warnings
+    return _plan_to_drifts(ctx, plan) + plan.unsynced, plan.warnings
 
 
 def diagnose_sync(ctx: AicoContext, *, only: str = "all") -> tuple[list[str], list[str], list[str]]:
     """Diagnose synchronization drift and overlay errors without aborting on individual failures.
 
     Returns (drift_items, errors, warnings).
-    Unreadable SKILL.md (Category 4) and its AICO:OVERRIDE marker errors (Category 5) are excluded
-    from errors so doctor.py reports them once.
+    Unreadable SKILL.md (Category 4), the copies left unsynchronized because of it, and AICO:OVERRIDE
+    marker errors (Category 5) are excluded so doctor.py reports each cause once.
     """
     plan = plan_sync(ctx, only=only, collect_errors=True)
     return _plan_to_drifts(ctx, plan), plan.errors, plan.warnings

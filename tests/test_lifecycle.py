@@ -167,6 +167,57 @@ class TestInstallAndInit(unittest.TestCase):
             m3 = json.loads((repo3 / "management" / "aico-manifest.json").read_text(encoding="utf-8"))
             self.assertEqual(m3["source_repository"], remote_url)
 
+    def test_install_names_the_cause_and_the_fix_of_unusable_context_files(self) -> None:
+        bom, cp932 = b"\xef\xbb\xbf", "# 独自の規約\n".encode("cp932")
+        block = (REPO_ROOT / "template" / "AGENTS.md").read_bytes()
+        encoding_fix = "UTF-8（BOM なし）・LF で保存し直してから再実行してください"
+        claude_fix = "必要な記述を AGENTS.md（マーカー外）へ移し、CLAUDE.md を退避・削除してから再実行してください"
+
+        def install(repo: Path) -> subprocess.CompletedProcess[str]:
+            return run_cmd([sys.executable, str(INSTALLER_DIR / "install.py"), "--source", str(REPO_ROOT)], repo)
+
+        with tempfile.TemporaryDirectory() as td:
+            # (label, file, content, cause and fix shown, content after following the fix or None to delete it)
+            for label, name, raw, shown, fixed in (
+                ("agents", "AGENTS.md", cp932, ("AGENTS.md: UTF-8 として読み込めません", encoding_fix), "# 独自の規約\n".encode()),
+                ("claude", "CLAUDE.md", b"@AGENTS.md\n" + cp932, ("CLAUDE.md: UTF-8 として読み込めません", claude_fix), None),
+                ("claude-bom", "CLAUDE.md", bom + b"@AGENTS.md\n", ("CLAUDE.md: UTF-8 BOM が含まれています", claude_fix), None),
+            ):
+                with self.subTest(label):
+                    repo = init_git_repo(Path(td) / label)
+                    (repo / name).write_bytes(raw)
+                    git(repo, "add", "-A")
+                    git(repo, "commit", "-m", "docs: own rules")
+                    before = snapshot_tree(repo)
+                    proc = install(repo)
+                    self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                    self.assertIn(shown[0], proc.stderr)
+                    self.assertIn(f" -> {shown[1]}", proc.stderr)
+                    self.assertEqual(snapshot_tree(repo), before)
+
+                    if fixed is None:
+                        (repo / name).unlink()
+                    else:
+                        (repo / name).write_bytes(fixed)
+                    git(repo, "commit", "-am", "docs: fixed")
+                    proc = install(repo)
+                    self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+            # A BOM does not hide the marker of an installed AGENTS.md, and does no harm without one
+            for label, raw, rc in (("marker", bom + block, 1), ("plain", bom + "# 独自の規約\n".encode(), 0)):
+                with self.subTest(label):
+                    repo = init_git_repo(Path(td) / label)
+                    (repo / "AGENTS.md").write_bytes(raw)
+                    git(repo, "add", "-A")
+                    git(repo, "commit", "-m", "docs: AGENTS.md")
+                    before = snapshot_tree(repo)
+                    proc = install(repo)
+                    self.assertEqual(proc.returncode, rc, proc.stdout + proc.stderr)
+                    self.assertEqual((repo / "AGENTS.md").read_bytes().count(b"<!-- AICO:BEGIN -->"), 1)
+                    if rc:
+                        self.assertIn("AGENTS.md にすでに <!-- AICO:BEGIN --> が含まれています", proc.stderr)
+                        self.assertEqual(snapshot_tree(repo), before)
+
     def test_install_custom_management_root_and_all_conflict_guards(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)
@@ -3426,6 +3477,46 @@ class TestIntegrationPolicyLifecycle(unittest.TestCase):
             self._assert_rc(self._upgrade(repo, src))
             self.assertEqual(self._manifest(repo)["aico_version"], next_ver)
             self.assertTrue(agents.read_bytes().startswith(bom + "# 独自の規約\n\n<!-- AICO:BEGIN -->\n".encode()))
+
+    def test_upgrade_stops_before_writing_if_claude_md_cannot_be_replaced(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            src, next_ver = self._next_version_source(base)
+            repo = self._repo(base)
+            claude = repo / "CLAUDE.md"
+            original = claude.read_bytes()
+            bom, rules = b"\xef\xbb\xbf", "独自の規約\n"
+            fix = (
+                " -> 必要な記述を AGENTS.md のマーカー外へ移し、CLAUDE.md を削除してコミットしてから "
+                "tools/aico update を実行してください"
+            )
+            for name, raw, cause in (
+                ("encoding", original + rules.encode("cp932"), "CLAUDE.md: UTF-8 として読み込めません"),
+                ("own rules", original + rules.encode(), "CLAUDE.md: '@AGENTS.md' 以外の独自記述が含まれています"),
+                ("bom", bom + original, "CLAUDE.md: UTF-8 BOM が含まれています"),
+            ):
+                claude.write_bytes(raw)
+                self._commit(repo, f"docs: {name}")
+                for extra in ((), ("--dry-run",)):
+                    with self.subTest(name, extra=extra):
+                        output = self._assert_rejected(repo, lambda: self._upgrade(repo, src, *extra), cause)
+                        self.assertIn(fix, output)
+
+            # Without claude in tools the file is not replaced, so it does not stop the update
+            unused = base / "unused"
+            shutil.copytree(repo, unused, symlinks=True)
+            self._write_json(unused / self.MANIFEST, {**self._manifest(unused), "tools": ["codex"]})
+            self._assert_rc(run_script(unused, "sync_agents.py", clear_ci_env=True))
+            self._commit(unused, "chore: codex only")
+            self._assert_rc(self._upgrade(unused, src))
+            self.assertEqual((unused / "CLAUDE.md").read_bytes(), bom + original)
+
+            claude.unlink()
+            self._commit(repo, "docs: remove CLAUDE.md")
+            self._assert_rc(self._update(repo, src))
+            self.assertEqual(self._manifest(repo)["aico_version"], next_ver)
+            self.assertEqual(claude.read_bytes(), original)
+            self._assert_no_doctor_errors(repo)
 
     def test_broken_optional_skill_originals_are_repaired_as_guided(self) -> None:
         with tempfile.TemporaryDirectory() as td:

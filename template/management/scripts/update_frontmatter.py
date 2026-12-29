@@ -29,6 +29,7 @@ from _lib.validation import (
     SCHEMA_KEYS,
     count_unresolved_findings,
     detect_record_kind,
+    ref_ids,
     require_non_integration_in_pr_only,
     resolve_target,
     rewrite_record,
@@ -59,13 +60,6 @@ def _resolve_file_path(raw: str, repo_root: Path) -> Path:
     if repo_cand.is_file():
         return repo_cand
     return cwd_cand
-
-
-def _ref_ids(value: Any) -> list[str]:
-    """Return the IDs written under a reference key, either a list or a single ID."""
-    if isinstance(value, list):
-        return value
-    return [value] if value else []
 
 
 def main() -> int:
@@ -111,11 +105,19 @@ def main() -> int:
         k: (list(v) if isinstance(v, list) else v) for k, v in old_data.items()
     }
 
-    def resolve_ref(key: str, value: str) -> str:
-        """Return the ID of the record that value (an ID or a path) refers to."""
+    def resolve_ref(key: str, value: str, written: list[str]) -> str:
+        """Return the ID of the record that value (an ID or a path) refers to.
+
+        Only a new reference has to be valid: one already written there may be broken, and stays as is.
+        """
         kinds = REFERENCE_KINDS[(kind, key)]
-        ref_id = resolve_target(ctx, value, allowed_kinds=kinds, include_archived=True).record_id
-        if ref_id == rec_id and kind in kinds:
+        try:
+            ref_id = resolve_target(ctx, value, allowed_kinds=kinds, include_archived=True).record_id
+        except AicoError:
+            if value in written:
+                return value
+            raise
+        if ref_id == rec_id and kind in kinds and ref_id not in written:
             raise AicoError(f"自身を {key} に{'追加' if key in list_keys else '指定'}できません")
         return ref_id
 
@@ -128,8 +130,8 @@ def main() -> int:
             raise AicoError(f"記録種別 '{kind}' に未知キー '{k}' は設定できません")
         if k in list_keys:
             raise AicoError(f"配列キー '{k}' の更新には --add / --remove を使用してください")
-        if (kind, k) in REFERENCE_KINDS and v != new_data.get(k):
-            v = resolve_ref(k, v)
+        if (kind, k) in REFERENCE_KINDS:
+            v = resolve_ref(k, v, ref_ids(new_data.get(k)))
         new_data[k] = v
 
     # Apply --set-null
@@ -152,12 +154,10 @@ def main() -> int:
             raise AicoError(f"キー '{k}' は配列キーではありません")
         if not v.strip():
             raise AicoError(f"配列キー '{k}' に空値は追加できません")
-        cur = _ref_ids(new_data.get(k))
-        if v not in cur:
-            v = resolve_ref(k, v)
-        if v not in cur:
-            cur.append(v)
-        new_data[k] = cur
+        cur = ref_ids(new_data.get(k))
+        ref_id = resolve_ref(k, v, cur)
+        # A path written by an earlier version is replaced by the ID
+        new_data[k] = list(dict.fromkeys([ref_id if x == v else x for x in cur] + [ref_id]))
 
     # Apply --remove
     for item in args.removes:
@@ -166,7 +166,15 @@ def main() -> int:
             raise AicoError(f"記録種別 '{kind}' に未知キー '{k}' は設定できません")
         if k not in list_keys:
             raise AicoError(f"キー '{k}' は配列キーではありません")
-        new_data[k] = [x for x in _ref_ids(new_data.get(k)) if x != v]
+        cur = ref_ids(new_data.get(k))
+        if v not in cur:
+            try:
+                v = resolve_target(ctx, v, allowed_kinds=REFERENCE_KINDS[(kind, k)], include_archived=True).record_id
+            except UnreadableFileError:
+                raise
+            except AicoError:
+                pass  # A broken reference is removed by the value written there
+        new_data[k] = [x for x in cur if x != v]
 
     # Validate --supersedes
     old_adr = None
@@ -209,7 +217,7 @@ def main() -> int:
     for key in ("parent", "children", "discussions", "adrs", "tickets"):
         if (kind, key) not in BIDIRECTIONAL_REFS:
             continue
-        old_ids, new_ids = _ref_ids(old_data.get(key)), _ref_ids(new_data.get(key))
+        old_ids, new_ids = ref_ids(old_data.get(key)), ref_ids(new_data.get(key))
         added = [x for x in new_ids if x not in old_ids]
         removed = [x for x in old_ids if x not in new_ids]
         if added or removed:
