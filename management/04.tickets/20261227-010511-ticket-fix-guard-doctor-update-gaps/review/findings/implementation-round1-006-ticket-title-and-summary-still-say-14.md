@@ -1,9 +1,9 @@
 ---
 id: implementation-round1-006-ticket-title-and-summary-still-say-14
 title: チケットの件名と概要が「14 件」のままで、実際に直した 19 件と合わない
-status: in-progress
+status: done
 created: 2026-12-29 20:46:07
-updated: 2026-12-29 22:22:30
+updated: 2026-12-29 23:10:52
 severity: minor
 reviewer: worker-high
 ---
@@ -47,4 +47,11 @@ reviewer: worker-high
 
 ## 独立再確認結果
 
-<!-- 独立コンテキストでの再確認結果、実行環境、未確認事項を記録する -->
+- **結果**：解消（2026-12-29）
+- **確認した方法**：
+  - `index.md` の件名と見出しに件数がなく、概要に「15 以降」の内訳があることを確かめた。残る「14 件」は、着手合意の時点の未決事項と、計画の作成時の再現結果で、正しい。
+  - `plan.md` の仕様（2.7・3.4〜3.7 節）、更新する文書、検証方針、判断ログと、`notes/` の表を、`fa66866` の変更と照合した。スキルと文書に関する記述は、実際の変更と合っている。
+  - AC 20 の文が変わったことは、判断ログにない。件数とは別の問題のため、[implementation-round2-006](implementation-round2-006-ac20-narrowed-without-decision-record.md) に登録した。
+  - 壊して確かめた数は、`fa66866` のコミットメッセージでは 48 通り、`plan.md` では 52 通りである。どちらが正しいかは、記録からはわからない。
+- **実行環境**：Linux 7.0.0-48-generic / Python 3.14.4 / uv 0.13.8 / Git 2.53.0（対象 `cda7b80`）
+- **未確認事項**：壊して確かめた数の内訳、統合した後の一覧に表示される件名

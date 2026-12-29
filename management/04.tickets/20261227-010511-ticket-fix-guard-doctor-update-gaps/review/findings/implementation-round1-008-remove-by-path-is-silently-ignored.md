@@ -1,9 +1,9 @@
 ---
 id: implementation-round1-008-remove-by-path-is-silently-ignored
 title: "--remove に記録のパスを渡すと、外されないまま正常終了する"
-status: in-progress
+status: done
 created: 2026-12-29 20:52:22
-updated: 2026-12-29 22:22:30
+updated: 2026-12-29 23:17:40
 severity: minor
 reviewer: worker-high
 ---
@@ -62,4 +62,13 @@ reviewer: worker-high
 
 ## 独立再確認結果
 
-<!-- 独立コンテキストでの再確認結果、実行環境、未確認事項を記録する -->
+- **結果**：解消（2026-12-29）
+- **確認した方法**：
+  - 指摘の表の 4 つの操作を写しで実行した。書かれているパスと同じパスを渡すと、ID に直るか、外れた。
+  - 参照を受け付ける 10 項目で、書かれている値の形と、渡す値の形（ID・相対パス・絶対パス・`./` 付き・`\` 区切り・フォルダ）を組み合わせ、両方の統合ポリシーで試した。参照が書かれていない場合と、ID で書かれている場合は、どの形で渡しても正しく加わり、外れた。`--set` の項目は、すべての組み合わせで正しかった。
+  - 存在しない値・種別の違う記録・空の値・自己参照（ID とパス）は、どれも拒否し、どのファイルも変わらなかった。アーカイブ済みの議事録も、パスで加えて外せた。
+  - `local-update` では、加えると相手の記録に 1 つだけ書き戻され、外すと消えた。`pr-only` では、相手の記録は変わらなかった。
+  - 7 通りの壊し方のうち 6 通りを、自動テストが検出した。残りの 1 通りは [implementation-round2-010](implementation-round2-010-tests-miss-late-claude-md-check.md) に登録した。
+  - パスのまま書かれた参照を、ID や別の書き方のパスで指定した場合は、外れないか、ID が重ねて加わる。承認された方針の範囲の外のため、[implementation-round2-007](implementation-round2-007-written-path-not-matched-by-id.md) に登録した。
+- **実行環境**：Linux 7.0.0-48-generic / Python 3.14.4 / uv 0.13.8 / Git 2.53.0（対象 `cda7b80`）
+- **未確認事項**：Windows での実行

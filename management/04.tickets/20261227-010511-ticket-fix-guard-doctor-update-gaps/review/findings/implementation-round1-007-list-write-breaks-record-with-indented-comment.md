@@ -1,9 +1,9 @@
 ---
 id: implementation-round1-007-list-write-breaks-record-with-indented-comment
 title: 字下げしたコメントの上にある空の配列へ参照を加えると、記録が読み込めなくなる
-status: in-progress
+status: done
 created: 2026-12-29 20:52:22
-updated: 2026-12-29 22:22:30
+updated: 2026-12-29 23:17:40
 severity: major
 reviewer: worker-high
 ---
@@ -81,4 +81,15 @@ adrs:
 
 ## 独立再確認結果
 
-<!-- 独立コンテキストでの再確認結果、実行環境、未確認事項を記録する -->
+- **結果**：解消（2026-12-29）
+- **確認した方法**：
+  - `_scan_entries()` の変更と、仕様書 2.3 節の記述を照合した。承認された方針のとおりである。
+  - 指摘の再現手順を `2b93cad` と `cda7b80` の写しで実行した。前者では、参照を加えた後に `rebuild_indexes.py`・`update_frontmatter.py`・`doctor.py` が終了コード `1` になった。後者では、すべて正常に終了し、コメントも残った。
+  - コメント・配列・入れ子・`#` を含む値を組み合わせた 120,000 通りの乱数の frontmatter で、次を確かめた。例外は 0 件だった。
+    - `2b93cad` で読めた記録は、同じ値として読める。
+    - コメントの行を除いた場合と、読めるかどうかも、値も一致する。入れ子の構造は、コメントがあっても拒否する。
+    - 書き換えて読み直すと、意図した値になる。消えるコメントは、書き直した配列の途中にあるものだけである。
+  - 読み飛ばす範囲を変える 2 通りの壊し方を、`TestRewriteFrontmatter` が検出した。
+  - `installer/` に、frontmatter を読み取る処理はない。そのため、読み取り方の違いは生じない。
+- **実行環境**：Linux 7.0.0-48-generic / Python 3.14.4 / uv 0.13.8 / Git 2.53.0（対象 `cda7b80`）
+- **未確認事項**：Windows での実行

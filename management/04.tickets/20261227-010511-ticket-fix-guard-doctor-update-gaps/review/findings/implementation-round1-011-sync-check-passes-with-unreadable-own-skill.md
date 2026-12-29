@@ -1,9 +1,9 @@
 ---
 id: implementation-round1-011-sync-check-passes-with-unreadable-own-skill
 title: 読み込めない独自スキルがあっても、sync_agents.py が最新と表示して正常終了する
-status: in-progress
+status: done
 created: 2026-12-29 20:52:22
-updated: 2026-12-29 22:22:30
+updated: 2026-12-29 23:17:40
 severity: minor
 reviewer: worker-high
 ---
@@ -64,4 +64,15 @@ reviewer: worker-high
 
 ## 独立再確認結果
 
-<!-- 独立コンテキストでの再確認結果、実行環境、未確認事項を記録する -->
+- **結果**：解消（2026-12-29）
+- **確認した方法**：
+  - 指摘の再現手順を実行した。`--check` は終了コード `1`、同期は警告となり、「最新」とは表示しなかった。同期先の写しは残った。
+  - ほかの入口も確かめた。
+    - `init.py`：同期の警告と、診断の `ERROR` を示した。`2b93cad` でも、この診断の `ERROR` で終了コード `1` になる。
+    - `upgrade.py`：ステップ 4 では止まらず、ステップ 5 の診断が、原因のファイルを 1 回だけ、直し方とともに示した。
+    - `doctor.py`：原因の `SKILL.md` を 1 回だけ報告した。
+  - 仕様書（`07.scripts.md` 4.4・5.3 節）は、実装と一致する。
+  - 6 通りの壊し方のうち、5 通りを自動テストが検出した。残りの 1 通りは [implementation-round2-010](implementation-round2-010-tests-miss-late-claude-md-check.md) に登録した。
+  - スキルの下位のフォルダにある `SKILL.md` では、`doctor.py` がどこにも報告しない。この指摘の再現手順とは別の条件のため、[implementation-round2-009](implementation-round2-009-doctor-ok-with-unreadable-nested-skill-md.md) に登録した。
+- **実行環境**：Linux 7.0.0-48-generic / Python 3.14.4 / uv 0.13.8 / Git 2.53.0（対象 `cda7b80`）
+- **未確認事項**：Windows での実行

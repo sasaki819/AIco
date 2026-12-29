@@ -1,9 +1,9 @@
 ---
 id: implementation-round1-004-ticket-close-precondition-excludes-conflict-step
 title: aico-ticket-close の統合ブランチ側の前提条件が、加えた「統合するときの競合の解消」と合わない
-status: in-progress
+status: done
 created: 2026-12-29 20:46:06
-updated: 2026-12-29 22:22:30
+updated: 2026-12-29 23:10:52
 severity: minor
 reviewer: worker-high
 ---
@@ -55,4 +55,11 @@ reviewer: worker-high
 
 ## 独立再確認結果
 
-<!-- 独立コンテキストでの再確認結果、実行環境、未確認事項を記録する -->
+- **結果**：解消（2026-12-29）
+- **確認した方法**：
+  - 前提条件が手順ごとに分かれ、スキルと仕様書で揃っていることを確かめた。
+  - `aico-ticket-close` の使われ方と照合した。完了の統合、DoD へのリンクのための取り込み（42 行）、途中で区切って閉じる場合の取り込み、`aico-ticket-cancel` からの参照（手順 1 だけ）、`aico-archive` からの参照のどれとも矛盾しない。手順 1 の条件は `status` を問わないため、中止にも当てはまる。
+  - 前提条件の手順番号を変えた写しと、仕様書の条件を元に近い形へ戻した写しでは、文書の検査が失敗した。
+  - `pr-only` で取り込んだときの競合は、この前提条件に含まれない。指摘の対象（`local-update`）の外で、新しい手順で生じたため、[implementation-round2-002](implementation-round2-002-pr-only-take-in-conflict-has-no-guidance.md) に登録した。
+- **実行環境**：Linux 7.0.0-48-generic / Python 3.14.4 / uv 0.13.8 / Git 2.53.0（対象 `cda7b80`）
+- **未確認事項**：なし

@@ -1,0 +1,61 @@
+---
+id: implementation-round2-009-doctor-ok-with-unreadable-nested-skill-md
+title: スキルの下位のフォルダにある SKILL.md を読み込めないと、同期できていないのに doctor.py が正常と表示する
+status: open
+created: 2026-12-29 23:17:40
+updated: 2026-12-29 23:17:40
+severity: minor
+reviewer: worker-high
+---
+
+# スキルの下位のフォルダにある SKILL.md を読み込めないと、同期できていないのに doctor.py が正常と表示する
+
+## 対象
+
+- `template/management/scripts/_lib/agents_sync.py`：674〜677 行（読み込めない `SKILL.md` の記録）、1167〜1175 行（`diagnose_sync()`）
+- `template/management/scripts/doctor.py`：766〜786 行・820〜821 行（スキル・ワーカー同期）
+- `docs/03.spec/07.scripts.md`：525 行
+- 比較基点：`2b93cad`
+
+## 指摘内容と根拠
+
+`diagnose_sync()` は、読み込めない `SKILL.md` を `doctor.py` が別に報告する前提で、同期できていない写しを結果から除く。  
+しかし、`doctor.py` が確かめるのは、スキルの直下にある `SKILL.md` だけである。
+
+### 再現
+
+独自スキルに `.agents/skills/mine/sub/SKILL.md` を加えて同期し、UTF-8 でない内容に変えた。
+
+| コマンド | 結果 |
+| :--- | :--- |
+| `sync_agents.py --check` | 終了コード `1`（「同期できません」） |
+| `init.py`・`upgrade.py` | 警告（「同期できません」）を示し、終了コード `0` |
+| `doctor.py` | 終了コード `0`。「スキル・ワーカー同期および SKILL.md 規約は正常です」と表示し、このファイルに触れない |
+
+変更前（`ecf430d`）の `doctor.py` は、この状態を同期のドリフトとして `ERROR` にしていた。
+
+### 影響と根拠
+
+- 仕様書が重ねて報告しないとするのは、同じ原因をすでに報告しているためである。この場合は、どこにも報告しない。
+- AC 4 は、読み込めない `SKILL.md` のファイル名を示し、検査していない項目を「正常」と表示しないことを求める。
+- スキルの下位のフォルダに `SKILL.md` を置くことは、まれである。`sync_agents.py` は知らせるため、`minor` とした。
+- `SKILL.md` 以外のファイルの同期は、別のチケット（`20261229-161847-ticket-mirror-all-custom-skill-files`）の対象のため、この指摘に含めない。
+
+### 直す案
+
+どの案も、写しでは試していない。
+
+- **案 1（推奨）**：`doctor.py` で、スキルの直下にない `SKILL.md` が原因の「同期できません」だけを `ERROR` にする。弱点は、`diagnose_sync()` の戻り値か、除く条件を変える必要があることである。
+- **案 2**：`_plan_skills_and_overlays()` で、読み込めないことを記録する対象を、スキルの直下の `SKILL.md` だけにする。実装は小さいが、下位の `SKILL.md` は、ほかの種類のファイルと同じく、知らせずに同期先から消える。
+
+## 採否判断（人間選別）
+
+<!-- 採用（in-progress）または見送り（cancelled）の判断と理由を記録する -->
+
+## 修正内容
+
+<!-- 実施した修正の概要と関連コミットを記録する -->
+
+## 独立再確認結果
+
+<!-- 独立コンテキストでの再確認結果、実行環境、未確認事項を記録する -->

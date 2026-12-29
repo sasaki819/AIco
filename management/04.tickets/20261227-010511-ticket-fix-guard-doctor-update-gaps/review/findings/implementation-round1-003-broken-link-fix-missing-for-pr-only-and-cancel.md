@@ -1,9 +1,9 @@
 ---
 id: implementation-round1-003-broken-link-fix-missing-for-pr-only-and-cancel
 title: pr-only での統合と、中止の反映では、切れたリンクや相互参照の確かめ方と直し方が案内されない
-status: in-progress
+status: done
 created: 2026-12-29 20:46:06
-updated: 2026-12-29 22:22:29
+updated: 2026-12-29 23:10:52
 severity: minor
 reviewer: worker-high
 ---
@@ -77,4 +77,14 @@ reviewer: worker-high
 
 ## 独立再確認結果
 
-<!-- 独立コンテキストでの再確認結果、実行環境、未確認事項を記録する -->
+- **結果**：解消（2026-12-29）
+- **確認した方法**：
+  - 承認された案 1 の 2 点（`pr-only` の PR / MR を出す前と、`local-update` の中止を反映した後）が、スキル・仕様書・方針・ガイドにあることを確かめた。
+  - `pr-only`：完了を確定してコミットした後に取り込むと、リンク切れがわかり、直してコミットしてから統合すると切れなかった。書かれた順序で実行できる。
+  - `local-update` の中止：merge・記録のみ・統合ブランチで直接反映・着手前の 4 通りを実行した。merge・直接反映・着手前は、書かれた手順で `doctor.py --strict` が通った。記録のみでは、リンク切れ・`adrs`・`children` は書かれたとおりに直ったが、`parent` は直らなかった。
+  - ガイド 4 章 Step 3 のコマンド例を、書かれたまま `bash` で実行した。`tools/aico doctor` がリンク切れを `ERROR` で示し、ほかのコマンドはすべて成功した。
+  - 文書を壊した写し（`pr-only` の項目を消す、中止の `doctor.py` の手順を消す、ガイドの `git merge main` を消す、方針の表から役割を消す）では、どれも文書の検査が失敗した。
+  - 指摘した抜けは解消している。加えた手順に残る問題は、別の指摘として登録した（[implementation-round2-001](implementation-round2-001-cancel-fix-misses-parent-and-deliverable-links.md)・[implementation-round2-002](implementation-round2-002-pr-only-take-in-conflict-has-no-guidance.md)・[implementation-round2-004](implementation-round2-004-admin-branch-role-differs-between-policy-and-spec.md)・[implementation-round2-005](implementation-round2-005-guide-step3-pushes-after-doctor-error.md)）。
+  - 対象外の気づき：中止を統合ブランチで直接反映すると、統合ブランチの `phase` は `drafting` のままで、作業ブランチで中止した時点の値は写らない。スキルに写し方は書かれていないが、今回の修正の前からの動作のため、指摘にはしていない。
+- **実行環境**：Linux 7.0.0-48-generic / Python 3.14.4 / uv 0.13.8 / Git 2.53.0（対象 `cda7b80`）
+- **未確認事項**：実際の GitHub / GitLab での PR / MR の作成と統合

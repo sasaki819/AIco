@@ -3,9 +3,9 @@ id: 20261227-010511-ticket-fix-guard-doctor-update-gaps
 title: ブランチガード・診断・更新処理などの既存不具合を修正する
 status: in-progress
 created: 2026-12-27 01:05:11
-updated: 2026-12-29 23:01:47
+updated: 2026-12-29 23:18:52
 phase: implementation
-phase_status: re-reviewing
+phase_status: triaging
 branch: feature/20261227-010511-ticket-fix-guard-doctor-update-gaps
 parent: null
 children: []
@@ -120,9 +120,9 @@ adrs: []
 
 ## 現在地
 
-- **状況**：実装レビューの指摘 12 件（major 2・minor 10）と、`install.py` の不具合（20）を直した。独立した再確認を行っている
-- **ブロッカー（確認待ち）**：なし
-- **次に取る行動**：再確認で未解決の指摘がなければ、Linux と Windows 11 での最終確認へ進む（[plan.md](plan.md) のステップ 7）
+- **状況**：実装レビューの指摘 12 件（major 2・minor 10）は、独立した再確認ですべて解消した。`install.py` の修正（20）も正しいと確認された。再確認で、新しい指摘が 11 件（すべて minor）見つかった
+- **ブロッカー（確認待ち）**：新しい指摘 11 件の採否（人間が決める）
+- **次に取る行動**：採用した指摘を直し、独立した再確認を受ける（[plan.md](plan.md) のステップ 6）
 
 ## 変更ファイル
 

@@ -1,9 +1,9 @@
 ---
 id: implementation-round1-001-archive-runs-on-stale-admin-branch
 title: アーカイブの手順に、実行するブランチを最新にする手順がなく、手順どおりに進めてもリンクが切れる
-status: in-progress
+status: done
 created: 2026-12-29 20:46:06
-updated: 2026-12-29 22:22:29
+updated: 2026-12-29 23:10:52
 severity: major
 reviewer: worker-high
 ---
@@ -77,4 +77,13 @@ reviewer: worker-high
 
 ## 独立再確認結果
 
-<!-- 独立コンテキストでの再確認結果、実行環境、未確認事項を記録する -->
+- **結果**：解消（2026-12-29）
+- **確認した方法**：
+  - `aico-archive` の手順 1 と、`06.skills.md` の同じ手順を照合した。承認された案 1 の内容で、両方が揃っている。
+  - 指摘の `pr-only` の流れを再現した。手順 1 を省くと、統合した後にリンクが切れた。手順 1 を行うと、切れなかった。
+  - 自動テストとは別の台本で、書かれた順に進めた。統合ポリシー 2 通り、対象 4 種類（議事録・チケット・Runbook 手順書・実施記録）、リモートの有無の 16 通りである。どれも、管理用ブランチを作った後に別のブランチが統合された状態から始め、最後まで進められた。統合されたばかりの参照は切れなかった。
+  - リモートがない場合は、`git fetch` と最新化を飛ばすだけで進められた。管理用ブランチを先に作っていても、手順 1 の取り込みで揃う。
+  - `TestPolicyProcedures` と `tests.test_user_guide` の 82 件が通った。手順 1 の `pr-only` の取り込みを文書から消すと、文書の検査が失敗した。
+  - アーカイブの PR / MR が開いている間に、参照を加えたブランチが先に統合される場合は、この指摘の範囲の外として、[implementation-round2-003](implementation-round2-003-admin-branch-pr-has-no-link-check.md) に登録した。
+- **実行環境**：Linux 7.0.0-48-generic / Python 3.14.4 / uv 0.13.8 / Git 2.53.0（対象 `cda7b80`）
+- **未確認事項**：実際の GitHub / GitLab での PR / MR の統合（手元の bare リポジトリでの merge と squash で代えた）

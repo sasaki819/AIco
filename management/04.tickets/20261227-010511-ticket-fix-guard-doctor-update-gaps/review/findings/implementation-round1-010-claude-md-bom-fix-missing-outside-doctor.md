@@ -1,9 +1,9 @@
 ---
 id: implementation-round1-010-claude-md-bom-fix-missing-outside-doctor
 title: CLAUDE.md の BOM で止まったとき、sync_agents.py と upgrade.py が直し方を示さず、更新が途中で残る
-status: in-progress
+status: done
 created: 2026-12-29 20:52:22
-updated: 2026-12-29 22:22:30
+updated: 2026-12-29 23:17:40
 severity: minor
 reviewer: worker-high
 ---
@@ -65,4 +65,13 @@ reviewer: worker-high
 
 ## 独立再確認結果
 
-<!-- 独立コンテキストでの再確認結果、実行環境、未確認事項を記録する -->
+- **結果**：解消（2026-12-29）
+- **確認した方法**：
+  - `CLAUDE.md` の内容と種類の 24 通り（改行コード、前後の空白、BOM、UTF-16、独自の記述、フォルダ、シンボリックリンクなど）と、`tools` の書き方の 7 通りを組み合わせた 38 通りで、`2b93cad` と `cda7b80` の `upgrade.py` を比べた。
+    - `2b93cad` がステップ 4 で `CLAUDE.md` のために止まった 12 通りは、すべて、`cda7b80` では何も変えずに止まった。
+    - そのほかの結果は、どちらも同じだった。CRLF・末尾の改行なし・前後の空白だけの違いでは、今も更新できる。新たに止まる正常な導入先はなかった。
+  - `sync_agents.py`・`init.py`・`upgrade.py` が、原因と直し方を示すことを確かめた。案内どおりに `CLAUDE.md` を削除すると更新できることは、自動テストで確かめた。
+  - 仕様書（`07.scripts.md` 4.4 節、`08.adoption-and-migration.md`）は、実装と一致する。
+  - 6 通りの壊し方のうち、4 通りを自動テストが検出した。確認を書き込みの後へ移す場合と、空白の違いを許さない場合は検出しないため、[implementation-round2-010](implementation-round2-010-tests-miss-late-claude-md-check.md) に登録した。
+- **実行環境**：Linux 7.0.0-48-generic / Python 3.14.4 / uv 0.13.8 / Git 2.53.0（対象 `cda7b80`）
+- **未確認事項**：読み取りの権限がない `CLAUDE.md`（Git が変更ありと判定し、更新の前に止まるため、試せなかった）、Windows での実行

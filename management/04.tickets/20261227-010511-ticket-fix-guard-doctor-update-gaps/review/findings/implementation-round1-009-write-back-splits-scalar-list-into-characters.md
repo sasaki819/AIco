@@ -1,9 +1,9 @@
 ---
 id: implementation-round1-009-write-back-splits-scalar-list-into-characters
 title: 配列でない参照の値が、書き戻しと --followup-from で 1 文字ずつに分かれる
-status: in-progress
+status: done
 created: 2026-12-29 20:52:22
-updated: 2026-12-29 22:22:30
+updated: 2026-12-29 23:17:40
 severity: minor
 reviewer: worker-high
 ---
@@ -65,4 +65,11 @@ Runbook 実施記録の `followups` に単一の値を書き、`create_ticket.py
 
 ## 独立再確認結果
 
-<!-- 独立コンテキストでの再確認結果、実行環境、未確認事項を記録する -->
+- **結果**：解消（2026-12-29）
+- **確認した方法**：
+  - `ref_ids()` が、4 か所と `update_frontmatter.py` で使われていることを照合した。
+  - 参照を書き込む 11 通りの操作（書き戻しの追加と削除、`create_adr.py` と `create_ticket.py` の参照の引数、`--followup-from`、`update_frontmatter.py`）を、単一の値・`null`・空の値・`""`・`~` のそれぞれで実行した。値が 1 文字ずつに分かれることも、失われることもなかった。
+  - 単一の値を捨てる、書き戻しの削除だけを元に戻すなど、3 通りの壊し方を、自動テストが検出した。
+  - スクリプトの全体から、同じ書き方の箇所を探した。書き込む処理には残っていない。`doctor.py` の相互参照の検査には残っているため、[implementation-round2-008](implementation-round2-008-doctor-splits-single-value-into-characters.md) に登録した。
+- **実行環境**：Linux 7.0.0-48-generic / Python 3.14.4 / uv 0.13.8 / Git 2.53.0（対象 `cda7b80`）
+- **未確認事項**：Windows での実行

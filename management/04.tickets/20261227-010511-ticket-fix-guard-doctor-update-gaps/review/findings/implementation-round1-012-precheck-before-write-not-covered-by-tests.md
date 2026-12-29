@@ -1,9 +1,9 @@
 ---
 id: implementation-round1-012-precheck-before-write-not-covered-by-tests
 title: 書き込む前の検証を外しても、自動テストが失敗しない
-status: in-progress
+status: done
 created: 2026-12-29 20:52:22
-updated: 2026-12-29 22:22:30
+updated: 2026-12-29 23:17:40
 severity: minor
 reviewer: worker-high
 ---
@@ -70,4 +70,12 @@ reviewer: worker-high
 
 ## 独立再確認結果
 
-<!-- 独立コンテキストでの再確認結果、実行環境、未確認事項を記録する -->
+- **結果**：解消（2026-12-29）
+- **確認した方法**：
+  - 指摘の表の 4 か所に、自動テストが加わったことを照合した。
+  - 相手の記録の確認を、消すのではなく、対象を書き込んだ後へ移した。`test_other_scripts_stop_and_name_the_file` が検出した。
+  - `listed_by` に自分自身を含める場合と、パスを引用符で囲まない場合も、加えたテストが検出した。
+  - 書かれている値と同じ値の指定では、自己参照を拒否する壊し方と、書かれていない誤った値を受け付ける壊し方を、`test_missing_references_stop_only_new_values` が検出した。
+  - ほかの指摘のために加えたテストに見つかった抜けは、[implementation-round2-010](implementation-round2-010-tests-miss-late-claude-md-check.md) に登録した。
+- **実行環境**：Linux 7.0.0-48-generic / Python 3.14.4 / uv 0.13.8 / Git 2.53.0（対象 `cda7b80`）
+- **未確認事項**：Windows での実行
