@@ -3,9 +3,9 @@ id: 20261227-010511-ticket-fix-guard-doctor-update-gaps
 title: ブランチガード・診断・更新処理などの既存不具合 14 件を修正する
 status: in-progress
 created: 2026-12-27 01:05:11
-updated: 2026-12-29 11:56:43
+updated: 2026-12-29 13:51:08
 phase: planning
-phase_status: working
+phase_status: fixing
 branch: feature/20261227-010511-ticket-fix-guard-doctor-update-gaps
 parent: null
 children: []
@@ -42,32 +42,22 @@ adrs: []
 
 ### 改善の候補
 
-不具合ではないが、Part 2 の確認で見つかった改善の候補である（発見時の記録は、[plan.md](../20261227-010511-ticket-pr-only-skills-and-docs/plan.md) の判断ログ、[確認結果](../20261227-010511-ticket-pr-only-skills-and-docs/notes/002-skill-scenario-check.md)、[closing-round9-001](../20261227-010511-ticket-pr-only-skills-and-docs/review/findings/closing-round9-001-parent-cancel-cannot-see-children.md) の再確認結果）。このチケットで行うかどうかは、`aico-ticket-plan` で決める。
+不具合ではないが、Part 2 の確認で見つかった改善の候補である（発見時の記録は、[plan.md](../20261227-010511-ticket-pr-only-skills-and-docs/plan.md) の判断ログ、[確認結果](../20261227-010511-ticket-pr-only-skills-and-docs/notes/002-skill-scenario-check.md)、[closing-round9-001](../20261227-010511-ticket-pr-only-skills-and-docs/review/findings/closing-round9-001-parent-cancel-cannot-see-children.md) の再確認結果）。  
+22 件のうち、次の 6 件をこのチケットで行う。
 
 | 場所 | 候補 |
 | :--- | :--- |
-| `update_changed_files.py` | 変更ファイルに別のチケットのフォルダが含まれるときに、警告する。 |
-| `update_changed_files.py` | ローカルの統合ブランチがリモートより古い場合に、警告する。`--base origin/main` のような指定も受け付ける。 |
-| `ticket_status.py` | 着手済みのチケットは、作業ブランチ以外では未着手に見え、別の clone では二重に着手できる。気づけるようにする。 |
 | `update_frontmatter.py` | 記録の本文だけを直した場合に、`updated` を更新する方法を示す（frontmatter が変わったときだけ、自動で更新される）。 |
-| `aico-ticket-close`（`local-update`） | PR / MR で統合した後は、ローカルの統合ブランチを最新にしてから一覧を再生成し、結果を push することを書く。最新にしないと、一覧が変わらないまま正常終了する。 |
-| `aico-ticket-close`（共通） | 区切って閉じるときに、残りを起票済みのチケットへ引き継ぐ場合の手順を書く。 |
-| `aico-ticket-status`（`pr-only`） | 完了後に PR / MR で修正を求められたときに、`aico-ticket-close` の手順へたどる案内を加える。 |
-| `aico-ticket-cancel`（`local-update`） | 起票を、記録に残さず破棄する手順を書く。 |
-| `aico-ticket-cancel`（共通） | 着手済みのチケットを中止するときに、成果物だけを取り消す方法と、AC・`plan.md` の扱いを書く。 |
 | `aico-ticket-cancel`（共通） | 親チケットを中止するときに、子も中止するか残すかの目安を書く。`pr-only` では、親子の起票だけがあるブランチを、まとめて破棄してよいかも書く。 |
 | `aico-ticket-close`・`aico-ticket-cancel`（`local-update`） | 着手した後に起票した子は、作業ブランチにある親の `children` に載らない。統合ブランチの記録でも子を確かめることを書く。 |
-| `aico-discuss`（`pr-only`） | 現在の管理用ブランチが統合済みでないことを確かめる方法を書く。 |
-| `aico-discuss`（`pr-only`） | 統合済みのチケットや ADR について後から議事録を作る場合は、参照を議事録の側に書くことを加える。 |
-| `aico-ticket-implement`（共通） | 実装の途中でコミットする時期を書く。 |
 | `aico-review-recheck`（共通） | 比較基点に何を書くかと、2 回目以降の再確認の結果を追記するか上書きするかを書く。 |
 | `tests/test_user_guide.py` | 子を探すコマンドの末尾の `--` と、`06.skills.md` の `aico-ticket-start` にある削除前の確認が抜けた場合も、検出する。 |
-| スキルまたはガイド（共通） | 統合した後に手元に残るブランチの片付けを案内するか（いまは、導入先の運用に任せている）。 |
-| `aico-create-adr`（`pr-only`） | 作業ブランチに作成済みの ADR を、後から先に統合する場合の手順を書く。 |
-| `aico-ticket-close`（`local-update`） | 完了後に PR / MR で修正を求められた場合の手順を書く（いまは `pr-only` の場合だけを書いている）。 |
-| `aico-ticket-cancel`（`local-update`） | 着手済みのチケットを中止したときの、`## 変更ファイル` の扱いを書く。 |
-| `aico-ticket-status`・`aico-review`（共通） | 「統合ブランチとの差分」を、分岐した後の変更だけを比べる形（`git diff <統合ブランチ>...HEAD`）で明記する。直接比べると、統合ブランチだけにある別の作業の変更が混ざる。 |
 | `04.user-guide.md` 5 章 | `git worktree add` の例は、起票した直後に実行すると、作業ブランチがまだないため失敗する。ブランチも作る形（`-b`）に直す。 |
+
+残りの 16 件は、次の 2 チケットで行う。
+
+- スクリプト 3 件：[20261229-115736-ticket-warn-stale-base-and-started-tickets](../20261229-115736-ticket-warn-stale-base-and-started-tickets/index.md)
+- スキル 13 件：[20261229-115736-ticket-fill-skill-procedure-gaps](../20261229-115736-ticket-fill-skill-procedure-gaps/index.md)
 
 ## AC（受け入れ条件）
 
@@ -103,9 +93,9 @@ adrs: []
 
 ## 現在地
 
-- **状況**：未決事項の 6 点を確定し、計画案を作成した
-- **ブロッカー（確認待ち）**：計画の承認
-- **次に取る行動**：計画の承認を得て、計画レビューまたは設計へ進む
+- **状況**：計画レビューの指摘 12 件（major 4・minor 8）をすべて採用し、計画を修正している
+- **ブロッカー（確認待ち）**：なし
+- **次に取る行動**：`aico-review-fix` で計画に反映し、`aico-review-recheck` で独立した再確認を行う
 
 ## 変更ファイル
 
@@ -127,3 +117,5 @@ adrs: []
 
 - 先行チケット（発見元）：[20261223-050409-ticket-pr-only-workflow-mode](../20261223-050409-ticket-pr-only-workflow-mode/index.md)（発見時の記録は [plan.md](../20261223-050409-ticket-pr-only-workflow-mode/plan.md) §1）
 - 関連チケット（Part 2：スキル・文書の対応）：[20261227-010511-ticket-pr-only-skills-and-docs](../20261227-010511-ticket-pr-only-skills-and-docs/index.md)
+- 後続チケット（改善の候補から分けた、スクリプトの改善）：[20261229-115736-ticket-warn-stale-base-and-started-tickets](../20261229-115736-ticket-warn-stale-base-and-started-tickets/index.md)
+- 後続チケット（改善の候補から分けた、スキルの改善）：[20261229-115736-ticket-fill-skill-procedure-gaps](../20261229-115736-ticket-fill-skill-procedure-gaps/index.md)
