@@ -1,9 +1,9 @@
 ---
 id: implementation-round2-008-doctor-splits-single-value-into-characters
 title: doctor.py が、配列の項目にある単一の値を 1 文字ずつ検査し、同じ原因の ERROR を大量に出す
-status: in-progress
+status: done
 created: 2026-12-29 23:17:40
-updated: 2026-12-29 23:50:28
+updated: 2026-12-30 00:22:37
 severity: minor
 reviewer: worker-high
 ---
@@ -69,4 +69,12 @@ management/02.discussions/<ID>.md: tickets '0' が実在するチケットでは
 
 ## 独立再確認結果
 
-<!-- 独立コンテキストでの再確認結果、実行環境、未確認事項を記録する -->
+- **結果**：解消（2026-12-30）
+- **確認した方法**：
+  - 参照を読む箇所と、相手の記録を確かめる箇所の 16 か所が、すべて `ref_ids()` を使うことを確かめた。`children`・`discussions`・`adrs`・`tickets`・`followups` を直接読む箇所は残っていない。
+  - 参照を無作為に書いた記録を、`3d94173` と `2ff4a9f` の `doctor.py` で診断して比べた（`local-update`）。
+    - 配列だけの 30 通りでは、`ERROR` が完全に一致した（どちらも 644 件）。
+    - 単一の値を混ぜた 30 通りでは、`ERROR` が 5,426 件から 833 件に減った。型の誤りを除いた残りは、同じ値を配列に直して `2ff4a9f` で診断した結果と、すべて一致した。正しい `ERROR` は消えていない。
+  - 単一の値を検査しない形と、末尾の 1 文字を落とす形に壊すと、どちらもテストが検出した。加えたテストは、`2ff4a9f` の実装では失敗した。
+- **実行環境**：Linux 7.0.0-48-generic / Python 3.14.4 / uv 0.13.8 / Git 2.53.0（対象 `3d94173`）
+- **未確認事項**：なし

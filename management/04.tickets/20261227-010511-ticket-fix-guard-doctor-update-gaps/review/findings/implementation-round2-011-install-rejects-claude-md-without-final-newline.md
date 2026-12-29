@@ -1,9 +1,9 @@
 ---
 id: implementation-round2-011-install-rejects-claude-md-without-final-newline
 title: install.py が、末尾に改行のない CLAUDE.md を「独自記述が含まれている」として止める
-status: in-progress
+status: done
 created: 2026-12-29 23:17:40
-updated: 2026-12-29 23:50:28
+updated: 2026-12-30 00:22:37
 severity: minor
 reviewer: worker-high
 ---
@@ -61,4 +61,12 @@ reviewer: worker-high
 
 ## 独立再確認結果
 
-<!-- 独立コンテキストでの再確認結果、実行環境、未確認事項を記録する -->
+- **結果**：解消（2026-12-30）
+- **確認した方法**：
+  - `3d94173` と `2ff4a9f` の `install.py` を、24 通りの `CLAUDE.md` で実行して比べた。
+  - 新しく導入できるようになったのは、末尾の改行なし・前後の空行・前後の空白（全角の空白と NBSP を含む）の場合だけだった。`install.py` は `CLAUDE.md` を変えず、続く `init.py` が正しい形に直し、`doctor.py` が通った。
+  - 独自の記述が前・後・同じ行にある場合、`@AGENTS.md` が 2 行ある場合、コメントがある場合、空のファイル、BOM が先頭か途中にある場合、UTF-8 でない場合は、どのファイルも変えずに停止した。BOM と文字コードは、それを原因として示した。
+  - 同じ 24 通りで、`sync_agents.py` と `upgrade.py --dry-run` が受け付けるかどうかも、`install.py` とすべて一致した。
+  - 比べ方を 5 通りに壊すと、すべてテストが検出した。仕様書（`08.adoption-and-migration.md` 2.1 節）と `plan.md` の記述は、実装と合う。
+- **実行環境**：Linux 7.0.0-48-generic / Python 3.14.4 / uv 0.13.8 / Git 2.53.0（対象 `3d94173`）
+- **未確認事項**：Windows での動作

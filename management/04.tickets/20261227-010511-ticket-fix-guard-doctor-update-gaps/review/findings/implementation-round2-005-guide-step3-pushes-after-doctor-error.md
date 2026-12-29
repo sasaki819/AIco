@@ -1,9 +1,9 @@
 ---
 id: implementation-round2-005-guide-step3-pushes-after-doctor-error
 title: ガイドの Step 3 のコマンド例を続けて実行すると、リンク切れが表示されても push される
-status: in-progress
+status: done
 created: 2026-12-29 23:09:20
-updated: 2026-12-29 23:50:27
+updated: 2026-12-30 00:19:11
 severity: minor
 reviewer: worker-high
 ---
@@ -53,4 +53,11 @@ reviewer: worker-high
 
 ## 独立再確認結果
 
-<!-- 独立コンテキストでの再確認結果、実行環境、未確認事項を記録する -->
+- **結果**：解消（2026-12-30）
+- **確認した方法**：
+  - ガイドと同期先の Step 3 で、`tools/aico doctor` の直前にコメントがあることを確かめた。
+  - 導入済みの模擬リポジトリ（統合ブランチは `main`、リモートは手元の bare リポジトリ）で、アーカイブによるリンク切れを起こし、コマンド例を `tools/aico doctor` まで実行した。終了コードは 1 で、作業ブランチはまだ push されていなかった。コメントのとおり直してコミットし、残りを実行すると、`doctor` が正常になり、push も成功した。
+  - コメントを push の後へ移した場合と、`tools/aico doctor` を取り込みの前へ移した場合は、自動テストが失敗した。
+  - まとめて貼り付けると止まらないことは、採否判断で受け入れられているため、対象にしていない。
+- **実行環境**：Linux 7.0.0-48-generic / Python 3.14.4 / uv 0.13.8 / Git 2.53.0（対象 `3d94173`）
+- **未確認事項**：なし

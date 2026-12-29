@@ -1,9 +1,9 @@
 ---
 id: implementation-round2-001-cancel-fix-misses-parent-and-deliverable-links
 title: 中止を反映した後の直し方が、消えた親の参照と、残さない成果物へのリンクに当てはまらない
-status: in-progress
+status: done
 created: 2026-12-29 23:09:20
-updated: 2026-12-29 23:50:27
+updated: 2026-12-30 00:19:11
 severity: minor
 reviewer: worker-high
 ---
@@ -69,4 +69,11 @@ reviewer: worker-high
 
 ## 独立再確認結果
 
-<!-- 独立コンテキストでの再確認結果、実行環境、未確認事項を記録する -->
+- **結果**：解消（2026-12-30）
+- **確認した方法**：
+  - `aico-ticket-cancel` の「1. 中止確定」と「2. 統合ブランチ側」、`06.skills.md`、`04.branching.md` 3.2 節「中止」を照合し、2 つの場合の直し方が揃っていることを確かめた。
+  - `local-update` の模擬リポジトリで、`parent`・`children`・`adrs`・`discussions` の 4 つを統合ブランチ側で加え、`index.md` と `plan.md` に成果物へのリンクがあるチケットを中止して、記録のみ取り込んだ。`ERROR` が 6 件出た。書かれたとおり、`parent` は `--set`、ほかは `--add` で戻し、リンクを外すと、`doctor.py --strict` が通った。`--add parent=<ID>` は、指摘のとおり失敗した。
+  - `pr-only` で、新しいファイルの追加と、既存のファイルの変更を取り消して中止した。リンクを外した後は、統合した後も `doctor.py` が正常だった。
+  - 直し方の文を 5 通りに壊すと（`--add` と `--set` の入れ替え、残さない成果物の行の削除など）、`tests/test_user_guide.py` がすべて失敗した。`doctor.py` のリンクの検査と、親の不一致の文言を壊すと、手順のテストも失敗した。
+- **実行環境**：Linux 7.0.0-48-generic / Python 3.14.4 / uv 0.13.8 / Git 2.53.0（対象 `3d94173`）
+- **未確認事項**：Windows 11 での動作（別に確認している）

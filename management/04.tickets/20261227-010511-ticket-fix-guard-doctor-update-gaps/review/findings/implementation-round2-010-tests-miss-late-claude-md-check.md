@@ -1,9 +1,9 @@
 ---
 id: implementation-round2-010-tests-miss-late-claude-md-check
 title: CLAUDE.md の確認を書き込みの後へ移すなど、4 通りの壊し方を自動テストが検出しない
-status: in-progress
+status: done
 created: 2026-12-29 23:17:40
-updated: 2026-12-29 23:50:28
+updated: 2026-12-30 00:22:37
 severity: minor
 reviewer: worker-high
 ---
@@ -68,4 +68,14 @@ reviewer: worker-high
 
 ## 独立再確認結果
 
-<!-- 独立コンテキストでの再確認結果、実行環境、未確認事項を記録する -->
+- **結果**：解消（2026-12-30）
+- **確認した方法**：
+  - 指摘の 4 つを、修正担当者の記録とは別の形でも壊し、10 通りすべてをテストが検出した。
+    - `upgrade.py` の `CLAUDE.md` の確認を、`AGENTS.md` を書いた直後・`management/` を置き換える直前・`.gitattributes` を書く直前へ移す。`--dry-run` では確認しない。
+    - `upgrade.py` の比べ方を、末尾の空白だけ許す形と、改行 1 つだけ許す形にする。
+    - `agents_sync.py` で、読み込めないスキルより後か、前のスキルを同期しない。
+    - `update_frontmatter.py` で、アーカイブ済みの記録を、書かれている値と、指定した値のどちらかだけで探さない。
+  - 失敗した箇所は、書き込みの有無・更新の可否・同期先の内容・参照の値を比べる検査で、どれも狙いどおりだった。
+  - 007・009・011 のために加えた場合も、`2ff4a9f` の実装で、狙いどおりの理由で失敗した。
+- **実行環境**：Linux 7.0.0-48-generic / Python 3.14.4 / uv 0.13.8 / Git 2.53.0（対象 `3d94173`）
+- **未確認事項**：なし

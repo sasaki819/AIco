@@ -1,9 +1,9 @@
 ---
 id: implementation-round2-004-admin-branch-role-differs-between-policy-and-spec
 title: 管理用ブランチの役割に加えた「リンク切れの修正」が、仕様書とガイドの同じ表にない
-status: in-progress
+status: done
 created: 2026-12-29 23:09:20
-updated: 2026-12-29 23:50:27
+updated: 2026-12-30 00:19:11
 severity: minor
 reviewer: worker-high
 ---
@@ -53,4 +53,10 @@ reviewer: worker-high
 
 ## 独立再確認結果
 
-<!-- 独立コンテキストでの再確認結果、実行環境、未確認事項を記録する -->
+- **結果**：解消（2026-12-30）
+- **確認した方法**：
+  - `02.policy/05.branching.md` 3.1 節、`03.spec/04.branching.md` 2.2 節、ガイド `06.pr-only-workflow.md` 2 章の表に、同じ役割があることを確かめた。ガイドと同期先は、内容が一致した。
+  - 役割を「更新しないもの」の列へ移した場合、表のどれかから消した場合、同期先だけから消した場合は、どれも自動テストが失敗した。表の中で役割の順序を変えただけの場合は、通った。
+  - `AGENTS.md` と `04.user-guide.md` の説明には加えないという判断は、`plan.md` に記録されている。どちらも役割の例を挙げる箇所で、表とは矛盾しない。
+- **実行環境**：Linux 7.0.0-48-generic / Python 3.14.4 / uv 0.13.8 / Git 2.53.0（対象 `3d94173`）
+- **未確認事項**：なし
