@@ -1,9 +1,9 @@
 ---
 id: implementation-round2-001-cancel-fix-misses-parent-and-deliverable-links
 title: 中止を反映した後の直し方が、消えた親の参照と、残さない成果物へのリンクに当てはまらない
-status: open
+status: in-progress
 created: 2026-12-29 23:09:20
-updated: 2026-12-29 23:09:20
+updated: 2026-12-29 23:50:27
 severity: minor
 reviewer: worker-high
 ---
@@ -51,7 +51,10 @@ reviewer: worker-high
 
 ## 採否判断（人間選別）
 
-<!-- 採用（in-progress）または見送り（cancelled）の判断と理由を記録する -->
+- **判断**：採用（`in-progress`・2026-12-29、人間が承認）
+- **理由・方針**：
+  - 加えた直し方が、起きうる 2 つの場合に当てはまらず、`ERROR` が残るため、直す。
+  - 案 1 を採る。消えた参照が `parent` の場合の直し方と、残さない成果物へのリンクの直し方を、スキルと仕様書に加える。記述が増えることは受け入れる。
 
 ## 修正内容
 

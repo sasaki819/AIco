@@ -1,9 +1,9 @@
 ---
 id: implementation-round2-003-admin-branch-pr-has-no-link-check
 title: pr-only の管理用ブランチには、PR / MR を出す前のリンクの確認がなく、アーカイブの PR / MR の統合でもリンクが切れる
-status: open
+status: in-progress
 created: 2026-12-29 23:09:20
-updated: 2026-12-29 23:09:20
+updated: 2026-12-29 23:50:27
 severity: minor
 reviewer: worker-high
 ---
@@ -49,7 +49,10 @@ reviewer: worker-high
 
 ## 採否判断（人間選別）
 
-<!-- 採用（in-progress）または見送り（cancelled）の判断と理由を記録する -->
+- **判断**：採用（`in-progress`・2026-12-29、人間が承認）
+- **理由・方針**：
+  - 書かれたとおりに進めても、統合した後にリンクが切れる順序が残るため、直す。
+  - 案 1 を採る。`aico-archive` の最後に、`pr-only` では PR / MR を出す前に最新の統合ブランチを取り込み、`doctor.py` で確かめる手順を加える。アーカイブ以外の管理用ブランチには効かないことは、頻度が低く、後から気づいて直せるため、受け入れる。
 
 ## 修正内容
 

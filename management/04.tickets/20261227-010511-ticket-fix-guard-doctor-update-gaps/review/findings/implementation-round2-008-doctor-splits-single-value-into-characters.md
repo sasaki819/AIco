@@ -1,9 +1,9 @@
 ---
 id: implementation-round2-008-doctor-splits-single-value-into-characters
 title: doctor.py が、配列の項目にある単一の値を 1 文字ずつ検査し、同じ原因の ERROR を大量に出す
-status: open
+status: in-progress
 created: 2026-12-29 23:17:40
-updated: 2026-12-29 23:17:40
+updated: 2026-12-29 23:50:28
 severity: minor
 reviewer: worker-high
 ---
@@ -52,7 +52,10 @@ management/02.discussions/<ID>.md: tickets '0' が実在するチケットでは
 
 ## 採否判断（人間選別）
 
-<!-- 採用（in-progress）または見送り（cancelled）の判断と理由を記録する -->
+- **判断**：採用（`in-progress`・2026-12-29、人間が承認）
+- **理由・方針**：
+  - 1 つの原因が 20 件以上の `ERROR` になり、ほかの問題を見つけにくいため、直す。以前からの問題だが、`implementation-round1-009` で作った処理を使えて変更が小さいため、このチケットに含める。
+  - 案 1 を採る。相互参照を検査する箇所と、相手の記録を確かめる箇所で、`ref_ids()` を使う。
 
 ## 修正内容
 

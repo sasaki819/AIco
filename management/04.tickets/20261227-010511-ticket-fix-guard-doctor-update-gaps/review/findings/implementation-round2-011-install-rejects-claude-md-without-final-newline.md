@@ -1,9 +1,9 @@
 ---
 id: implementation-round2-011-install-rejects-claude-md-without-final-newline
 title: install.py が、末尾に改行のない CLAUDE.md を「独自記述が含まれている」として止める
-status: open
+status: in-progress
 created: 2026-12-29 23:17:40
-updated: 2026-12-29 23:17:40
+updated: 2026-12-29 23:50:28
 severity: minor
 reviewer: worker-high
 ---
@@ -44,7 +44,10 @@ reviewer: worker-high
 
 ## 採否判断（人間選別）
 
-<!-- 採用（in-progress）または見送り（cancelled）の判断と理由を記録する -->
+- **判断**：採用（`in-progress`・2026-12-29、人間が承認）
+- **理由・方針**：
+  - 不具合 20 と同じ種類の、原因と違う表示のため、直す。以前からの問題だが、1 行の変更で済むため、このチケットに含める。
+  - 案 1 を採る。`install.py` も、前後の空白と改行コードの違いを除いて、`@AGENTS.md` と比べる。
 
 ## 修正内容
 

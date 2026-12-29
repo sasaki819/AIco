@@ -1,9 +1,9 @@
 ---
 id: implementation-round2-006-ac20-narrowed-without-decision-record
 title: AC 20 に加えた「導入済みの場合を除き」の判断が、判断ログに記録されていない
-status: open
+status: in-progress
 created: 2026-12-29 23:09:20
-updated: 2026-12-29 23:09:20
+updated: 2026-12-29 23:50:27
 severity: minor
 reviewer: worker-high
 ---
@@ -36,7 +36,10 @@ reviewer: worker-high
 
 ## 採否判断（人間選別）
 
-<!-- 採用（in-progress）または見送り（cancelled）の判断と理由を記録する -->
+- **判断**：採用（`in-progress`・2026-12-29、人間が承認）
+- **理由・方針**：
+  - 受け入れ条件を変えたことが、記録から追えないため、直す。
+  - 案 1 を採る。判断ログに、変えたことと理由を書く。例外（導入済みの場合を除く）は、この採否とあわせて人間が了承した。
 
 ## 修正内容
 

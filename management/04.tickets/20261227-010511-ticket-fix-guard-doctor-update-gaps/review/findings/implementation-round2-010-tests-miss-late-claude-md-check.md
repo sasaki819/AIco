@@ -1,9 +1,9 @@
 ---
 id: implementation-round2-010-tests-miss-late-claude-md-check
 title: CLAUDE.md の確認を書き込みの後へ移すなど、4 通りの壊し方を自動テストが検出しない
-status: open
+status: in-progress
 created: 2026-12-29 23:17:40
-updated: 2026-12-29 23:17:40
+updated: 2026-12-29 23:50:28
 severity: minor
 reviewer: worker-high
 ---
@@ -51,7 +51,10 @@ reviewer: worker-high
 
 ## 採否判断（人間選別）
 
-<!-- 採用（in-progress）または見送り（cancelled）の判断と理由を記録する -->
+- **判断**：採用（`in-progress`・2026-12-29、人間が承認）
+- **理由・方針**：
+  - 前回直した問題が、後の変更で戻っても気づけないため、直す。
+  - 案 1 を採る。4 つともテストを加える。テストの時間が数秒延びることは受け入れる。
 
 ## 修正内容
 

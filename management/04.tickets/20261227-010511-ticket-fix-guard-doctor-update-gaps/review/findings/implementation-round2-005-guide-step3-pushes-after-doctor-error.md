@@ -1,9 +1,9 @@
 ---
 id: implementation-round2-005-guide-step3-pushes-after-doctor-error
 title: ガイドの Step 3 のコマンド例を続けて実行すると、リンク切れが表示されても push される
-status: open
+status: in-progress
 created: 2026-12-29 23:09:20
-updated: 2026-12-29 23:09:20
+updated: 2026-12-29 23:50:27
 severity: minor
 reviewer: worker-high
 ---
@@ -40,7 +40,10 @@ reviewer: worker-high
 
 ## 採否判断（人間選別）
 
-<!-- 採用（in-progress）または見送り（cancelled）の判断と理由を記録する -->
+- **判断**：採用（`in-progress`・2026-12-29、人間が承認）
+- **理由・方針**：
+  - リンクが切れたまま push されるため、直す。
+  - 案 1 を採る。`tools/aico doctor` の前に、リンク切れが表示されたら push する前に直してコミットする、というコメントを加える。まとめて貼り付けた場合に止まらないことは受け入れる。
 
 ## 修正内容
 

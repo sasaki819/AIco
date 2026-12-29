@@ -1,9 +1,9 @@
 ---
 id: implementation-round2-007-written-path-not-matched-by-id
 title: パスのまま書かれた参照は、ID で指定すると外れず、--add では ID が重ねて加わる
-status: open
+status: in-progress
 created: 2026-12-29 23:17:40
-updated: 2026-12-29 23:17:40
+updated: 2026-12-29 23:50:28
 severity: minor
 reviewer: worker-high
 ---
@@ -54,7 +54,10 @@ Runbook 実施記録に `followups: [management/02.discussions/<ID>.md]` と書�
 
 ## 採否判断（人間選別）
 
-<!-- 採用（in-progress）または見送り（cancelled）の判断と理由を記録する -->
+- **判断**：採用（`in-progress`・2026-12-29、人間が承認）
+- **理由・方針**：
+  - `implementation-round1-008` で問題にした「外れないまま正常終了する」ことが、この条件で残るため、直す。
+  - 案 1 を採る。書かれているパスも ID に置き換えてから比べる。指定していないパスも ID に直ることは受け入れる。
 
 ## 修正内容
 

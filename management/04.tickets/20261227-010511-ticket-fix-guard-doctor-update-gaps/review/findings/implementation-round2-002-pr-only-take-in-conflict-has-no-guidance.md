@@ -1,9 +1,9 @@
 ---
 id: implementation-round2-002-pr-only-take-in-conflict-has-no-guidance
 title: pr-only で PR / MR を出す前に取り込んで競合した場合の、解消の方法と、変更ファイルの更新し直しが書かれていない
-status: open
+status: in-progress
 created: 2026-12-29 23:09:20
-updated: 2026-12-29 23:09:20
+updated: 2026-12-29 23:50:27
 severity: minor
 reviewer: worker-high
 ---
@@ -50,7 +50,10 @@ reviewer: worker-high
 
 ## 採否判断（人間選別）
 
-<!-- 採用（in-progress）または見送り（cancelled）の判断と理由を記録する -->
+- **判断**：採用（`in-progress`・2026-12-29、人間が承認）
+- **理由・方針**：
+  - 取り込む手順を加えたことで、手順の途中で競合に出会うようになったため、直す。
+  - 案 1 を採る。記録の frontmatter の競合は「2. 統合ブランチ側」の手順 1 の方法で解消し、成果物の競合を解消した場合は、検証・`## 変更ファイル`・DoD を更新し直すと書く。前提条件と見出しも揃える。手順が長くなることは受け入れる。
 
 ## 修正内容
 
