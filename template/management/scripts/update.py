@@ -197,7 +197,7 @@ def main() -> int:
             "作業ツリーに未コミット変更があるためアップデートを中止します。先にコミットまたは退避してください"
         )
 
-    require_integration_branch(ctx, allow_non_integration=False)
+    require_integration_branch(ctx, accepts_override=False)
 
     if cur_sv > tgt_sv:
         raise AicoError(

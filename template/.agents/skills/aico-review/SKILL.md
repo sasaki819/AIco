@@ -30,11 +30,11 @@ description: 独立コンテキストのワーカーへ委譲して成果物を�
    ```bash
    uv run <管理ルート>/scripts/create_review_finding.py --target <対象> [--next-round|--round <N>] --slug <slug> --title "<件名>" --severity <critical|major|minor> --reviewer "<実施者>" --json
    ```
-3. ワーカーは `record_review_run.py` で `review/index.md` の初期化（Runbook 実施記録で指摘 0 件の場合も含む）および `## レビュー実施記録` の追記を行い、`rebuild_indexes.py --scope reviews --target <対象>` で `## 指摘一覧` を再生成したうえで、親セッションへは件数・重要度別内訳・各指摘の 1 行サマリ一覧・実行環境・未確認事項のみを返却する（ワーカー側のサンドボックス制約等で編集不可の場合は、制約理由と指摘内容を明記して親セッションへ引き継ぐ）。
+3. ワーカーは `record_review_run.py` で `review/index.md` の初期化（Runbook 実施記録で指摘 0 件の場合も含む）および `## レビュー実施記録` の追記を行い、`rebuild_indexes.py --scope reviews --target <対象>` で `## 指摘一覧` を再生成したうえで、親セッションへは件数・重要度別内訳・各指摘の 1 行サマリ一覧・実行環境・未確認事項のみを返却する（ワーカー側のサンドボックス制約等で編集不可の場合は、制約理由と指摘内容を明記して親セッションへ引き継ぐ）。比較基点には、レビューした差分の元になるコミットのハッシュを書き、未コミットの変更も対象にした場合は `(+uncommitted)` を付ける。
    ```bash
    uv run <管理ルート>/scripts/record_review_run.py --target <対象> --kind initial [--round <N>] --reviewer "<実施者>" --base-commit "<比較基点>" --env "<実行環境>" --unverified "<未確認事項>" --json
    ```
-4. 親セッションはワーカーの返却結果を受け、チケット対象時は指摘が1件以上あれば `phase_status: triaging` へ更新し、0件であれば人間承認のうえ次フェーズの `working` へ進める（`closing` の場合は変更せず、`aico-ticket-close` で完了を確定する）。Runbook 実施記録時は `phase_status` を更新しない。
+4. 親セッションはワーカーの返却結果を受け、チケット対象時は指摘が1件以上あれば `phase_status: triaging` へ更新し、0件であれば人間承認のうえ次フェーズの `working` へ進める（`closing` の場合は変更せず、`aico-ticket-close` で完了を確定する）。Runbook 実施記録時は `phase_status` を更新せず、0件であれば `aico-runbook-run` に戻って完了を確定する。
 
 ### 2. チケットおよび Runbook 実施記録：人間レビュー指摘の記録モード
 
@@ -45,7 +45,7 @@ description: 独立コンテキストのワーカーへ委譲して成果物を�
    uv run <管理ルート>/scripts/create_review_finding.py --target <対象> [--next-round|--round <N>] --slug <slug> --title "<件名>" --severity <critical|major|minor> --reviewer "human" --status in-progress --json
    ```
 2. プロジェクト固有の Markdown 規約・スキル（未定義かつ有効時のみ `aico-write-markdown` を適用、二重適用しない）に従って対象・指摘内容と根拠・採否判断（人間直接指摘のため採用）を記入する。
-3. `record_review_run.py` で実施記録を追記し（`--reviewer` は `human` または人間の氏名）、`rebuild_indexes.py --scope reviews --target <対象>` で指摘一覧を再生成する。
+3. `record_review_run.py` で実施記録を追記し（`--reviewer` は `human` または人間の氏名。比較基点の書き方は、独立 AI レビューの手順 3 と同じ）、`rebuild_indexes.py --scope reviews --target <対象>` で指摘一覧を再生成する。
    ```bash
    uv run <管理ルート>/scripts/record_review_run.py --target <対象> --kind initial [--round <N>] --reviewer "human" --base-commit "<比較基点>" --env "<実行環境>" --unverified "<未確認事項>" --json
    ```
@@ -65,7 +65,7 @@ description: 独立コンテキストのワーカーへ委譲して成果物を�
   - AI レビュー指摘あり → `<phase> / triaging`
   - 人間レビュー即採用（`in-progress`）→ `<phase> / fixing`
   - 指摘なし → 合意した次フェーズ `working`（`closing` 時は変更せず `aico-ticket-close` へ）
-- Runbook 実施記録対象時：実施記録追記および指摘ファイル作成（`phase_status` なし）。
+- Runbook 実施記録対象時：実施記録追記および指摘ファイル作成（`phase_status` なし）。指摘なし → `aico-runbook-run` へ。
 - 単一文書対象時：状態変更なし。
 
 ## 報告形式
@@ -73,4 +73,4 @@ description: 独立コンテキストのワーカーへ委譲して成果物を�
 - レビュー対象（チケット時はフェーズ・ラウンド、Runbook 実施記録時はラウンド）と実施モード（独立 AI / 人間記録）
 - 検出・記録した指摘件数（重要度別内訳）と要点
 - 確認した実行環境および未確認事項
-- 次のアクションを `AGENTS.md` の選択肢提示ルールに沿って案内する（例：`aico-review-triage` / `aico-review-fix` / 次フェーズ進行）
+- 次のアクションを `AGENTS.md` の選択肢提示ルールに沿って案内する（例：`aico-review-triage` / `aico-review-fix` / 次フェーズ進行 / Runbook 実施記録で指摘なしなら `aico-runbook-run`）

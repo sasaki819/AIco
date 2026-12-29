@@ -8,31 +8,52 @@ from pathlib import Path
 
 from .cli import AicoError
 
+BOM_ISSUE = "UTF-8 BOM が含まれています"
+
+
+class UnreadableFileError(AicoError):
+    """A file whose content cannot be used, keeping the reason apart from the path."""
+
+    def __init__(self, path: Path, reason: str) -> None:
+        super().__init__(f"{path}: {reason}")
+        self.path = path
+        self.reason = reason
+
+
+def _read_failure(exc: OSError | UnicodeDecodeError) -> str:
+    if isinstance(exc, UnicodeDecodeError):
+        return f"UTF-8 として読み込めません: {exc}"
+    return f"ファイルを読み込めません: {exc}"
+
 
 def check_utf8_lf(path: Path) -> list[str]:
-    """Return list of encoding/newline violations for a file."""
+    """Return list of encoding/newline violations for a file (failing to read it is one of them)."""
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        return [_read_failure(exc)]
     issues: list[str] = []
-    raw = path.read_bytes()
     if raw.startswith(b"\xef\xbb\xbf"):
-        issues.append("UTF-8 BOM が含まれています")
+        issues.append(BOM_ISSUE)
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError as exc:
-        issues.append(f"UTF-8 として読み込めません: {exc}")
+        issues.append(_read_failure(exc))
         return issues
     if "\r\n" in text or "\r" in text:
         issues.append("改行コードが LF に統一されていません（CR/CRLF を検出）")
     return issues
 
 
-def read_text_utf8(path: Path) -> str:
-    """Read UTF-8 text file cleanly."""
+def read_text_utf8(path: Path, *, reject_bom: bool = False) -> str:
+    """Read UTF-8 text file cleanly. The reason of a failure is worded as in check_utf8_lf()."""
     try:
-        return path.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise AicoError(f"ファイルを読み込めません: {path} ({exc})") from exc
-    except UnicodeDecodeError as exc:
-        raise AicoError(f"UTF-8 として読み込めません: {path} ({exc})") from exc
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise UnreadableFileError(path, _read_failure(exc)) from exc
+    if reject_bom and text.startswith("\ufeff"):
+        raise UnreadableFileError(path, BOM_ISSUE)
+    return text
 
 
 def ensure_not_exists(path: Path, label: str = "出力先") -> None:

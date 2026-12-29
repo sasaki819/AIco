@@ -3,9 +3,9 @@ id: 20261227-010511-ticket-fix-guard-doctor-update-gaps
 title: ブランチガード・診断・更新処理などの既存不具合 14 件を修正する
 status: in-progress
 created: 2026-12-27 01:05:11
-updated: 2026-12-29 16:18:02
+updated: 2026-12-29 20:38:44
 phase: implementation
-phase_status: working
+phase_status: reviewing
 branch: feature/20261227-010511-ticket-fix-guard-doctor-update-gaps
 parent: null
 children: []
@@ -49,6 +49,16 @@ adrs: []
 | 15 | `update_frontmatter.py`・`create_adr.py`・`create_ticket.py` | 参照（`--ticket`・`--parent`・`--add discussions=` など）に、ID ではなく記録のパスを渡すと、パスがそのまま記録される。多くは書き込んだ後にエラーになり、`followups` と `superseded_by` は成功扱いになる。 |
 | 16 | `update_frontmatter.py` | 記録以外で frontmatter のあるファイルを `--file` に指定すると、`Unexpected error: 'other'` としか表示しない。 |
 
+### 実装中に見つけた不具合
+
+2026-12-29 に、実装と、手順どおりに進められるかの確認の中で見つけ、写しで再現した（[002-procedure-walkthrough](notes/002-procedure-walkthrough.md)）。小さな修正で、実装のレビューにまとめられるため、このチケットで直す。
+
+| 番号 | 場所 | 現在の動作 |
+| :--- | :--- | :--- |
+| 17 | `update_frontmatter.py`・`doctor.py` | Runbook 実施記録は、未解決のレビュー指摘（`open` / `in-progress`）が残っていても `done` にでき、診断も検出しない。チケットでは、どちらも止まる。 |
+| 18 | `doctor.py`・`sync_agents.py`・`installer/upgrade.py` | ファイルに問題があるときに、原因を示さないか、案内どおりにしても直らない。<br>・`AGENTS.md` の先頭行が開始マーカーで、BOM が付いている場合：「マーカーがない」と表示する。<br>・`CLAUDE.md` に BOM が付いている場合：「独自記述が含まれている」と表示する。案内どおり `sync_agents.py` を実行しても、同じ理由で止まる。<br>・`AGENTS.md` が UTF-8 でない場合：`upgrade.py` が、ファイル名を示さずに「想定外のエラー」で止まる。<br>・任意スキルの退避原本に異常がある場合：`tools/aico update` での復元を案内するが、多くの場合、更新も同じ理由で止まる。 |
+| 19 | `aico-ticket-close` | `local-update` で、作業中に統合ブランチで作成した ADR や子チケットへのリンクを DoD に書くと、統合するまで、作業ブランチの `doctor.py` が `ERROR` になる。避け方が書かれていない。 |
+
 ### 改善の候補
 
 不具合ではないが、Part 2 の確認で見つかった改善の候補である（発見時の記録は、[plan.md](../20261227-010511-ticket-pr-only-skills-and-docs/plan.md) の判断ログ、[確認結果](../20261227-010511-ticket-pr-only-skills-and-docs/notes/002-skill-scenario-check.md)、[closing-round9-001](../20261227-010511-ticket-pr-only-skills-and-docs/review/findings/closing-round9-001-parent-cancel-cannot-see-children.md) の再確認結果）。  
@@ -86,9 +96,12 @@ adrs: []
 - [ ] 14：起票をコミットする前でも、`aico-ticket-cancel` に書かれた方法で、子が見つかること。
 - [ ] 15：参照を記録のパスで指定しても、frontmatter には ID だけが書かれること。参照が誤っているときは、どのファイルも変えずに停止すること。
 - [ ] 16：`update_frontmatter.py` に記録以外のファイルを指定したとき、更新できない理由とファイル名を示すこと。
+- [ ] 17：Runbook 実施記録に未解決のレビュー指摘が残っているとき、`update_frontmatter.py` が `done` への更新を拒否し、`doctor.py` が `ERROR` として検出すること。
+- [ ] 18：表の 4 つの場合に、原因とファイル名を示し、案内どおりにすると直ること。
+- [ ] 19：`local-update` で、作業中に統合ブランチで作成した記録へリンクするときは、先に統合ブランチを取り込む必要があることが、`aico-ticket-close` からわかること。
 - [ ] 「改善の候補」のうち、このチケットで行う 6 件を反映すること。
 - [ ] 確定した動作に合わせて、仕様書（`docs/03.spec/`）とユーザーガイド（`docs/04.user-guide/`、および同期先の `template/management/01.manual/`）の関連箇所を更新すること。
-- [ ] 不具合 16 件それぞれの再発を検出する自動テストを追加し、Linux および Windows 11（管理者／通常権限）で全件通過し `tools/aico doctor --strict` が通ること。
+- [ ] 不具合 19 件それぞれの再発を検出する自動テストを追加し、Linux および Windows 11（管理者／通常権限）で全件通過し `tools/aico doctor --strict` が通ること。
 
 ## DoR（着手合意）
 
@@ -104,9 +117,9 @@ adrs: []
 
 ## 現在地
 
-- **状況**：設計（仕様書 7 件）の承認を得て、実装を始めた
+- **状況**：不具合 19 件と改善の候補 6 件の実装を終え、独立ワーカーによる実装レビューを行っている（対象は「スクリプトとインストーラー」「スキルと文書」の 2 つに分け、設計も合わせて確認する）
 - **ブロッカー（確認待ち）**：なし
-- **次に取る行動**：スクリプトとインストーラーの不具合を検出するテストを用意し、直す（[plan.md](plan.md) のステップ 2）
+- **次に取る行動**：レビューの指摘を一覧にし、人間が採否を決める（[plan.md](plan.md) のステップ 6）
 
 ## 変更ファイル
 
@@ -131,3 +144,4 @@ adrs: []
 - 後続チケット（改善の候補から分けた、スクリプトの改善）：[20261229-115736-ticket-warn-stale-base-and-started-tickets](../20261229-115736-ticket-warn-stale-base-and-started-tickets/index.md)
 - 後続チケット（改善の候補から分けた、スキルの改善）：[20261229-115736-ticket-fill-skill-procedure-gaps](../20261229-115736-ticket-fill-skill-procedure-gaps/index.md)
 - 後続チケット（計画レビューの指摘から分けた、スキルの frontmatter の正確な検査）：[20261229-135147-ticket-bundle-yaml-parser-for-skill-check](../20261229-135147-ticket-bundle-yaml-parser-for-skill-check/index.md)
+- 後続チケット（設計中に見つけた不具合から分けた、独自スキルのファイルの同期）：[20261229-161847-ticket-mirror-all-custom-skill-files](../20261229-161847-ticket-mirror-all-custom-skill-files/index.md)

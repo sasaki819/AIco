@@ -2149,53 +2149,61 @@ def verify(ctx):
             base = Path(td)
             src_v1 = make_source_copy(base / "src_v1", version="0.1.0", strip_git=True)
             src_v2 = make_source_copy(base / "src_v2_legacy_doc", version="0.2.0", strip_git=True)
-            repo = setup_installed_repo(base / "proj_checks_fb", integration_branch="main", tools="claude", source_dir=src_v1)
-
-            # Replace doctor.py in the upgrade source so Step 5 executes a legacy-format doctor stub
-            # (only data.checks contains WARN + remediation, without data.remediations)
-            stub_doctor = (
-                "#!/usr/bin/env python3\n"
-                "import json\n"
-                "payload = {\n"
-                "    'status': 'warn',\n"
-                "    'id': None,\n"
-                "    'path': None,\n"
-                "    'changed_files': [],\n"
-                "    'warnings': ['[テスト] 旧形式警告メッセージ'],\n"
-                "    'errors': [],\n"
-                "    'data': {\n"
-                "        'strict': False,\n"
-                "        'summary': {'ok': 5, 'warn': 1, 'error': 0},\n"
-                "        'checks': [\n"
-                "            {\n"
-                "                'category': 'テスト',\n"
-                "                'level': 'OK',\n"
-                "                'message': '正常項目',\n"
-                "                'remediation': '',\n"
-                "            },\n"
-                "            {\n"
-                "                'category': 'テスト',\n"
-                "                'level': 'WARN',\n"
-                "                'message': '旧形式警告メッセージ',\n"
-                "                'remediation': 'legacy-remediation-command --fix',\n"
-                "            },\n"
-                "        ],\n"
-                "    },\n"
-                "}\n"
-                "print(json.dumps(payload, ensure_ascii=False))\n"
-            )
-            (src_v2 / "template" / "management" / "scripts" / "doctor.py").write_text(
-                stub_doctor, encoding="utf-8", newline="\n"
+            origin = setup_installed_repo(
+                base / "proj_checks_fb", integration_branch="main", tools="claude", source_dir=src_v1
             )
 
-            p_upg = run_cmd(
-                [sys.executable, str(src_v2 / "installer" / "upgrade.py"), "--source", str(src_v2)],
-                repo,
-            )
-            self.assertEqual(p_upg.returncode, 0, p_upg.stdout + p_upg.stderr)
-            self.assertIn("doctor 診断結果: OK=5, WARN=1, ERROR=0", p_upg.stdout)
-            self.assertIn("警告（1件）:", p_upg.stdout)
-            self.assertIn("  - [テスト] 旧形式警告メッセージ -> legacy-remediation-command --fix", p_upg.stdout)
+            for level, key, rc, header in (
+                ("WARN", "warnings", 0, "警告（2件）:"),
+                ("ERROR", "errors", 1, "ERROR: ステップ5 (doctor.py) でエラーを検出しました:"),
+            ):
+                # Replace doctor.py in the upgrade source so Step 5 executes a legacy-format doctor stub
+                # (only data.checks contains the remediation, without data.remediations)
+                messages = {"旧形式メッセージ": "legacy-remediation-command --fix", "修復案内のないメッセージ": ""}
+                checks = [
+                    {"category": "テスト", "level": lv, "message": message, "remediation": remediation}
+                    for lv, items in (("OK", {"正常項目": ""}), (level, messages))
+                    for message, remediation in items.items()
+                ]
+                summary = {"ok": 5, "warn": 0, "error": 0, level.lower(): 2}
+                payload = {
+                    "status": level.lower(),
+                    "id": None,
+                    "path": None,
+                    "changed_files": [],
+                    "warnings": [],
+                    "errors": [],
+                    "data": {"strict": False, "summary": summary, "checks": checks},
+                    key: [f"[テスト] {message}" for message in messages],
+                }
+                (src_v2 / "template" / "management" / "scripts" / "doctor.py").write_text(
+                    "#!/usr/bin/env python3\n"
+                    "import json, sys\n"
+                    f"print(json.dumps({payload!r}, ensure_ascii=False))\n"
+                    f"sys.exit({rc})\n",
+                    encoding="utf-8",
+                    newline="\n",
+                )
+                with self.subTest(level=level):
+                    repo = base / f"proj_{key}"
+                    shutil.copytree(origin, repo)
+                    p_upg = run_cmd(
+                        [sys.executable, str(src_v2 / "installer" / "upgrade.py"), "--source", str(src_v2)],
+                        repo,
+                    )
+                    self.assertEqual(p_upg.returncode, rc, p_upg.stdout + p_upg.stderr)
+                    lines = (p_upg.stdout + p_upg.stderr).splitlines()
+                    self.assertIn(header, lines)
+                    if level == "WARN":
+                        self.assertIn("doctor 診断結果: OK=5, WARN=2, ERROR=0", lines)
+                    shown = [line.strip() for line in lines if "メッセージ" in line]
+                    self.assertEqual(
+                        shown,
+                        [
+                            "- [テスト] 旧形式メッセージ -> legacy-remediation-command --fix",
+                            "- [テスト] 修復案内のないメッセージ",
+                        ],
+                    )
 
     def _prepare_legacy_wrapper_repo(
         self,
@@ -2889,12 +2897,14 @@ class TestIntegrationPolicyLifecycle(unittest.TestCase):
     def _update(self, repo: Path, src: Path, *args: str) -> subprocess.CompletedProcess[str]:
         return run_script(repo, "update.py", "--source", str(src), "--json", *args, clear_ci_env=True)
 
-    def _assert_rejected(self, repo: Path, run: Any, expected: str) -> None:
+    def _assert_rejected(self, repo: Path, run: Any, expected: str) -> str:
         snap = snapshot_tree(repo)
         proc = run()
         self._assert_rc(proc, 1)
-        self.assertIn(expected, proc.stdout + proc.stderr)
+        output = proc.stdout + proc.stderr
+        self.assertIn(expected, output)
         self.assertEqual(snapshot_tree(repo), snap)
+        return output
 
     # ----- install.py -----
 
@@ -3345,8 +3355,14 @@ class TestIntegrationPolicyLifecycle(unittest.TestCase):
 
             def rejected(label: str) -> None:
                 for extra in ((), ("--dry-run",)):
-                    with self.subTest(label, extra=extra):
+                    with self.subTest(label, script="upgrade", extra=extra):
                         self._assert_rejected(repo, lambda: self._upgrade(repo, src, *extra), "統合ブランチ")
+                    with self.subTest(label, script="update", extra=extra):
+                        output = self._assert_rejected(
+                            repo, lambda: self._update(repo, src, *extra), "統合ブランチ 'develop' へ切り替えて"
+                        )
+                        # update.py does not accept this option, so it must not be offered
+                        self.assertNotIn("--allow-non-integration", output)
 
             git(repo, "checkout", "-b", "feature/wip")
             rejected("working-branch")
@@ -3361,6 +3377,99 @@ class TestIntegrationPolicyLifecycle(unittest.TestCase):
             after = self._manifest(repo)
             self.assertEqual(list(after), expected_keys)
             self.assertEqual(after, {**before, "integration_policy": "local-update", "aico_version": next_ver})
+
+    def test_upgrade_shows_doctor_errors_in_the_same_form_as_init(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            src, _ = self._next_version_source(base)
+            repo = self._repo(base)
+            disc_id, disc = self._create(repo, "create_discussion.py", "disc")
+            self._create(repo, "create_ticket.py", "ticket", "--discussion", disc_id)
+            _, broken = self._create(repo, "create_discussion.py", "broken")
+            self._set_refs(repo, disc, "tickets", [])
+            self._set_refs(repo, broken, "status", "no-such-status")
+
+            by_init = self._init(repo, "--tools", "claude", "--json")
+            self._assert_rc(by_init, 1)
+            expected = parse_json_output(by_init)["errors"]
+            self.assertTrue(any(" -> tools/aico init --sync-refs" in e for e in expected), expected)
+
+            self._commit(repo, "docs: broken records")
+            by_upgrade = self._upgrade(repo, src)
+            self._assert_rc(by_upgrade, 1)
+            header, *shown = parse_json_output(by_upgrade)["errors"][0].split("\n- ")
+            self.assertEqual(header, "ステップ5 (doctor.py) でエラーを検出しました:")
+            self.assertEqual(shown, expected)
+
+    def test_upgrade_names_the_cause_and_the_fix_of_unusable_agents_md(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            src, next_ver = self._next_version_source(base)
+            repo = self._repo(base)
+            agents = repo / "AGENTS.md"
+            original = agents.read_bytes()
+            bom = b"\xef\xbb\xbf"
+            for name, raw, cause in (
+                ("encoding", original + "日本語\n".encode("cp932"), "AGENTS.md: UTF-8 として読み込めません"),
+                ("bom", bom + original, "AGENTS.md: UTF-8 BOM が含まれています"),
+            ):
+                agents.write_bytes(raw)
+                self._commit(repo, f"docs: {name}")
+                for extra in ((), ("--dry-run",)):
+                    with self.subTest(name, extra=extra):
+                        output = self._assert_rejected(repo, lambda: self._upgrade(repo, src, *extra), cause)
+                        self.assertIn("UTF-8（BOM なし）・LF で保存し直すか、Git の履歴から正しい内容へ戻し", output)
+
+            # A BOM does no harm unless it hides the marker on the first line: the file is updated as before
+            agents.write_bytes(bom + "# 独自の規約\n\n".encode() + original)
+            self._commit(repo, "docs: own rules before the block")
+            self._assert_rc(self._upgrade(repo, src))
+            self.assertEqual(self._manifest(repo)["aico_version"], next_ver)
+            self.assertTrue(agents.read_bytes().startswith(bom + "# 独自の規約\n\n<!-- AICO:BEGIN -->\n".encode()))
+
+    def test_broken_optional_skill_originals_are_repaired_as_guided(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            src, next_ver = self._next_version_source(base)
+            repo = self._repo(base)
+            originals = repo / "management" / "templates" / "optional-skills"
+
+            def contents() -> dict[str, str]:
+                return {rel: digest for rel, (digest, _) in snapshot_tree(originals).items()}
+
+            distributed = contents()
+            fix = "Git の履歴から正しい内容へ戻すか、management/templates/optional-skills/ を削除してコミットしてから "
+
+            (originals / "aico-archive").mkdir()
+            (originals / "aico-archive" / "SKILL.md").write_bytes(b"# duplicate\n")
+            (originals / "aico-feedback.md").write_bytes(b"\x93\xfa\n")
+            (originals / "aico-write-markdown" / "SKILL.md").unlink()
+            (originals / "stray.sh").write_bytes(b"echo\n")
+            self._commit(repo, "chore: break the originals")
+
+            doctor = run_script(repo, "doctor.py", "--json", clear_ci_env=True)
+            self._assert_rc(doctor, 1)
+            remediations = parse_json_output(doctor)["data"]["remediations"]
+            for category in ("マニフェスト・ワーカー設定", "スキル・ワーカー同期"):
+                found = {m: r for m, r in remediations.items() if m.startswith(f"[{category}]") and "optional-skills" in m}
+                self.assertEqual(len(found), 4, remediations)
+                for message, remediation in found.items():
+                    with self.subTest(message):
+                        self.assertEqual(
+                            remediation,
+                            f"{fix}tools/aico update を実行してください（配布元の内容で作り直します）",
+                        )
+
+            for run in (self._update, self._upgrade):
+                output = self._assert_rejected(repo, lambda: run(repo, src), "オプショナルスキルの退避原本が競合しています")
+                self.assertIn(fix, output)
+
+            shutil.rmtree(originals)
+            self._commit(repo, "chore: remove the originals")
+            self._assert_rc(self._update(repo, src))
+            self.assertEqual(self._manifest(repo)["aico_version"], next_ver)
+            self.assertEqual(contents(), distributed)
+            self._assert_no_doctor_errors(repo)
 
     def test_upgrade_rejects_invalid_policy_on_either_side(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -3386,25 +3495,40 @@ class TestIntegrationPolicyLifecycle(unittest.TestCase):
     def test_upgrade_rejects_unusable_integration_branch(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)
-            src, _ = self._next_version_source(base)
+            src, next_ver = self._next_version_source(base)
             repo = self._repo(base)
+            missing = object()
+            branches = {"develop": ("develop",), "working": ("-B", "chore/mgmt"), "detached": ("--detach",)}
 
-            def rejected(policy: str, value: Any) -> None:
-                self._write_json(
-                    repo / self.MANIFEST,
-                    {**self._manifest(repo), "integration_policy": policy, "integration_branch": value},
-                )
-                self._commit(repo, "chore: unusable integration_branch")
-                with self.subTest(policy=policy, value=value):
-                    self._assert_rejected(
-                        repo, lambda: self._upgrade(repo, src), "導入先の integration_branch"
+            for policy, repaired_on in (("pr-only", "working"), ("local-update", "develop")):
+                for value in (missing, None, 5, ["develop"], "", "  ", " develop", "develop "):
+                    git(repo, "checkout", "develop")
+                    manifest = {**self._manifest(repo), "integration_policy": policy, "integration_branch": value}
+                    if value is missing:
+                        del manifest["integration_branch"]
+                    self._write_json(repo / self.MANIFEST, manifest)
+                    self._commit(repo, "chore: unusable integration_branch")
+                    # The branch check itself differs only by the value: try every branch with two of them
+                    for name in branches if value in (missing, " develop") else ("develop",):
+                        git(repo, "checkout", *branches[name])
+                        with self.subTest(policy=policy, value=manifest.get("integration_branch", "(missing)"), on=name):
+                            output = self._assert_rejected(
+                                repo, lambda: self._upgrade(repo, src), "導入先の integration_branch"
+                            )
+                            self.assertIn("tools/aico init --integration-branch", output)
+
+                with self.subTest("repair", policy=policy):
+                    copy = base / f"repaired-{policy}"
+                    shutil.copytree(repo, copy)
+                    git(copy, "checkout", *branches[repaired_on])
+                    self._assert_rc(self._init(copy, "--integration-branch", "develop"))
+                    self._commit(copy, "chore: repair integration_branch")
+                    self._assert_rc(self._upgrade(copy, src))
+                    after = self._manifest(copy)
+                    self.assertEqual(
+                        (after["integration_branch"], after["integration_policy"], after["aico_version"]),
+                        ("develop", policy, next_ver),
                     )
-
-            for policy in ("pr-only", "local-update"):
-                for value in ("", "  ", None, 5, ["develop"]):
-                    rejected(policy, value)
-            git(repo, "checkout", "-b", "chore/mgmt")
-            rejected("pr-only", None)
 
 
 if __name__ == "__main__":

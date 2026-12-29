@@ -27,15 +27,15 @@ description: 未選別（open）のレビュー指摘を人間へ提示し、人
    uv run <管理ルート>/scripts/update_frontmatter.py --file <指摘ファイル> --set status=<in-progress|cancelled> --json
    ```
 4. `rebuild_indexes.py --scope reviews --target <対象>` で `review/index.md` の指摘一覧を再生成する。
-5. チケット対象時は、採用指摘（`in-progress`）が1件以上あれば `phase_status: fixing` へ更新し、全件見送りなら人間確認のうえ合意した次フェーズの `working` へ進める（`closing` の場合は変更せず、`aico-ticket-close` で完了を確定する）。Runbook 実施記録時は `phase_status` を更新しない。
+5. チケット対象時は、採用指摘（`in-progress`）が1件以上あれば `phase_status: fixing` へ更新し、全件見送りなら人間確認のうえ合意した次フェーズの `working` へ進める（`closing` の場合は変更せず、`aico-ticket-close` で完了を確定する）。Runbook 実施記録時は `phase_status` を更新せず、全件見送りなら `aico-runbook-run` に戻って完了を確定する。
 
 ## 完了条件と状態更新
 
 - すべての `open` 指摘に人間の採否判断が記録され、`review/index.md` が更新されていること。
 - チケット対象時：採用あり → `<phase> / fixing`、全件見送り → 合意した次フェーズ `working`（`closing` 時は変更せず `aico-ticket-close` へ）。
-- Runbook 実施記録対象時：各指摘の `status` 更新のみ。
+- Runbook 実施記録対象時：各指摘の `status` 更新のみ（`phase_status` なし）。全件見送り → `aico-runbook-run` へ。
 
 ## 報告形式
 
 - 採用件数・見送り件数および各指摘の判断一覧
-- 更新後の状態と、次のアクションを `AGENTS.md` の選択肢提示ルールに沿って案内する（採用ありなら `aico-review-fix`、全件見送りなら次フェーズ進行）
+- 更新後の状態と、次のアクションを `AGENTS.md` の選択肢提示ルールに沿って案内する（採用ありなら `aico-review-fix`、全件見送りなら次フェーズ進行、Runbook 実施記録では `aico-runbook-run`）

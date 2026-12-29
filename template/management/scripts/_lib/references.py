@@ -11,10 +11,16 @@ from pathlib import Path
 from typing import Any
 
 from .cli import AicoError, to_posix_rel
-from .frontmatter import dump_frontmatter
 from .fs import write_text_atomic
 from .manifest import AicoContext
-from .validation import BIDIRECTIONAL_REFS, SCHEMA_KEYS, RecordInfo, collect_records
+from .validation import (
+    BIDIRECTIONAL_REFS,
+    FOLLOWUP_KINDS,
+    SCHEMA_KEYS,
+    RecordInfo,
+    collect_records,
+    rewrite_record,
+)
 
 RecordKey = tuple[str, str]
 BACKLINK_KEYS: tuple[str, ...] = (
@@ -34,7 +40,7 @@ _BACKLINK_EDGES: tuple[tuple[str, str, tuple[str, ...], str], ...] = (
         for (src_kind, src_key), (dst_kind, dst_key, _mode) in BIDIRECTIONAL_REFS.items()
     ),
     ("adr", "superseded_by", ("adr",), "supersedes"),
-    ("runbook_record", "followups", ("discussion", "ticket"), "followup_from"),
+    ("runbook_record", "followups", FOLLOWUP_KINDS, "followup_from"),
 )
 
 # Kinds that take part in bidirectional references, with labels for error messages
@@ -207,8 +213,9 @@ def sync_all_bidirectional_refs(
     """Complete one-sided references of all records (archived included) on their counterparts.
 
     Any broken, self, or conflicting-parent reference aborts before the first write, with all
-    problems listed. Returns sorted repo-relative POSIX paths of changed (or, with dry_run,
-    to be changed) files. Rerunning without new one-sided references changes nothing.
+    problems listed. `updated` of a ticket is kept, as in sync_bidirectional_ref(). Returns sorted
+    repo-relative POSIX paths of changed (or, with dry_run, to be changed) files. Rerunning
+    without new one-sided references changes nothing.
     """
     by_key: dict[RecordKey, RecordInfo] = {
         canonical_record_key(rec): rec
@@ -234,13 +241,15 @@ def sync_all_bidirectional_refs(
     pending: list[tuple[Path, str]] = []
     for (kind, rec_id), additions in missing.items():
         rec = by_key[(kind, rec_id)]
-        new_data = {**rec.data, "updated": timestamp}
+        new_data = dict(rec.data)
+        if kind != "ticket":
+            new_data["updated"] = timestamp
         for key, ids in additions.items():
             if key in SCHEMA_KEYS[kind]["lists"]:
                 new_data[key] = [*_written_refs(rec, key)[0], *sorted(ids)]
             else:
                 (new_data[key],) = ids
-        pending.append((rec.path, dump_frontmatter(new_data, rec.body, SCHEMA_KEYS[kind]["order"])))
+        pending.append((rec.path, rewrite_record(rec, new_data)))
 
     changed: list[str] = []
     for path, content in pending:

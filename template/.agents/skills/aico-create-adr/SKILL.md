@@ -23,7 +23,7 @@ description: 複数作業へ影響する重要な設計判断を ADR として�
 ## 手順
 
 1. 既存 ADR に重複や矛盾がないか確認する（必要時は `worker-low` で既存 ADR 確認、`worker-high` で代替案比較・影響調査を実施可）。
-2. `create_adr.py` で ADR ファイルを作成する（初期状態は原則 `open` とし、未承認ドラフト段階で `--supersedes` は指定しない）。
+2. `create_adr.py` で ADR ファイルを作成する（初期状態は原則 `open` とし、未承認ドラフト段階で `--supersedes` は指定しない）。`local-update` で作業中のチケットを `--ticket` に指定すると、統合ブランチにあるチケットの記録にも参照が加わる。作業ブランチを統合するときに競合した場合は、`aico-ticket-close` の手順で解消する。
    ```bash
    uv run <管理ルート>/scripts/create_adr.py --slug <slug> --title "<件名>" --status open [--discussion <議事録ID>] [--ticket <チケットID>] --json
    ```

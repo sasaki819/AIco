@@ -25,7 +25,11 @@ description: 繰り返し実施する定常作業を手順書（Runbook）とし
    ```
 2. 既存資料や過去ログから手順を構造化する必要がある場合は、必要時 `worker-middle` または `worker-low` へ委譲する。
 3. プロジェクト固有の Markdown 規約・スキル（未定義かつ有効時のみ `aico-write-markdown` を適用、二重適用しない）に従って `runbook.md` の各見出し（概要・前提条件・入力・手順・完了条件・異常時の対応・改訂履歴）を記入・改訂し、人間へ提示して承認を得る。
-4. 改訂時は `update_frontmatter.py` 等で `updated` 日時を更新する。`local-update` では、続けて `rebuild_indexes.py` で一覧を再生成する。
+4. 改訂時は、本文を直した後に、`update_frontmatter.py` で `updated` を現在日時にする（本文だけを直しても、自動では変わらない）。
+   ```bash
+   uv run <管理ルート>/scripts/update_frontmatter.py --file <runbook.md> --set updated=now --json
+   ```
+5. `local-update` では、`rebuild_indexes.py` で一覧を再生成する。
    ```bash
    uv run <管理ルート>/scripts/rebuild_indexes.py --json
    ```

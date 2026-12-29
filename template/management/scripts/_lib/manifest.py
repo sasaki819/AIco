@@ -30,12 +30,16 @@ INTEGRATION_POLICY_REMEDIATION = (
     "management/aico-manifest.json を修正するか、"
     "tools/aico init --integration-policy <local-update|pr-only> を実行してください"
 )
+INTEGRATION_BRANCH_REMEDIATION = (
+    "management/aico-manifest.json を修正するか、"
+    "tools/aico init --integration-branch <ブランチ名> を実行してください"
+)
+# integration_branch is required too, but validate_integration_branch() reports its absence
 REQUIRED_MANIFEST_KEYS = (
     "schema_version",
     "aico_version",
     "source_repository",
     "management_root",
-    "integration_branch",
     "tools",
     "worker_models",
 )
@@ -66,7 +70,7 @@ def load_manifest_raw(manifest_path: Path) -> dict[str, Any]:
         raise AicoError(f"aico-manifest.json が見つかりません: {manifest_path}")
     try:
         data = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise AicoError(f"aico-manifest.json の読み込みに失敗しました: {manifest_path} ({exc})") from exc
     if not isinstance(data, dict):
         raise AicoError(f"aico-manifest.json のトップレベルは JSON オブジェクトである必要があります: {manifest_path}")
@@ -262,6 +266,24 @@ def resolve_integration_policy(manifest: dict[str, Any], *, strict: bool = True)
     return DEFAULT_INTEGRATION_POLICY
 
 
+def validate_integration_branch(value: Any) -> list[str]:
+    """Validate integration_branch (None: missing or null). Returns list of error messages."""
+    if value is None:
+        return ["integration_branch が設定されていません（項目がないか null です）"]
+    if not isinstance(value, str) or not value or value != value.strip():
+        return [f"integration_branch は前後に空白のない非空の文字列である必要があります: {value!r}"]
+    return []
+
+
+def resolve_integration_branch(manifest: dict[str, Any]) -> str:
+    """Return integration_branch, or raise with guidance on how to repair an invalid one."""
+    value = manifest.get("integration_branch")
+    errs = validate_integration_branch(value)
+    if errs:
+        raise AicoError(f"{errs[0]}（{INTEGRATION_BRANCH_REMEDIATION}）")
+    return value
+
+
 def with_integration_policy(data: dict[str, Any], policy: str) -> dict[str, Any]:
     """Return a copy with integration_policy set, keeping key order.
 
@@ -306,10 +328,7 @@ def validate_manifest(data: dict[str, Any]) -> tuple[list[str], list[str]]:
         if not isinstance(mr, str) or not mr.strip() or Path(mr).is_absolute():
             errors.append(f"management_root は非空の相対パスである必要があります: {mr!r}")
 
-    if "integration_branch" in data:
-        ib = data["integration_branch"]
-        if not isinstance(ib, str) or not ib.strip():
-            errors.append(f"integration_branch は非空の文字列である必要があります: {ib!r}")
+    errors.extend(validate_integration_branch(data.get("integration_branch")))
 
     if "integration_policy" in data:
         errors.extend(validate_integration_policy(data["integration_policy"]))

@@ -27,8 +27,8 @@ from _lib.agents_sync import (
     resolve_all_optional_skills_originals,
 )
 from _lib.cli import EXIT_ERROR, EXIT_OK, AicoError, add_common_args, emit_result, run_cli, to_posix_rel
-from _lib.frontmatter import parse_frontmatter
-from _lib.fs import check_utf8_lf, read_text_utf8
+from _lib.frontmatter import NO_FRONTMATTER, read_frontmatter
+from _lib.fs import BOM_ISSUE, UnreadableFileError, check_utf8_lf, read_text_utf8
 from _lib.git_utils import (
     branch_exists,
     get_current_branch,
@@ -43,10 +43,12 @@ from _lib.indexes import (
     resolve_doctor_mode,
 )
 from _lib.manifest import (
+    INTEGRATION_BRANCH_REMEDIATION,
     INTEGRATION_POLICY_REMEDIATION,
     OPTIONAL_SKILLS,
     resolve_context,
     resolve_integration_policy,
+    validate_integration_branch,
     validate_integration_policy,
     validate_manifest,
     validate_pr_template_path,
@@ -54,10 +56,11 @@ from _lib.manifest import (
 from _lib.markdown_links import check_links_in_file, check_markdown_structure
 from _lib.markers import validate_hash_managed_markers, validate_markers
 from _lib.validation import (
+    FOLLOWUP_KINDS,
     RecordInfo,
     collect_records,
-    collect_review_findings,
     count_unresolved_findings,
+    detect_record_kind,
     is_active_status,
     validate_record_frontmatter,
 )
@@ -73,6 +76,15 @@ _PARENT_CONFLICT_REMEDIATION = (
     "親子関係が競合しているため、対象チケットの parent / children を手動または update_frontmatter.py で"
     "整合させてください（init --sync-refs では複数親競合を自動解消しません）"
 )
+_ENCODING_REMEDIATION = "UTF-8（BOM なし）・LF で保存し直すか、Git の履歴から正しい内容へ戻してください"
+_FRONTMATTER_REMEDIATION = (
+    "ファイル先頭の '---' で囲んだ YAML frontmatter を修正してください"
+    "（値は 1 行の文字列・null・文字列の配列で書く）"
+)
+_CLAUDE_MD_REMEDIATION = (
+    "必要な記述を AGENTS.md のマーカー外へ移し、CLAUDE.md を削除してから tools/aico sync_agents を実行してください"
+)
+_EXCEPT_UNREADABLE = "読み込めないファイルを除き、"
 
 
 def _extract_h2_section(body: str, heading_prefix: str) -> str | None:
@@ -181,8 +193,22 @@ def _build_cache_untrack_targets(tracked_paths: list[str]) -> list[str]:
     return sorted(targets)
 
 
-def _format_git_rm_target(path: str) -> str:
+def _quote_path(path: str) -> str:
     return f'"{path}"' if any(ch.isspace() for ch in path) else path
+
+
+def _unlink_remediation(rel_path: str, option: str) -> str:
+    """Return the command that removes a reference written in a record."""
+    return f"tools/aico update_frontmatter --file {_quote_path(rel_path)} {option} を実行してください"
+
+
+def _read_or_skip(path: Path, skipped: list[Path]) -> str | None:
+    """Read a file to check, or add it to skipped if it is not UTF-8 (Category 4 or 6 reports it)."""
+    try:
+        return read_text_utf8(path)
+    except UnreadableFileError:
+        skipped.append(path)
+        return None
 
 
 def _is_under_logical_dir(path: Path, directory: Path) -> bool:
@@ -241,6 +267,14 @@ def _stale_index_remediation(
     return f"tools/aico rebuild_indexes を実行してください{mode_hint}"
 
 
+def _originals_remediation(mgmt_rel: str) -> str:
+    """Return the fix for any broken original of the optional skills (upgrade.py gives the same one)."""
+    return (
+        f"Git の履歴から正しい内容へ戻すか、{mgmt_rel}/templates/optional-skills/ を削除してコミットしてから "
+        "tools/aico update を実行してください（配布元の内容で作り直します）"
+    )
+
+
 def _sync_error_remediation(error: str, mgmt_rel: str) -> str:
     if f"{mgmt_rel}/custom/skills" in error or "custom/skills/" in error or error.startswith(f"{mgmt_rel}/custom:"):
         return f"{mgmt_rel}/custom/skills/ の該当ファイル（シンボリックリンク・UTF-8/LF・禁止マーカー行）を修正してください"
@@ -250,7 +284,11 @@ def _sync_error_remediation(error: str, mgmt_rel: str) -> str:
         or "退避原本" in error
         or "オプショナルスキル" in error
     ):
-        return "tools/aico update でテンプレートを復元するか、配布元の template/management/templates/optional-skills/ を確認してください"
+        return _originals_remediation(mgmt_rel)
+    if error.startswith(f"{mgmt_rel}/templates/workers/"):
+        return "tools/aico update で復元してください"
+    if error.startswith("CLAUDE.md: "):
+        return _CLAUDE_MD_REMEDIATION
     if error.startswith("CLAUDE.md "):
         return "独自内容を AGENTS.md マーカー外へ退避してから tools/aico sync_agents を実行してください"
     return "aico-manifest.json やテンプレートを確認してください"
@@ -258,7 +296,7 @@ def _sync_error_remediation(error: str, mgmt_rel: str) -> str:
 
 def _sync_warn_remediation(warning: str, mgmt_rel: str) -> str:
     if warning.startswith("CLAUDE.md "):
-        return "CLAUDE.md の内容を確認してください"
+        return "CLAUDE.md の内容を確認し、不要であれば削除してください"
     if "H1 見出し" in warning:
         return "オーバーレイ本文の見出しを H2（## ）以下へ変更し、tools/aico sync_agents を実行してください"
     if "空または空白のみ" in warning:
@@ -374,13 +412,15 @@ def main() -> int:
     cat2_issue = False
     m_errors, m_warnings = validate_manifest(ctx.manifest)
     policy_errors = validate_integration_policy(ctx.manifest["integration_policy"]) if policy is None else []
+    branch_errors = validate_integration_branch(ctx.manifest.get("integration_branch"))
     for err in m_errors:
         cat2_issue = True
-        rem = (
-            INTEGRATION_POLICY_REMEDIATION
-            if err in policy_errors
-            else "management/aico-manifest.json を修正してください"
-        )
+        if err in policy_errors:
+            rem = INTEGRATION_POLICY_REMEDIATION
+        elif err in branch_errors:
+            rem = INTEGRATION_BRANCH_REMEDIATION
+        else:
+            rem = "management/aico-manifest.json を修正してください"
         _add_item(checks, cat, "ERROR", err, rem)
     for warn in m_warnings:
         cat2_issue = True
@@ -392,8 +432,8 @@ def main() -> int:
             "tools/aico init または aico-manifest.json 編集後に tools/aico sync_agents を実行してください",
         )
 
-    integ = str(ctx.manifest.get("integration_branch", ""))
-    if integ and is_git_available():
+    integ: str | None = None if branch_errors else ctx.manifest["integration_branch"]
+    if integ is not None and is_git_available():
         if not branch_exists(ctx.repo_root, integ):
             cat2_issue = True
             _add_item(
@@ -434,19 +474,14 @@ def main() -> int:
                         "tools/aico init --pr-template <パス> で雛形を配置するか、aico-manifest.json の pr_template を確認してください",
                     )
 
+    mgmt_rel = to_posix_rel(ctx.management_root, ctx.repo_root)
     opt_tpl_dir = ctx.management_root / "templates" / "optional-skills"
     _, opt_tpl_errors = resolve_all_optional_skills_originals(
         opt_tpl_dir, ctx.repo_root, OPTIONAL_SKILLS, check_encoding=True
     )
     for opt_err in opt_tpl_errors:
         cat2_issue = True
-        _add_item(
-            checks,
-            cat,
-            "ERROR",
-            opt_err,
-            "tools/aico update でテンプレートを復元するか、配布元の template/management/templates/optional-skills/ を確認してください",
-        )
+        _add_item(checks, cat, "ERROR", opt_err, _originals_remediation(mgmt_rel))
 
     if not cat2_issue:
         _add_item(checks, cat, "OK", "aico-manifest.json・worker_models および optional_skills は妥当です")
@@ -475,7 +510,7 @@ def main() -> int:
             )
         else:
             try:
-                if read_text_utf8(claude_md) != CLAUDE_MD_EXPECTED:
+                if read_text_utf8(claude_md, reject_bom=True) != CLAUDE_MD_EXPECTED:
                     cat3_issue = True
                     _add_item(
                         checks,
@@ -484,9 +519,9 @@ def main() -> int:
                         "CLAUDE.md の内容が '@AGENTS.md' 1行のみと一致しません",
                         "独自記述を AGENTS.md マーカー外へ移設し tools/aico sync_agents を実行してください",
                     )
-            except Exception as exc:
+            except UnreadableFileError as exc:
                 cat3_issue = True
-                _add_item(checks, cat, "ERROR", f"CLAUDE.md の読み込みに失敗しました: {exc}")
+                _add_item(checks, cat, "ERROR", f"CLAUDE.md: {exc.reason}", _CLAUDE_MD_REMEDIATION)
 
     for forbidden_ctx in (ctx.repo_root / "GEMINI.md", ctx.repo_root / ".github" / "copilot-instructions.md"):
         if forbidden_ctx.exists():
@@ -539,7 +574,7 @@ def main() -> int:
         if len(tracked_caches) > 3:
             preview += f" ほか {len(tracked_caches) - 3} 件"
         targets = _build_cache_untrack_targets(tracked_caches)
-        target_args = " ".join(_format_git_rm_target(t) for t in targets)
+        target_args = " ".join(_quote_path(t) for t in targets)
         _add_item(
             checks,
             cat,
@@ -712,7 +747,6 @@ def main() -> int:
     # =========================================================================
     cat = "スキル・ワーカー同期"
     cat4_issue = False
-    mgmt_rel = to_posix_rel(ctx.management_root, ctx.repo_root)
     try:
         drifts, sync_errors, sync_warns = diagnose_sync(ctx, only="all")
     except AicoError as exc:
@@ -743,26 +777,46 @@ def main() -> int:
             enc_errs = check_utf8_lf(skill_md)
             for ee in enc_errs:
                 cat4_issue = True
-                _add_item(checks, cat, "ERROR", f"{rel_skill}: {ee}")
-            if not enc_errs:
-                text = read_text_utf8(skill_md)
-                sdata, _ = parse_frontmatter(text)
-                if sdata is None:
-                    cat4_issue = True
-                    _add_item(checks, cat, "ERROR", f"{rel_skill}: YAML frontmatter がありません")
+                _add_item(checks, cat, "ERROR", f"{rel_skill}: {ee}", _ENCODING_REMEDIATION)
+            try:
+                sdata, _ = read_frontmatter(skill_md)
+            except UnreadableFileError as exc:
+                if exc.reason in enc_errs:
+                    continue
+                cat4_issue = True
+                if sd.name.startswith("aico-"):
+                    _add_item(checks, cat, "ERROR", f"{rel_skill}: {exc.reason}", "tools/aico update で復元してください")
+                elif exc.reason == NO_FRONTMATTER:
+                    _add_item(
+                        checks,
+                        cat,
+                        "ERROR",
+                        f"{rel_skill}: {exc.reason}",
+                        "ファイルの先頭に、name と description を書いた YAML frontmatter を加えてください",
+                    )
                 else:
-                    if sdata.get("name") != sd.name:
-                        cat4_issue = True
-                        _add_item(
-                            checks,
-                            cat,
-                            "ERROR",
-                            f"{rel_skill}: frontmatter の name ({sdata.get('name')!r}) がフォルダ名 ({sd.name!r}) と一致しません",
-                        )
-                    desc = sdata.get("description")
-                    if not isinstance(desc, str) or not desc.strip():
-                        cat4_issue = True
-                        _add_item(checks, cat, "ERROR", f"{rel_skill}: frontmatter の description が必須です")
+                    # Not necessarily an error: the lightweight parser rejects some valid YAML
+                    _add_item(
+                        checks,
+                        cat,
+                        "WARN",
+                        f"{rel_skill}: frontmatter を解析できないため、name と description を検査していません（{exc.reason}）",
+                        "正しい YAML であれば、このまま使えます。検査の対象にするには、"
+                        "値を 1 行の文字列・null・文字列の配列だけで書いてください",
+                    )
+                continue
+            if sdata.get("name") != sd.name:
+                cat4_issue = True
+                _add_item(
+                    checks,
+                    cat,
+                    "ERROR",
+                    f"{rel_skill}: frontmatter の name ({sdata.get('name')!r}) がフォルダ名 ({sd.name!r}) と一致しません",
+                )
+            desc = sdata.get("description")
+            if not isinstance(desc, str) or not desc.strip():
+                cat4_issue = True
+                _add_item(checks, cat, "ERROR", f"{rel_skill}: frontmatter の description が必須です")
     if not cat4_issue:
         _add_item(checks, cat, "OK", "スキル・ワーカー同期および SKILL.md 規約は正常です")
 
@@ -771,14 +825,25 @@ def main() -> int:
     # =========================================================================
     cat = "マーカー整合"
     cat5_issue = False
+    unread_marked: list[Path] = []
     if agents_md.is_file():
-        m_blocks, m_errs = validate_markers(read_text_utf8(agents_md))
-        for e in m_errs:
+        try:
+            agents_text = read_text_utf8(agents_md)
+        except UnreadableFileError as exc:
             cat5_issue = True
-            _add_item(checks, cat, "ERROR", f"AGENTS.md: {e}")
-        if not any(b.kind == "managed" for b in m_blocks):
-            cat5_issue = True
-            _add_item(checks, cat, "ERROR", "AGENTS.md に AICO:BEGIN〜AICO:END ブロックがありません")
+            _add_item(checks, cat, "ERROR", f"AGENTS.md: {exc.reason}", _ENCODING_REMEDIATION)
+        else:
+            m_blocks, m_errs = validate_markers(agents_text.removeprefix("\ufeff"))
+            if (m_blocks, m_errs) != validate_markers(agents_text):
+                # A BOM matters only when it hides a marker on the first line
+                cat5_issue = True
+                _add_item(checks, cat, "ERROR", f"AGENTS.md: {BOM_ISSUE}", _ENCODING_REMEDIATION)
+            for e in m_errs:
+                cat5_issue = True
+                _add_item(checks, cat, "ERROR", f"AGENTS.md: {e}")
+            if not any(b.kind == "managed" for b in m_blocks):
+                cat5_issue = True
+                _add_item(checks, cat, "ERROR", "AGENTS.md に AICO:BEGIN〜AICO:END ブロックがありません")
 
     if ga_text is not None:
         _, ga_m_errs = validate_hash_managed_markers(ga_text)
@@ -806,7 +871,10 @@ def main() -> int:
             cat5_issue = True
             _add_item(checks, cat, "ERROR", f"必須一覧ファイルが存在しません: {rel_idx}")
             continue
-        blocks, errs = validate_markers(read_text_utf8(idx_path))
+        text = _read_or_skip(idx_path, unread_marked)
+        if text is None:
+            continue
+        blocks, errs = validate_markers(text)
         for e in errs:
             cat5_issue = True
             _add_item(checks, cat, "ERROR", f"{rel_idx}: {e}")
@@ -823,17 +891,27 @@ def main() -> int:
 
     # Check ticket changed-files and review/index.md findings markers
     all_records: list[RecordInfo] = []
+    unread_records: list[UnreadableFileError] = []
     record_load_failed = False
     try:
-        all_records = collect_records(ctx.management_root, include_archived=True)
+        all_records = collect_records(ctx.management_root, include_archived=True, unreadable=unread_records)
     except Exception as exc:
         record_load_failed = True
         _add_item(checks, "記録・frontmatter・状態・相互参照", "ERROR", f"記録の読み込みに失敗しました: {exc}")
 
-    for rec in all_records:
-        if rec.kind == "ticket":
-            rel_t = to_posix_rel(rec.path, ctx.repo_root)
-            blocks, errs = validate_markers(read_text_utf8(rec.path))
+    # (kind, folder, record) of tickets and Runbook records. The record is None if its frontmatter
+    # cannot be read, which does not keep the other files of its folder from being checked.
+    record_folders: list[tuple[str, Path, RecordInfo | None]] = [
+        *((rec.kind, rec.container_path, rec) for rec in all_records),
+        *((detect_record_kind(ctx.management_root, exc.path), exc.path.parent, None) for exc in unread_records),
+    ]
+    record_folders = [item for item in record_folders if item[0] in ("ticket", "runbook_record")]
+
+    for kind, folder, _ in record_folders:
+        text = _read_or_skip(folder / "index.md", unread_marked) if kind == "ticket" else None
+        if text is not None:
+            rel_t = to_posix_rel(folder / "index.md", ctx.repo_root)
+            blocks, errs = validate_markers(text)
             for e in errs:
                 cat5_issue = True
                 _add_item(checks, cat, "ERROR", f"{rel_t}: {e}")
@@ -841,17 +919,17 @@ def main() -> int:
                 cat5_issue = True
                 _add_item(checks, cat, "ERROR", f"{rel_t}: changed-files マーカーがありません")
 
-        if rec.kind in ("ticket", "runbook_record"):
-            rev_idx = rec.container_path / "review" / "index.md"
-            if rev_idx.is_file():
-                rel_r = to_posix_rel(rev_idx, ctx.repo_root)
-                blocks, errs = validate_markers(read_text_utf8(rev_idx))
-                for e in errs:
-                    cat5_issue = True
-                    _add_item(checks, cat, "ERROR", f"{rel_r}: {e}")
-                if not any(b.kind == "auto" and b.label == "findings" for b in blocks):
-                    cat5_issue = True
-                    _add_item(checks, cat, "ERROR", f"{rel_r}: findings マーカーがありません")
+        rev_idx = folder / "review" / "index.md"
+        text = _read_or_skip(rev_idx, unread_marked) if rev_idx.is_file() else None
+        if text is not None:
+            rel_r = to_posix_rel(rev_idx, ctx.repo_root)
+            blocks, errs = validate_markers(text)
+            for e in errs:
+                cat5_issue = True
+                _add_item(checks, cat, "ERROR", f"{rel_r}: {e}")
+            if not any(b.kind == "auto" and b.label == "findings" for b in blocks):
+                cat5_issue = True
+                _add_item(checks, cat, "ERROR", f"{rel_r}: findings マーカーがありません")
 
     if skills_root.is_dir():
         for sd in sorted(p for p in skills_root.iterdir() if p.is_dir()):
@@ -859,11 +937,10 @@ def main() -> int:
             if not skill_md.is_file():
                 continue
             rel_skill = to_posix_rel(skill_md, ctx.repo_root)
-            try:
-                skill_text = read_text_utf8(skill_md)
-            except AicoError:
+            text = _read_or_skip(skill_md, unread_marked)
+            if text is None:
                 continue
-            _, sm_errs = validate_markers(skill_text)
+            _, sm_errs = validate_markers(text)
             for e in sm_errs:
                 cat5_issue = True
                 _add_item(
@@ -875,7 +952,13 @@ def main() -> int:
                 )
 
     if not cat5_issue:
-        _add_item(checks, cat, "OK", "すべての管理マーカー・自動生成マーカー・オーバーレイマーカーは正常です")
+        _add_item(
+            checks,
+            cat,
+            "OK",
+            f"{_EXCEPT_UNREADABLE if unread_marked else ''}"
+            "すべての管理マーカー・自動生成マーカー・オーバーレイマーカーは正常です",
+        )
 
     # =========================================================================
     # Category 6: 記録・frontmatter・状態・相互参照
@@ -891,12 +974,15 @@ def main() -> int:
         and p.is_file()
         and "__pycache__" not in p.parts
     )
+    encoding_errors: dict[str, list[str]] = {}
     for md in all_md_files:
-        for ee in check_utf8_lf(md):
+        rel_md = to_posix_rel(md, ctx.repo_root)
+        encoding_errors[rel_md] = check_utf8_lf(md)
+        for ee in encoding_errors[rel_md]:
             cat6_issue = True
-            _add_item(checks, cat, "ERROR", f"{to_posix_rel(md, ctx.repo_root)}: {ee}")
+            _add_item(checks, cat, "ERROR", f"{rel_md}: {ee}", _ENCODING_REMEDIATION)
 
-    # Validate primary records, notes, findings
+    # Validate primary records
     by_id: dict[str, RecordInfo] = {}
     active_branches: dict[str, list[str]] = {}
 
@@ -917,16 +1003,6 @@ def main() -> int:
                 if br:
                     active_branches.setdefault(br, []).append(rec.record_id)
 
-            # Ticket notes
-            notes_dir = rec.container_path / "notes"
-            if notes_dir.is_dir():
-                for np in sorted(notes_dir.glob("*.md")):
-                    rel_n = to_posix_rel(np, ctx.repo_root)
-                    ndata, _ = parse_frontmatter(read_text_utf8(np))
-                    for e in validate_record_frontmatter("ticket_note", ndata, np):
-                        cat6_issue = True
-                        _add_item(checks, cat, "ERROR", f"{rel_n}: {e}")
-
             # Ticket done unchecked AC guard
             if rec.data.get("status") == "done":
                 unchecked_acs = _find_unchecked_acs(rec.body)
@@ -940,56 +1016,58 @@ def main() -> int:
                         "未完了の AC を確認し、達成済みなら [x] へ更新（人間受け入れ事項がある場合は根拠を添えて完了確定）してください",
                     )
 
-            # Ticket findings & done unresolved guard
-            try:
-                open_f, inprog_f, all_f = count_unresolved_findings(rec.container_path, is_ticket=True)
-                for f in all_f:
-                    rel_f = to_posix_rel(f.path, ctx.repo_root)
-                    for e in validate_record_frontmatter("review_finding_ticket", f.data, f.path):
-                        cat6_issue = True
-                        _add_item(checks, cat, "ERROR", f"{rel_f}: {e}")
-                    if f.data.get("status") == "cancelled" and not _has_cancelled_decision_reason(f.body):
-                        cat6_issue = True
-                        _add_item(
-                            checks,
-                            cat,
-                            "ERROR",
-                            f"{rel_f}: status: cancelled ですが ## 採否判断（人間選別）に理由が記載されていません",
-                            "見送り（cancelled）とした判断理由を ## 採否判断（人間選別）へ記載してください",
-                        )
-                if rec.data.get("status") == "done" and (open_f or inprog_f):
+    # Validate notes and findings
+    unread_notes: list[UnreadableFileError] = []
+    unread_findings: list[UnreadableFileError] = []
+    for kind, folder, rec in record_folders:
+        notes_dir = folder / "notes"
+        if kind == "ticket" and notes_dir.is_dir():
+            for np in sorted(notes_dir.glob("*.md")):
+                try:
+                    ndata, _ = read_frontmatter(np)
+                except UnreadableFileError as exc:
+                    unread_notes.append(exc)
+                    continue
+                rel_n = to_posix_rel(np, ctx.repo_root)
+                for e in validate_record_frontmatter("ticket_note", ndata, np):
                     cat6_issue = True
-                    ids = ", ".join(f.record_id for f in (open_f + inprog_f))
-                    _add_item(
-                        checks,
-                        cat,
-                        "ERROR",
-                        f"{rel_p}: status: done ですが未解決指摘が残っています ({ids})",
-                    )
-            except Exception as exc:
-                cat6_issue = True
-                _add_item(checks, cat, "ERROR", f"{rel_p}: レビュー指摘検査エラー: {exc}")
+                    _add_item(checks, cat, "ERROR", f"{rel_n}: {e}")
 
-        if rec.kind == "runbook_record":
-            try:
-                all_rf = collect_review_findings(rec.container_path, is_ticket=False)
-                for f in all_rf:
-                    rel_f = to_posix_rel(f.path, ctx.repo_root)
-                    for e in validate_record_frontmatter("review_finding_runbook", f.data, f.path):
-                        cat6_issue = True
-                        _add_item(checks, cat, "ERROR", f"{rel_f}: {e}")
-                    if f.data.get("status") == "cancelled" and not _has_cancelled_decision_reason(f.body):
-                        cat6_issue = True
-                        _add_item(
-                            checks,
-                            cat,
-                            "ERROR",
-                            f"{rel_f}: status: cancelled ですが ## 採否判断（人間選別）に理由が記載されていません",
-                            "見送り（cancelled）とした判断理由を ## 採否判断（人間選別）へ記載してください",
-                        )
-            except Exception as exc:
+        open_f, inprog_f, all_f = count_unresolved_findings(
+            folder, is_ticket=kind == "ticket", unreadable=unread_findings
+        )
+        for f in all_f:
+            rel_f = to_posix_rel(f.path, ctx.repo_root)
+            for e in validate_record_frontmatter(f.kind, f.data, f.path):
                 cat6_issue = True
-                _add_item(checks, cat, "ERROR", f"{rel_p}: Runbook レビュー指摘検査エラー: {exc}")
+                _add_item(checks, cat, "ERROR", f"{rel_f}: {e}")
+            if f.data.get("status") == "cancelled" and not _has_cancelled_decision_reason(f.body):
+                cat6_issue = True
+                _add_item(
+                    checks,
+                    cat,
+                    "ERROR",
+                    f"{rel_f}: status: cancelled ですが ## 採否判断（人間選別）に理由が記載されていません",
+                    "見送り（cancelled）とした判断理由を ## 採否判断（人間選別）へ記載してください",
+                )
+
+        # Unresolved findings left in a completed record
+        if rec is not None and rec.data.get("status") == "done" and (open_f or inprog_f):
+            cat6_issue = True
+            ids = ", ".join(f.record_id for f in (open_f + inprog_f))
+            _add_item(
+                checks,
+                cat,
+                "ERROR",
+                f"{to_posix_rel(rec.path, ctx.repo_root)}: status: done ですが未解決指摘が残っています ({ids})",
+                "指摘の対応を終えて status を done にするか、見送る理由を書いて cancelled にしてください",
+            )
+
+    for exc in (*unread_records, *unread_notes, *unread_findings):
+        cat6_issue = True
+        rel_p = to_posix_rel(exc.path, ctx.repo_root)
+        if exc.reason not in encoding_errors.get(rel_p, ()):
+            _add_item(checks, cat, "ERROR", f"{rel_p}: {exc.reason}", _FRONTMATTER_REMEDIATION)
 
     for br, tids in active_branches.items():
         if len(tids) > 1:
@@ -1002,22 +1080,35 @@ def main() -> int:
             )
 
     # Cross-reference existence (always) & bidirectional consistency (local-update only:
-    # pr-only records references on one side by design)
+    # pr-only records references on one side by design). An unreadable record may be the target of
+    # any reference, or may hold its other side, so none can be judged.
+    refs_skipped = record_load_failed or bool(unread_records)
+    linked_records = [] if refs_skipped else all_records
     check_bidirectional = policy == "local-update"
-    listed_by: dict[str, set[str]] = {}  # child ticket ID -> tickets whose children contain it
-    for rec in all_records:
+    listed_by: dict[str, set[str]] = {}  # child ticket ID -> other tickets whose children contain it
+    for rec in linked_records:
         if rec.kind == "ticket":
             for cid in (rec.data.get("children") or []):
-                listed_by.setdefault(cid, set()).add(rec.record_id)
+                if cid != rec.record_id:
+                    listed_by.setdefault(cid, set()).add(rec.record_id)
 
-    for rec in all_records:
+    for rec in linked_records:
         rel_p = to_posix_rel(rec.path, ctx.repo_root)
         d = rec.data
         if rec.kind == "ticket":
             parent_id = d.get("parent")
             if isinstance(parent_id, str) and parent_id:
                 target = by_id.get(parent_id)
-                if target is None or target.kind != "ticket":
+                if parent_id == rec.record_id:
+                    cat6_issue = True
+                    _add_item(
+                        checks,
+                        cat,
+                        "ERROR",
+                        f"{rel_p}: parent が自分自身を参照しています: {parent_id}",
+                        _unlink_remediation(rel_p, "--set-null parent"),
+                    )
+                elif target is None or target.kind != "ticket":
                     cat6_issue = True
                     _add_item(checks, cat, "ERROR", f"{rel_p}: parent '{parent_id}' が実在するチケットではありません")
                 elif check_bidirectional and rec.record_id not in (target.data.get("children") or []):
@@ -1031,7 +1122,16 @@ def main() -> int:
                     )
             for cid in (d.get("children") or []):
                 target = by_id.get(cid)
-                if target is None or target.kind != "ticket":
+                if cid == rec.record_id:
+                    cat6_issue = True
+                    _add_item(
+                        checks,
+                        cat,
+                        "ERROR",
+                        f"{rel_p}: children が自分自身を参照しています: {cid}",
+                        _unlink_remediation(rel_p, f"--remove children={cid}"),
+                    )
+                elif target is None or target.kind != "ticket":
                     cat6_issue = True
                     _add_item(checks, cat, "ERROR", f"{rel_p}: children '{cid}' が実在するチケットではありません")
                 elif check_bidirectional and target.data.get("parent") != rec.record_id:
@@ -1107,7 +1207,16 @@ def main() -> int:
             sup = d.get("superseded_by")
             if isinstance(sup, str) and sup:
                 target = by_id.get(sup)
-                if target is None or target.kind != "adr":
+                if sup == rec.record_id:
+                    cat6_issue = True
+                    _add_item(
+                        checks,
+                        cat,
+                        "ERROR",
+                        f"{rel_p}: superseded_by が自分自身を参照しています: {sup}",
+                        _unlink_remediation(rel_p, "--set-null superseded_by"),
+                    )
+                elif target is None or target.kind != "adr":
                     cat6_issue = True
                     _add_item(checks, cat, "ERROR", f"{rel_p}: superseded_by '{sup}' が実在する ADR ではありません")
             for did in (d.get("discussions") or []):
@@ -1141,11 +1250,23 @@ def main() -> int:
 
         elif rec.kind == "runbook_record":
             for fid in (d.get("followups") or []):
-                if fid not in by_id:
+                target = by_id.get(fid)
+                if target is None:
                     cat6_issue = True
                     _add_item(checks, cat, "ERROR", f"{rel_p}: followups '{fid}' が実在する記録ではありません")
+                elif target.kind not in FOLLOWUP_KINDS:
+                    cat6_issue = True
+                    _add_item(
+                        checks,
+                        cat,
+                        "WARN",
+                        f"{rel_p}: followups '{fid}' が議事録・チケットではありません",
+                        _unlink_remediation(rel_p, f"--remove followups={fid}"),
+                    )
 
-    if policy is None:
+    if refs_skipped:
+        _add_item(checks, cat, "OK", "相互参照検査は読み込めない記録があるためスキップしました")
+    elif policy is None:
         _add_item(
             checks,
             cat,
@@ -1171,7 +1292,13 @@ def main() -> int:
     cat7_issue = False
     freshness_skipped = False
     review_freshness_skipped = False  # pr-only still checks the 5 shared index files
-    if not record_load_failed and policy is not None:
+    # The lists are compared with what the records and findings say, so all of them must be readable
+    index_inputs_unreadable = (
+        refs_skipped
+        or bool(unread_findings)
+        or any(detect_record_kind(ctx.management_root, p) in ("index", "review_index") for p in unread_marked)
+    )
+    if policy is not None and not index_inputs_unreadable:
         if mode_res.mode == "pr" and mode_res.target_branch is None:
             freshness_skipped = policy == "local-update"
             review_freshness_skipped = policy == "pr-only"
@@ -1203,6 +1330,7 @@ def main() -> int:
                 cat7_issue = True
                 _add_item(checks, cat, "ERROR", f"一覧鮮度チェックに失敗しました: {exc}")
 
+    unread_md: list[Path] = []
     templates_logical_dir = ctx.management_root / "templates"
     templates_dir = templates_logical_dir.resolve()
     for md in all_md_files:
@@ -1216,43 +1344,38 @@ def main() -> int:
         except ValueError:
             pass
 
+        text = _read_or_skip(md, unread_md)
+        if text is None:
+            continue
         for brk in check_links_in_file(md):
             cat7_issue = True
             _add_item(checks, cat, "ERROR", f"{rel_md}: {brk}", "相対リンク先を修正してください")
-        for mw in check_markdown_structure(read_text_utf8(md)):
+        for mw in check_markdown_structure(text):
             cat7_issue = True
             _add_item(checks, cat, "WARN", f"{rel_md}: {mw}", "Markdown 構造（見出し・コードブロック言語指定）を修正してください")
 
     if policy is None:
-        _add_item(
-            checks,
-            cat,
-            "OK",
-            "一覧鮮度検査は integration_policy 不正のためスキップしました"
-            if cat7_issue
-            else "相対リンク・Markdown構造は正常です（integration_policy 不正のため一覧鮮度検査をスキップ）",
-        )
+        skip_note = "一覧鮮度検査は integration_policy 不正のためスキップしました"
+        ok_message = "相対リンク・Markdown構造は正常です（integration_policy 不正のため一覧鮮度検査をスキップ）"
+    elif index_inputs_unreadable:
+        skip_note = "一覧鮮度検査は読み込めないファイルがあるためスキップしました"
+        ok_message = "相対リンク・Markdown構造は正常です（読み込めないファイルがあるため一覧鮮度検査をスキップ）"
     elif freshness_skipped:
-        _add_item(
-            checks,
-            cat,
-            "OK",
-            "一覧鮮度検査は pr モード・対象ブランチ未特定のためスキップしました"
-            if cat7_issue
-            else "相対リンク・Markdown構造は正常です（一覧鮮度検査は pr モード・対象ブランチ未特定のためスキップ）",
-        )
+        skip_note = "一覧鮮度検査は pr モード・対象ブランチ未特定のためスキップしました"
+        ok_message = "相対リンク・Markdown構造は正常です（一覧鮮度検査は pr モード・対象ブランチ未特定のためスキップ）"
     elif review_freshness_skipped:
-        _add_item(
-            checks,
-            cat,
-            "OK",
-            "review/index.md 鮮度検査のみ pr モード・対象ブランチ未特定のためスキップしました"
-            if cat7_issue
-            else "一覧 5 ファイル（静的案内文）・相対リンク・Markdown構造は正常です"
-            "（review/index.md 鮮度検査のみ pr モード・対象ブランチ未特定のためスキップ）",
+        skip_note = "review/index.md 鮮度検査のみ pr モード・対象ブランチ未特定のためスキップしました"
+        ok_message = (
+            "一覧 5 ファイル（静的案内文）・相対リンク・Markdown構造は正常です"
+            "（review/index.md 鮮度検査のみ pr モード・対象ブランチ未特定のためスキップ）"
         )
-    elif not cat7_issue:
-        _add_item(checks, cat, "OK", "一覧鮮度・相対リンク・Markdown構造は正常です")
+    else:
+        skip_note = ""
+        ok_message = "一覧鮮度・相対リンク・Markdown構造は正常です"
+    if not cat7_issue:
+        _add_item(checks, cat, "OK", f"{_EXCEPT_UNREADABLE if unread_md else ''}{ok_message}")
+    elif skip_note:
+        _add_item(checks, cat, "OK", skip_note)
 
     # Summarize
     error_msgs = [f"[{c['category']}] {c['message']}" for c in checks if c["level"] == "ERROR"]

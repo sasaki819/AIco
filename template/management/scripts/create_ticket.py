@@ -17,15 +17,16 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from _lib.cli import add_common_args, emit_result, run_cli, to_posix_rel
-from _lib.frontmatter import dump_frontmatter, format_yaml_list, format_yaml_scalar
+from _lib.frontmatter import format_yaml_list, format_yaml_scalar
 from _lib.fs import ensure_not_exists, write_text_atomic
 from _lib.manifest import resolve_context, resolve_integration_policy
 from _lib.naming import argparse_slug, argparse_title, format_id_datetime, format_timestamp, now_local
 from _lib.templates import render_template
 from _lib.validation import (
-    SCHEMA_KEYS,
     require_integration_branch,
     resolve_target,
+    resolve_target_ids,
+    rewrite_record,
     sync_bidirectional_ref,
 )
 
@@ -56,16 +57,11 @@ def main() -> int:
     ensure_not_exists(ticket_dir, "チケットフォルダ")
 
     branch = (args.branch or "feature/{id}").replace("{id}", rec_id).replace("{slug}", args.slug)
-    discussions = list(dict.fromkeys(args.discussion))
-    adrs = list(dict.fromkeys(args.adr))
 
     # Pre-validate all referenced records
-    if args.parent:
-        resolve_target(ctx, args.parent, allowed_kinds=("ticket",), include_archived=True)
-    for did in discussions:
-        resolve_target(ctx, did, allowed_kinds=("discussion",), include_archived=True)
-    for aid in adrs:
-        resolve_target(ctx, aid, allowed_kinds=("adr",), include_archived=True)
+    parents = resolve_target_ids(ctx, [args.parent] if args.parent else [], "ticket")
+    discussions = resolve_target_ids(ctx, args.discussion, "discussion")
+    adrs = resolve_target_ids(ctx, args.adr, "adr")
     followup_rec = None
     if args.followup_from:
         followup_rec = resolve_target(ctx, args.followup_from, allowed_kinds=("runbook_record",))
@@ -83,7 +79,7 @@ def main() -> int:
             "phase": format_yaml_scalar("drafting"),
             "phase_status": format_yaml_scalar("working"),
             "branch": format_yaml_scalar(branch),
-            "parent": format_yaml_scalar(args.parent) if args.parent else "null",
+            "parent": format_yaml_scalar(parents[0] if parents else None),
             "children": "[]",
             "discussions": format_yaml_list(discussions),
             "adrs": format_yaml_list(adrs),
@@ -101,13 +97,13 @@ def main() -> int:
         if write_text_atomic(p, c, dry_run=args.dry_run):
             changed.append(to_posix_rel(p, ctx.repo_root))
 
-    if args.parent:
+    if parents:
         for p in sync_bidirectional_ref(
             ctx,
             source_kind="ticket",
             source_id=rec_id,
             key="parent",
-            added_ids=[args.parent],
+            added_ids=parents,
             removed_ids=[],
             timestamp=ts,
             dry_run=args.dry_run,
@@ -147,9 +143,7 @@ def main() -> int:
             fups.append(rec_id)
             new_data["followups"] = fups
             new_data["updated"] = ts
-            f_content = dump_frontmatter(
-                new_data, followup_rec.body, SCHEMA_KEYS["runbook_record"]["order"]
-            )
+            f_content = rewrite_record(followup_rec, new_data)
             if write_text_atomic(followup_rec.path, f_content, dry_run=args.dry_run):
                 changed.append(to_posix_rel(followup_rec.path, ctx.repo_root))
 

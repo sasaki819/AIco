@@ -7,10 +7,10 @@ from pathlib import Path
 from typing import Any
 
 from .cli import AicoError
-from .frontmatter import dump_frontmatter, parse_frontmatter
-from .fs import read_text_utf8, write_text_atomic
+from .frontmatter import read_frontmatter, rewrite_frontmatter
+from .fs import UnreadableFileError, read_text_utf8, write_text_atomic
 from .git_utils import get_current_branch
-from .manifest import AicoContext, resolve_integration_policy
+from .manifest import AicoContext, resolve_integration_branch, resolve_integration_policy
 from .naming import (
     ADR_ID_RE,
     DISCUSSION_ID_RE,
@@ -145,6 +145,16 @@ BIDIRECTIONAL_REFS: dict[tuple[str, str], tuple[str, str, str]] = {
     ("ticket", "adrs"): ("adr", "tickets", "list"),
 }
 
+# Kinds of record that followups of a runbook record may refer to
+FOLLOWUP_KINDS: tuple[str, ...] = ("discussion", "ticket")
+
+# Kinds that each reference key, as (src_kind, src_key), may refer to
+REFERENCE_KINDS: dict[tuple[str, str], tuple[str, ...]] = {
+    **{ref: (dst_kind,) for ref, (dst_kind, _dst_key, _mode) in BIDIRECTIONAL_REFS.items()},
+    ("adr", "superseded_by"): ("adr",),
+    ("runbook_record", "followups"): FOLLOWUP_KINDS,
+}
+
 
 @dataclass
 class RecordInfo:
@@ -168,10 +178,7 @@ def is_closed_status(status: str) -> bool:
 
 def _require_non_integration_branch(ctx: AicoContext) -> str:
     """Return the current branch, rejecting integration branch, detached HEAD, and non-Git trees."""
-    raw = ctx.manifest.get("integration_branch", "develop")
-    integ = raw.strip() if isinstance(raw, str) else ""
-    if not integ:
-        raise AicoError(f"integration_branch が不正なためブランチを判定できません: {raw!r}")
+    integ = resolve_integration_branch(ctx.manifest)
     cur = get_current_branch(ctx.repo_root)
     if cur is None or cur == integ:
         raise AicoError(
@@ -189,24 +196,33 @@ def require_non_integration_in_pr_only(ctx: AicoContext) -> str | None:
     return _require_non_integration_branch(ctx)
 
 
-def require_integration_branch(ctx: AicoContext, *, allow_non_integration: bool = False) -> str | None:
+def require_integration_branch(
+    ctx: AicoContext,
+    *,
+    allow_non_integration: bool = False,
+    accepts_override: bool = True,
+) -> str | None:
     """Guard scripts that update shared records, and return the current branch.
 
     local-update: must be on integration_branch unless allow_non_integration is given.
     pr-only: must NOT be on integration_branch; allow_non_integration cannot lift this.
+    An invalid integration_branch is rejected under both policies, whatever the current branch is.
+    Scripts without --allow-non-integration pass accepts_override=False to keep it out of the message.
     """
     if resolve_integration_policy(ctx.manifest) == "pr-only":
         return _require_non_integration_branch(ctx)
+    expected = resolve_integration_branch(ctx.manifest)
     cur = get_current_branch(ctx.repo_root)
-    expected = ctx.manifest.get("integration_branch", "develop")
-    if allow_non_integration:
+    if allow_non_integration or cur == expected:
         return cur
-    if cur != expected:
-        raise AicoError(
-            f"この操作は統合ブランチ '{expected}' 上で実行する必要があります（現在: {cur or 'detached HEAD'}）。"
-            " 例外的に実行する場合は --allow-non-integration を指定してください"
-        )
-    return cur
+    if accepts_override:
+        guidance = " 例外的に実行する場合は --allow-non-integration を指定してください"
+    else:
+        guidance = f"統合ブランチ '{expected}' へ切り替えてから実行してください"
+    raise AicoError(
+        f"この操作は統合ブランチ '{expected}' 上で実行する必要があります（現在: {cur or 'detached HEAD'}）。"
+        + guidance
+    )
 
 
 def detect_record_kind(management_root: Path, file_path: Path) -> str:
@@ -572,10 +588,7 @@ def _load_record_info(
     archived: bool,
     runbook_slug: str | None = None,
 ) -> RecordInfo:
-    text = read_text_utf8(md_path)
-    data, body = parse_frontmatter(text)
-    if data is None:
-        raise AicoError(f"YAML frontmatter が見つかりません: {md_path}")
+    data, body = read_frontmatter(md_path)
     rec_id = str(data.get("id") or expected_id_for_path(kind, md_path) or "")
     container = md_path.parent if kind in ("ticket", "runbook", "runbook_record") else md_path
     return RecordInfo(
@@ -594,78 +607,82 @@ def collect_records(
     management_root: Path,
     *,
     include_archived: bool = False,
+    unreadable: list[UnreadableFileError] | None = None,
 ) -> list[RecordInfo]:
-    """Collect all primary records (discussions, adrs, tickets, runbooks, runbook_records)."""
+    """Collect all primary records (discussions, adrs, tickets, runbooks, runbook_records).
+
+    A record that cannot be read aborts the collection, or is added to `unreadable` if given.
+    """
     mgmt = management_root.resolve()
     records: list[RecordInfo] = []
+
+    def load(md_path: Path, kind: str, archived: bool, runbook_slug: str | None = None) -> None:
+        try:
+            records.append(_load_record_info(mgmt, md_path, kind, archived, runbook_slug))
+        except UnreadableFileError as exc:
+            if unreadable is None:
+                raise
+            unreadable.append(exc)
 
     # Discussions
     disc_dir = mgmt / "02.discussions"
     if disc_dir.is_dir():
         for p in sorted(disc_dir.glob("*.md")):
             if p.name != "index.md":
-                records.append(_load_record_info(mgmt, p, "discussion", False))
+                load(p, "discussion", False)
         if include_archived and (disc_dir / "archived").is_dir():
             for p in sorted((disc_dir / "archived").glob("*.md")):
-                records.append(_load_record_info(mgmt, p, "discussion", True))
+                load(p, "discussion", True)
 
     # ADRs
     adr_dir = mgmt / "03.adr"
     if adr_dir.is_dir():
         for p in sorted(adr_dir.glob("*.md")):
             if p.name != "index.md":
-                records.append(_load_record_info(mgmt, p, "adr", False))
+                load(p, "adr", False)
         if include_archived and (adr_dir / "archived").is_dir():
             for p in sorted((adr_dir / "archived").glob("*.md")):
-                records.append(_load_record_info(mgmt, p, "adr", True))
+                load(p, "adr", True)
 
     # Tickets
     tkt_dir = mgmt / "04.tickets"
     if tkt_dir.is_dir():
         for d in sorted(tkt_dir.iterdir()):
             if d.is_dir() and d.name != "archived" and (d / "index.md").is_file():
-                records.append(_load_record_info(mgmt, d / "index.md", "ticket", False))
+                load(d / "index.md", "ticket", False)
         if include_archived and (tkt_dir / "archived").is_dir():
             for d in sorted((tkt_dir / "archived").iterdir()):
                 if d.is_dir() and (d / "index.md").is_file():
-                    records.append(_load_record_info(mgmt, d / "index.md", "ticket", True))
+                    load(d / "index.md", "ticket", True)
 
     # Runbooks & Runbook records
     rb_dir = mgmt / "05.runbooks"
     if rb_dir.is_dir():
         for d in sorted(rb_dir.iterdir()):
             if d.is_dir() and d.name != "archived" and (d / "runbook.md").is_file():
-                records.append(_load_record_info(mgmt, d / "runbook.md", "runbook", False, d.name))
+                load(d / "runbook.md", "runbook", False, d.name)
                 rec_root = d / "records"
                 if rec_root.is_dir():
                     for rd in sorted(rec_root.iterdir()):
                         if rd.is_dir() and rd.name != "archived" and (rd / "index.md").is_file():
-                            records.append(
-                                _load_record_info(mgmt, rd / "index.md", "runbook_record", False, d.name)
-                            )
+                            load(rd / "index.md", "runbook_record", False, d.name)
                     if include_archived and (rec_root / "archived").is_dir():
                         for rd in sorted((rec_root / "archived").iterdir()):
                             if rd.is_dir() and (rd / "index.md").is_file():
-                                records.append(
-                                    _load_record_info(mgmt, rd / "index.md", "runbook_record", True, d.name)
-                                )
+                                load(rd / "index.md", "runbook_record", True, d.name)
         if include_archived and (rb_dir / "archived").is_dir():
             for d in sorted((rb_dir / "archived").iterdir()):
                 if d.is_dir() and (d / "runbook.md").is_file():
-                    records.append(_load_record_info(mgmt, d / "runbook.md", "runbook", True, d.name))
+                    load(d / "runbook.md", "runbook", True, d.name)
                     rec_root = d / "records"
                     if rec_root.is_dir():
                         for rd in sorted(rec_root.iterdir()):
                             if rd.is_dir() and rd.name != "archived" and (rd / "index.md").is_file():
-                                records.append(
-                                    _load_record_info(mgmt, rd / "index.md", "runbook_record", True, d.name)
-                                )
+                                load(rd / "index.md", "runbook_record", True, d.name)
                         if (rec_root / "archived").is_dir():
                             for rd in sorted((rec_root / "archived").iterdir()):
                                 if rd.is_dir() and (rd / "index.md").is_file():
-                                    records.append(
-                                        _load_record_info(mgmt, rd / "index.md", "runbook_record", True, d.name)
-                                    )
+                                    load(rd / "index.md", "runbook_record", True, d.name)
 
     return records
 
@@ -721,18 +738,36 @@ def resolve_target(
     raise AicoError(f"対象記録が見つかりません: {target}")
 
 
-def collect_review_findings(target_dir: Path, is_ticket: bool) -> list[RecordInfo]:
-    """Load all review findings under <target_dir>/review/findings/."""
+def resolve_target_ids(ctx: AicoContext, targets: list[str], kind: str) -> list[str]:
+    """Resolve references given as IDs or paths to the unique IDs of records of one kind."""
+    return list(
+        dict.fromkeys(
+            resolve_target(ctx, target, allowed_kinds=(kind,), include_archived=True).record_id
+            for target in targets
+        )
+    )
+
+
+def collect_review_findings(
+    target_dir: Path,
+    is_ticket: bool,
+    *,
+    unreadable: list[UnreadableFileError] | None = None,
+) -> list[RecordInfo]:
+    """Load all review findings under <target_dir>/review/findings/ (unreadable: see collect_records)."""
     findings_dir = target_dir / "review" / "findings"
     if not findings_dir.is_dir():
         return []
     kind = "review_finding_ticket" if is_ticket else "review_finding_runbook"
     items: list[RecordInfo] = []
     for p in sorted(findings_dir.glob("*.md")):
-        text = read_text_utf8(p)
-        data, body = parse_frontmatter(text)
-        if data is None:
-            raise AicoError(f"指摘ファイルに YAML frontmatter がありません: {p}")
+        try:
+            data, body = read_frontmatter(p)
+        except UnreadableFileError as exc:
+            if unreadable is None:
+                raise
+            unreadable.append(exc)
+            continue
         items.append(
             RecordInfo(
                 kind=kind,
@@ -747,12 +782,22 @@ def collect_review_findings(target_dir: Path, is_ticket: bool) -> list[RecordInf
     return items
 
 
-def count_unresolved_findings(target_dir: Path, is_ticket: bool) -> tuple[list[RecordInfo], list[RecordInfo], list[RecordInfo]]:
-    """Return (open_findings, in_progress_findings, all_findings)."""
-    all_f = collect_review_findings(target_dir, is_ticket=is_ticket)
+def count_unresolved_findings(
+    target_dir: Path,
+    is_ticket: bool,
+    *,
+    unreadable: list[UnreadableFileError] | None = None,
+) -> tuple[list[RecordInfo], list[RecordInfo], list[RecordInfo]]:
+    """Return (open_findings, in_progress_findings, all_findings). Unreadable: see collect_records."""
+    all_f = collect_review_findings(target_dir, is_ticket=is_ticket, unreadable=unreadable)
     open_f = [f for f in all_f if f.data.get("status") == "open"]
     ip_f = [f for f in all_f if f.data.get("status") == "in-progress"]
     return open_f, ip_f, all_f
+
+
+def rewrite_record(rec: RecordInfo, new_data: dict[str, Any]) -> str:
+    """Return the text of an existing record with only the changed frontmatter keys rewritten."""
+    return rewrite_frontmatter(read_text_utf8(rec.path), new_data, SCHEMA_KEYS[rec.kind]["order"])
 
 
 def sync_bidirectional_ref(
@@ -770,6 +815,8 @@ def sync_bidirectional_ref(
 
     Under integration_policy pr-only, only the validation runs: references stay one-directional
     and counterpart records are never written back (see _lib/references.py for backlinks).
+    `updated` of a counterpart ticket is kept, so that referring to a ticket in progress does not
+    conflict with its working branch.
 
     Bidirectional pairs (Plan B):
       - ticket.parent <-> ticket.children
@@ -777,7 +824,7 @@ def sync_bidirectional_ref(
       - discussion.adrs <-> adr.discussions
       - adr.tickets <-> ticket.adrs
     Unidirectional:
-      - runbook_record.followups (existence check only: discussion or ticket)
+      - runbook_record.followups (existence check only: FOLLOWUP_KINDS)
     """
     all_records = collect_records(ctx.management_root, include_archived=True)
     by_kind_id: dict[tuple[str, str], RecordInfo] = {(r.kind, r.record_id): r for r in all_records}
@@ -785,7 +832,7 @@ def sync_bidirectional_ref(
     # Unidirectional followups
     if source_kind == "runbook_record" and key == "followups":
         for tid in added_ids:
-            if ("discussion", tid) not in by_kind_id and ("ticket", tid) not in by_kind_id:
+            if not any((dst_kind, tid) in by_kind_id for dst_kind in FOLLOWUP_KINDS):
                 raise AicoError(f"followups の参照先（議事録またはチケット）が存在しません: {tid}")
         return []
 
@@ -826,9 +873,9 @@ def sync_bidirectional_ref(
                 new_dst_data[dst_key] = source_id
                 changed = True
         if changed:
-            new_dst_data["updated"] = timestamp
-            content = dump_frontmatter(new_dst_data, dst.body, SCHEMA_KEYS[dst_kind]["order"])
-            pending_writes.append((dst.path, content))
+            if dst_kind != "ticket":
+                new_dst_data["updated"] = timestamp
+            pending_writes.append((dst.path, rewrite_record(dst, new_dst_data)))
 
     # Prepare writes for removed_ids
     for tid in removed_ids:
@@ -848,9 +895,9 @@ def sync_bidirectional_ref(
                 new_dst_data[dst_key] = None
                 changed = True
         if changed:
-            new_dst_data["updated"] = timestamp
-            content = dump_frontmatter(new_dst_data, dst.body, SCHEMA_KEYS[dst_kind]["order"])
-            pending_writes.append((dst.path, content))
+            if dst_kind != "ticket":
+                new_dst_data["updated"] = timestamp
+            pending_writes.append((dst.path, rewrite_record(dst, new_dst_data)))
 
     changed_paths: list[Path] = []
     for path, content in pending_writes:

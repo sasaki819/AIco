@@ -23,7 +23,7 @@ description: 統合ポリシーに応じたブランチでチケットを起票�
 ## 手順
 
 1. 導入先のブランチ命名規約（`AGENTS.md` マーカー外等）を確認し、作業ブランチ名を決定する。`pr-only` では、続けて「`pr-only` でのブランチの準備」に従い、起票するブランチを準備する。
-2. `create_ticket.py` でチケットフォルダ一式を作成する（初期状態は `status: open`・`phase: drafting`・`phase_status: working`）。
+2. `create_ticket.py` でチケットフォルダ一式を作成する（初期状態は `status: open`・`phase: drafting`・`phase_status: working`）。`local-update` で作業中のチケットを `--parent` に指定すると、統合ブランチにある親の記録にも参照が加わる。親の作業ブランチを統合するときに競合した場合は、`aico-ticket-close` の手順で解消する。
    ```bash
    uv run <管理ルート>/scripts/create_ticket.py --slug <slug> --title "<件名>" [--branch "<ブランチ名>"] [--parent <親ID>] [--discussion <議事録ID>] [--adr <ADR_ID>] [--followup-from <Runbook実施記録>] --json
    ```
