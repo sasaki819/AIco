@@ -203,6 +203,24 @@ class TestInstallAndInit(unittest.TestCase):
                     proc = install(repo)
                     self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
+            # Line endings and blank lines are no rules of the project, unlike anything else
+            for label, raw, rc in (
+                ("crlf", b"@AGENTS.md\r\n", 0),
+                ("no-newline", b"@AGENTS.md", 0),
+                ("blank-lines", b"\n@AGENTS.md\n\n", 0),
+                ("own-rules", b"@AGENTS.md\n\n# own\n", 1),
+            ):
+                with self.subTest(label):
+                    repo = init_git_repo(Path(td) / label)
+                    (repo / "CLAUDE.md").write_bytes(raw)
+                    git(repo, "add", "-A")
+                    git(repo, "commit", "-m", "docs: CLAUDE.md")
+                    proc = install(repo)
+                    self.assertEqual(proc.returncode, rc, proc.stdout + proc.stderr)
+                    if rc:
+                        self.assertIn("'@AGENTS.md' 以外の独自記述が含まれています", proc.stderr)
+                        self.assertEqual((repo / "CLAUDE.md").read_bytes(), raw)
+
             # A BOM does not hide the marker of an installed AGENTS.md, and does no harm without one
             for label, raw, rc in (("marker", bom + block, 1), ("plain", bom + "# 独自の規約\n".encode(), 0)):
                 with self.subTest(label):
@@ -2932,10 +2950,20 @@ class TestIntegrationPolicyLifecycle(unittest.TestCase):
             self.assertIn(self.PR_ONLY_NOTICE, (repo / rel).read_text(encoding="utf-8"), rel)
 
     def _next_version_source(self, base: Path) -> tuple[Path, str]:
+        """The next version changes the rules and a skill as well, so that a stop after writing leaves a trace."""
         cur = json.loads((REPO_ROOT / "template" / self.MANIFEST).read_text(encoding="utf-8"))["aico_version"]
         major, minor, patch = (int(x) for x in cur.split("."))
         ver = f"{major}.{minor}.{patch + 1}"
-        return make_source_copy(base / "src_next", version=ver), ver
+        src = make_source_copy(base / "src_next", version=ver)
+        for rel, old in (
+            ("AGENTS.md", "\n<!-- AICO:END -->\n"),
+            (".agents/skills/aico-review/SKILL.md", "\n## 報告形式\n"),
+        ):
+            path = src / "template" / rel
+            text = path.read_text(encoding="utf-8")
+            self.assertEqual(text.count(old), 1, rel)
+            path.write_text(text.replace(old, f"\n次の版で加えた文。\n{old}"), encoding="utf-8", newline="\n")
+        return src, ver
 
     def _upgrade(self, repo: Path, src: Path, *args: str) -> subprocess.CompletedProcess[str]:
         """Run the target version's installer/upgrade.py directly (the emergency route)."""
@@ -3510,6 +3538,13 @@ class TestIntegrationPolicyLifecycle(unittest.TestCase):
             self._commit(unused, "chore: codex only")
             self._assert_rc(self._upgrade(unused, src))
             self.assertEqual((unused / "CLAUDE.md").read_bytes(), bom + original)
+
+            # Line endings and blank lines are no rules of the project
+            for raw in (b"@AGENTS.md\r\n", b"@AGENTS.md", b"\n@AGENTS.md\n\n"):
+                with self.subTest(raw=raw):
+                    claude.write_bytes(raw)
+                    self._commit(repo, "docs: CLAUDE.md")
+                    self._assert_rc(self._upgrade(repo, src, "--dry-run"))
 
             claude.unlink()
             self._commit(repo, "docs: remove CLAUDE.md")

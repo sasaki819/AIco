@@ -62,6 +62,7 @@ from _lib.validation import (
     count_unresolved_findings,
     detect_record_kind,
     is_active_status,
+    ref_ids,
     validate_record_frontmatter,
 )
 
@@ -770,6 +771,14 @@ def main() -> int:
                 rel_skill = skill_md.relative_to(ctx.repo_root).as_posix()
             except ValueError:
                 rel_skill = to_posix_rel(skill_md, ctx.repo_root)
+            # A SKILL.md in a subfolder has no rules of its own, but its copy is left unsynchronized as well
+            for nested in sorted(p for p in sd.rglob("SKILL.md") if p != skill_md and p.is_file()):
+                try:
+                    read_text_utf8(nested)
+                except UnreadableFileError as exc:
+                    cat4_issue = True
+                    rel_nested = f"{rel_skill.removesuffix(skill_md.name)}{nested.relative_to(sd).as_posix()}"
+                    _add_item(checks, cat, "ERROR", f"{rel_nested}: {exc.reason}", _ENCODING_REMEDIATION)
             if not skill_md.is_file():
                 cat4_issue = True
                 _add_item(checks, cat, "ERROR", f"SKILL.md が存在しません: {rel_skill}")
@@ -1088,7 +1097,7 @@ def main() -> int:
     listed_by: dict[str, set[str]] = {}  # child ticket ID -> other tickets whose children contain it
     for rec in linked_records:
         if rec.kind == "ticket":
-            for cid in (rec.data.get("children") or []):
+            for cid in ref_ids(rec.data.get("children")):
                 if cid != rec.record_id:
                     listed_by.setdefault(cid, set()).add(rec.record_id)
 
@@ -1111,7 +1120,7 @@ def main() -> int:
                 elif target is None or target.kind != "ticket":
                     cat6_issue = True
                     _add_item(checks, cat, "ERROR", f"{rel_p}: parent '{parent_id}' が実在するチケットではありません")
-                elif check_bidirectional and rec.record_id not in (target.data.get("children") or []):
+                elif check_bidirectional and rec.record_id not in ref_ids(target.data.get("children")):
                     cat6_issue = True
                     _add_item(
                         checks,
@@ -1120,7 +1129,7 @@ def main() -> int:
                         f"{rel_p}: parent '{parent_id}' の children に '{rec.record_id}' が含まれていません",
                         _PARENT_CONFLICT_REMEDIATION if listed_by.get(rec.record_id) else _MISSING_REF_REMEDIATION,
                     )
-            for cid in (d.get("children") or []):
+            for cid in ref_ids(d.get("children")):
                 target = by_id.get(cid)
                 if cid == rec.record_id:
                     cat6_issue = True
@@ -1144,12 +1153,12 @@ def main() -> int:
                         f"{rel_p}: children '{cid}' の parent が '{rec.record_id}' と一致しません",
                         _PARENT_CONFLICT_REMEDIATION if has_other_parent else _MISSING_REF_REMEDIATION,
                     )
-            for did in (d.get("discussions") or []):
+            for did in ref_ids(d.get("discussions")):
                 target = by_id.get(did)
                 if target is None or target.kind != "discussion":
                     cat6_issue = True
                     _add_item(checks, cat, "ERROR", f"{rel_p}: discussions '{did}' が実在する議事録ではありません")
-                elif check_bidirectional and rec.record_id not in (target.data.get("tickets") or []):
+                elif check_bidirectional and rec.record_id not in ref_ids(target.data.get("tickets")):
                     cat6_issue = True
                     _add_item(
                         checks,
@@ -1158,12 +1167,12 @@ def main() -> int:
                         f"{rel_p}: 議事録 '{did}' の tickets に '{rec.record_id}' が含まれていません",
                         _MISSING_REF_REMEDIATION,
                     )
-            for aid in (d.get("adrs") or []):
+            for aid in ref_ids(d.get("adrs")):
                 target = by_id.get(aid)
                 if target is None or target.kind != "adr":
                     cat6_issue = True
                     _add_item(checks, cat, "ERROR", f"{rel_p}: adrs '{aid}' が実在する ADR ではありません")
-                elif check_bidirectional and rec.record_id not in (target.data.get("tickets") or []):
+                elif check_bidirectional and rec.record_id not in ref_ids(target.data.get("tickets")):
                     cat6_issue = True
                     _add_item(
                         checks,
@@ -1174,12 +1183,12 @@ def main() -> int:
                     )
 
         elif rec.kind == "discussion":
-            for tid in (d.get("tickets") or []):
+            for tid in ref_ids(d.get("tickets")):
                 target = by_id.get(tid)
                 if target is None or target.kind != "ticket":
                     cat6_issue = True
                     _add_item(checks, cat, "ERROR", f"{rel_p}: tickets '{tid}' が実在するチケットではありません")
-                elif check_bidirectional and rec.record_id not in (target.data.get("discussions") or []):
+                elif check_bidirectional and rec.record_id not in ref_ids(target.data.get("discussions")):
                     cat6_issue = True
                     _add_item(
                         checks,
@@ -1188,12 +1197,12 @@ def main() -> int:
                         f"{rel_p}: チケット '{tid}' の discussions に '{rec.record_id}' が含まれていません",
                         _MISSING_REF_REMEDIATION,
                     )
-            for aid in (d.get("adrs") or []):
+            for aid in ref_ids(d.get("adrs")):
                 target = by_id.get(aid)
                 if target is None or target.kind != "adr":
                     cat6_issue = True
                     _add_item(checks, cat, "ERROR", f"{rel_p}: adrs '{aid}' が実在する ADR ではありません")
-                elif check_bidirectional and rec.record_id not in (target.data.get("discussions") or []):
+                elif check_bidirectional and rec.record_id not in ref_ids(target.data.get("discussions")):
                     cat6_issue = True
                     _add_item(
                         checks,
@@ -1219,12 +1228,12 @@ def main() -> int:
                 elif target is None or target.kind != "adr":
                     cat6_issue = True
                     _add_item(checks, cat, "ERROR", f"{rel_p}: superseded_by '{sup}' が実在する ADR ではありません")
-            for did in (d.get("discussions") or []):
+            for did in ref_ids(d.get("discussions")):
                 target = by_id.get(did)
                 if target is None or target.kind != "discussion":
                     cat6_issue = True
                     _add_item(checks, cat, "ERROR", f"{rel_p}: discussions '{did}' が実在する議事録ではありません")
-                elif check_bidirectional and rec.record_id not in (target.data.get("adrs") or []):
+                elif check_bidirectional and rec.record_id not in ref_ids(target.data.get("adrs")):
                     cat6_issue = True
                     _add_item(
                         checks,
@@ -1233,12 +1242,12 @@ def main() -> int:
                         f"{rel_p}: 議事録 '{did}' の adrs に '{rec.record_id}' が含まれていません",
                         _MISSING_REF_REMEDIATION,
                     )
-            for tid in (d.get("tickets") or []):
+            for tid in ref_ids(d.get("tickets")):
                 target = by_id.get(tid)
                 if target is None or target.kind != "ticket":
                     cat6_issue = True
                     _add_item(checks, cat, "ERROR", f"{rel_p}: tickets '{tid}' が実在するチケットではありません")
-                elif check_bidirectional and rec.record_id not in (target.data.get("adrs") or []):
+                elif check_bidirectional and rec.record_id not in ref_ids(target.data.get("adrs")):
                     cat6_issue = True
                     _add_item(
                         checks,
@@ -1249,7 +1258,7 @@ def main() -> int:
                     )
 
         elif rec.kind == "runbook_record":
-            for fid in (d.get("followups") or []):
+            for fid in ref_ids(d.get("followups")):
                 target = by_id.get(fid)
                 if target is None:
                     cat6_issue = True

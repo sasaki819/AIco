@@ -669,8 +669,7 @@ def _perform_install(
                 f"{claude_err} -> 必要な記述を AGENTS.md（マーカー外）へ移し、"
                 "CLAUDE.md を退避・削除してから再実行してください"
             )
-        claude_text = claude_dst.read_text(encoding="utf-8").replace("\r\n", "\n")
-        if claude_text != CLAUDE_MD_EXPECTED:
+        if claude_dst.read_text(encoding="utf-8").strip() != CLAUDE_MD_EXPECTED.strip():
             raise InstallError(
                 "既存の CLAUDE.md に '@AGENTS.md' 以外の独自記述が含まれています。"
                 "独自内容を AGENTS.md（マーカー外）へ移し、CLAUDE.md を退避・削除してから再実行してください。"
