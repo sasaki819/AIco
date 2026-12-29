@@ -1,9 +1,9 @@
 ---
 id: 20261229-115736-ticket-fill-skill-procedure-gaps
-title: スキルに書かれていない手順と案内 13 件を補う
+title: スキルに書かれていない手順と案内 16 件を補う
 status: open
 created: 2026-12-29 11:57:36
-updated: 2026-12-29 11:57:36
+updated: 2026-12-29 20:37:53
 phase: drafting
 phase_status: working
 branch: feature/20261229-115736-ticket-fill-skill-procedure-gaps
@@ -13,13 +13,16 @@ discussions: []
 adrs: []
 ---
 
-# スキルに書かれていない手順と案内 13 件を補う
+# スキルに書かれていない手順と案内 16 件を補う
 
 ## 概要
 
 スキルに書かれておらず、作業者や AI が迷う手順と案内を補う。  
-[20261227-010511-ticket-fix-guard-doctor-update-gaps](../20261227-010511-ticket-fix-guard-doctor-update-gaps/index.md) の「改善の候補」から分けた 13 件を扱う。  
-発見時の記録は、[plan.md](../20261227-010511-ticket-pr-only-skills-and-docs/plan.md) の判断ログと、[確認結果](../20261227-010511-ticket-pr-only-skills-and-docs/notes/002-skill-scenario-check.md) にある。
+[20261227-010511-ticket-fix-guard-doctor-update-gaps](../20261227-010511-ticket-fix-guard-doctor-update-gaps/index.md) の「改善の候補」から分けた 13 件（1〜13）と、同じチケットの実装中に見つかった 3 件（14〜16）を扱う。  
+発見時の記録は、次の場所にある。
+
+- **1〜13**：[plan.md](../20261227-010511-ticket-pr-only-skills-and-docs/plan.md) の判断ログと、[確認結果](../20261227-010511-ticket-pr-only-skills-and-docs/notes/002-skill-scenario-check.md)
+- **14〜16**：20261227-010511-ticket-fix-guard-doctor-update-gaps の `notes/002-procedure-walkthrough.md`（同チケットを統合した後に読める）
 
 | 番号 | 場所 | 補う内容 |
 | :--- | :--- | :--- |
@@ -36,17 +39,20 @@ adrs: []
 | 11 | `aico-create-adr`（`pr-only`） | 作業ブランチに作成済みの ADR を、後から先に統合する場合の手順。 |
 | 12 | `aico-ticket-status`・`aico-review`（共通） | 「統合ブランチとの差分」を、分岐した後の変更だけを比べる形（`git diff <統合ブランチ>...HEAD`）で明記すること。直接比べると、統合ブランチだけにある別の作業の変更が混ざる。 |
 | 13 | スキルまたはガイド（共通） | 統合した後に手元に残るブランチの片付け（今は、導入先の運用に任せている）。 |
+| 14 | `aico-archive`（共通） | アーカイブした後に、変更をコミットすること（`pr-only` では、PR / MR での統合も）。 |
+| 15 | `aico-discuss`（`local-update`） | 議事録を、既存のチケットや ADR へ関連付けるコマンド（例：`update_frontmatter.py --file <議事録のパス> --add tickets=<チケットID>`）。 |
+| 16 | `AGENTS.md`（`local-update`） | リモートだけにあるコミットの有無を確かめるコマンド（例：`git log <統合ブランチ>..origin/<統合ブランチ>`）。今は、有無によって進め方が変わることだけが書かれている。 |
 
 ## AC（受け入れ条件）
 
-- [ ] 13 件のそれぞれについて、補う内容が、対象のスキルまたはガイドからわかること。行わないと決めたものは、理由を `plan.md` に記録すること。
+- [ ] 16 件のそれぞれについて、補う内容が、対象のスキル・`AGENTS.md`・ガイドのいずれかからわかること。行わないと決めたものは、理由を `plan.md` に記録すること。
 - [ ] 仕様書（`docs/03.spec/`）とユーザーガイド（`docs/04.user-guide/`、および同期先の `template/management/01.manual/`）の関連箇所が、スキルと同じ内容であること。
 - [ ] 補った手順のとおりに、模擬リポジトリで進められること。
 - [ ] 補った内容が抜けたことを検出する自動テストを追加し、Linux および Windows 11（管理者／通常権限）で全件通過し `tools/aico doctor --strict` が通ること。
 
 ## DoR（着手合意）
 
-- **任せる範囲**：配布原本（`template/`）のスキル・仕様書（`docs/03.spec/`）・ユーザーガイド（`docs/04.user-guide/`）・自動テスト（`tests/`）の調査・設計・実装・検証（スクリプトの動作は変えない）。同じスキルと仕様書を変更するため、[20261227-010511-ticket-fix-guard-doctor-update-gaps](../20261227-010511-ticket-fix-guard-doctor-update-gaps/index.md) を統合した後に着手する。
+- **任せる範囲**：配布原本（`template/`）のスキルと `AGENTS.md`・仕様書（`docs/03.spec/`）・ユーザーガイド（`docs/04.user-guide/`）・自動テスト（`tests/`）の調査・設計・実装・検証（スクリプトの動作は変えない）。同じスキルと仕様書を変更するため、[20261227-010511-ticket-fix-guard-doctor-update-gaps](../20261227-010511-ticket-fix-guard-doctor-update-gaps/index.md) を統合した後に着手する。
 - **未決事項**：次の点は `aico-ticket-plan` で確定する。
   - 4：統合ブランチにコミットした起票も、記録に残さず破棄してよいか
   - 10：途中のコミットを必須にするか、目安にとどめるか
