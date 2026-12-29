@@ -1,9 +1,9 @@
 ---
 id: planning-round1-003-self-superseded-adr-breaks-upgrade
 title: "`superseded_by` の自己参照は今のスクリプトで書けるため、`ERROR` にすると更新が最後に失敗する"
-status: in-progress
+status: done
 created: 2026-12-29 13:12:18
-updated: 2026-12-29 13:51:07
+updated: 2026-12-29 14:01:57
 severity: major
 reviewer: worker-high
 ---
@@ -49,8 +49,15 @@ reviewer: worker-high
 
 ## 修正内容
 
-<!-- 実施した修正の概要と関連コミットを記録する -->
+- **修正概要**：[plan.md](../../plan.md) の 2.2 節に、`update_frontmatter.py` が `superseded_by` の自己参照と、存在しない ADR の指定を拒否することを加えた。検証方針の 3 にも加えた。記録済みの自己参照を `ERROR` のままとする理由と、受け入れる影響は、判断ログに書いた。
+- **関連コミット**：未コミット（比較基点 `d02ac5b` からの差分）
 
 ## 独立再確認結果
 
-<!-- 独立コンテキストでの再確認結果、実行環境、未確認事項を記録する -->
+- **結果**：解消（2026-12-29）
+- **確認した方法**：
+  - 2.2 節の 3 と検証方針の 3 に、`update_frontmatter.py` が `superseded_by` の自己参照と、存在しない ADR の指定を拒否することが入った。`ERROR` のままとする理由と、受け入れる影響も、判断ログにある。
+  - 現在の配布原本は、どちらの指定も終了コード 0 で受け付けた。計画の変更が必要であることを確かめた。
+  - 3 項目すべてに自分自身を書いた記録を、`--set-null superseded_by`・`--set-null parent`・`--remove children=<自分のID>` で直せた。どちらの統合ポリシーでも同じで、「外すコマンドを案内する」という計画は実現できる。
+- **実行環境**：Linux 7.0.0-48-generic / Python 3.14.4 / uv 0.13.8 / Git 2.53.0（比較基点 `d02ac5b` からの未コミットの差分）
+- **未確認事項**：`ERROR` にした配布原本での `upgrade.py` の失敗（人間が受け入れた影響のため、再現していない）。

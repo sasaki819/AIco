@@ -1,9 +1,9 @@
 ---
 id: planning-round1-008-followups-kinds-defined-in-references
 title: "`followups` の種別の共有先に、`_lib/references.py` が入っていない"
-status: in-progress
+status: done
 created: 2026-12-29 13:12:19
-updated: 2026-12-29 13:51:08
+updated: 2026-12-29 14:01:57
 severity: minor
 reviewer: worker-high
 ---
@@ -37,8 +37,15 @@ reviewer: worker-high
 
 ## 修正内容
 
-<!-- 実施した修正の概要と関連コミットを記録する -->
+- **修正概要**：[plan.md](../../plan.md) の 2.2 節の 7 で、`_lib/references.py` を共有先に加えた。4 節に、`07.scripts.md` の診断項目の表から、なくなる差異の説明を消すことを、検証方針の 7 に、定義が 1 か所だけであることを加えた。
+- **関連コミット**：未コミット（比較基点 `d02ac5b` からの差分）
 
 ## 独立再確認結果
 
-<!-- 独立コンテキストでの再確認結果、実行環境、未確認事項を記録する -->
+- **結果**：解消（2026-12-29）
+- **確認した方法**：
+  - 2.2 節の 7 の共有先に `_lib/references.py` が、4 節に `07.scripts.md` の説明を消すことが、検証方針の 7 に、定義が 1 か所だけであることが入った。
+  - `references.py` は `validation.py` から定数を読み込み、逆方向の import はない。定義を `validation.py` に置けば、循環 import にならない。
+  - `07.scripts.md` には、同じ差異の説明が、診断項目の表のほかに、`update_frontmatter.py` の説明と `followup_from` の説明にもある。4 節の「2 節で変える動作」に含まれるため、計画の漏れとはしないが、設計のときに 3 か所とも直す必要がある。
+- **実行環境**：Linux 7.0.0-48-generic / Python 3.14.4 / uv 0.13.8 / Git 2.53.0（比較基点 `d02ac5b` からの未コミットの差分）
+- **未確認事項**：なし

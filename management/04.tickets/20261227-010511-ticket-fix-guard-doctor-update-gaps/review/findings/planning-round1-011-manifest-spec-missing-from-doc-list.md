@@ -1,9 +1,9 @@
 ---
 id: planning-round1-011-manifest-spec-missing-from-doc-list
 title: 更新する文書に、`integration_branch` を定義する `01.directory-and-naming.md` がない
-status: in-progress
+status: done
 created: 2026-12-29 13:12:19
-updated: 2026-12-29 13:51:08
+updated: 2026-12-29 14:01:57
 severity: minor
 reviewer: worker-high
 ---
@@ -35,8 +35,14 @@ reviewer: worker-high
 
 ## 修正内容
 
-<!-- 実施した修正の概要と関連コミットを記録する -->
+- **修正概要**：[plan.md](../../plan.md) の 4 節に `01.directory-and-naming.md` を加え、ステップ一覧の件数を 7 件に直した。
+- **関連コミット**：未コミット（比較基点 `d02ac5b` からの差分）
 
 ## 独立再確認結果
 
-<!-- 独立コンテキストでの再確認結果、実行環境、未確認事項を記録する -->
+- **結果**：解消（2026-12-29）
+- **確認した方法**：
+  - 4 節に `01.directory-and-naming.md`（`integration_branch` に使える値）が入り、ステップ一覧の件数も、4 節の 7 件と一致する。
+  - `01.directory-and-naming.md` の `integration_branch` の行は「統合ブランチ名」だけで、使える値を書いていない。更新が必要であることを確かめた。
+- **実行環境**：Linux 7.0.0-48-generic / Python 3.14.4 / uv 0.13.8 / Git 2.53.0（比較基点 `d02ac5b` からの未コミットの差分）
+- **未確認事項**：なし

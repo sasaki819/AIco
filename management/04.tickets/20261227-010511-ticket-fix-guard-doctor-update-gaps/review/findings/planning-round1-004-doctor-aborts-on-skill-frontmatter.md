@@ -1,9 +1,9 @@
 ---
 id: planning-round1-004-doctor-aborts-on-skill-frontmatter
 title: "`SKILL.md` の frontmatter を読み込めないと、直した後も `doctor.py` が診断を中止する"
-status: in-progress
+status: done
 created: 2026-12-29 13:12:18
-updated: 2026-12-29 13:51:07
+updated: 2026-12-29 14:01:57
 severity: major
 reviewer: worker-high
 ---
@@ -45,8 +45,15 @@ reviewer: worker-high
 
 ## 修正内容
 
-<!-- 実施した修正の概要と関連コミットを記録する -->
+- **修正概要**：[plan.md](../../plan.md) の 2.2 節で、対象を、診断が読むすべての Markdown ファイルに広げた。独自スキルの frontmatter を読めない場合は `WARN` とし、構文の誤りとは断定しないことも書いた。検証方針の 4 と、[index.md](../../index.md) の AC 4 も合わせて直した。正確な構文チェックは、[20261229-135147-ticket-bundle-yaml-parser-for-skill-check](../../../20261229-135147-ticket-bundle-yaml-parser-for-skill-check/index.md) に分け、対象外と判断ログに書いた。
+- **確認**：`doctor.py` が読むファイルを種類ごとに 1 件ずつ壊し、`SKILL.md` のほかに、診断が止まるものとファイル名を示さないものを洗い出して、対象に加えた（[ノート](../../notes/001-reproduction-and-options.md) に記録）。
+- **関連コミット**：未コミット（比較基点 `d02ac5b` からの差分）
 
 ## 独立再確認結果
 
-<!-- 独立コンテキストでの再確認結果、実行環境、未確認事項を記録する -->
+- **結果**：解消（2026-12-29）
+- **確認した方法**：
+  - 2.2 節の 4 の対象が、診断が読むすべての Markdown ファイルに広がり、`aico-*` は `ERROR`、独自スキルは `WARN` という採否判断のとおりになった。検証方針の 4・AC 4・対象外とも合う。
+  - `doctor.py` のコードと照合し、読むファイルを種類ごとに 1 件ずつ壊して実行した。ノートの表のとおり、`SKILL.md`・チケット内ノートの構文誤りと、記録・`plan.md`・一覧・`AGENTS.md`・マニュアルの文字コードの誤りで診断が中止した。計画の対象に漏れはなかった。
+- **実行環境**：Linux 7.0.0-48-generic / Python 3.14.4 / uv 0.13.8 / Git 2.53.0（比較基点 `d02ac5b` からの未コミットの差分）
+- **未確認事項**：直し方の試作（計画の段階のため、コードの照合だけを行った）、Windows での動作。

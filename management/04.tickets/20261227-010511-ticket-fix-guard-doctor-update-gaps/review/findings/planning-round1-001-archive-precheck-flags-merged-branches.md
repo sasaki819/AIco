@@ -1,9 +1,9 @@
 ---
 id: planning-round1-001-archive-precheck-flags-merged-branches
 title: アーカイブ前の確認が、統合済みのブランチまで「参照を加えたブランチ」と示す
-status: in-progress
+status: done
 created: 2026-12-29 13:12:18
-updated: 2026-12-29 13:51:07
+updated: 2026-12-29 14:01:57
 severity: major
 reviewer: worker-high
 ---
@@ -49,8 +49,15 @@ reviewer: worker-high
 
 ## 修正内容
 
-<!-- 実施した修正の概要と関連コミットを記録する -->
+- **修正概要**：[plan.md](../../plan.md) の 3.5 節に、見つかったブランチが統合済みかを、チケットの `status` か PR / MR 一覧で確かめて除く手順を加えた。検証方針の 12 と、手順どおりの確認にも、統合済みのブランチが残る場合を加えた。
+- **確認**：模擬リポジトリで、未統合・merge・squash・rebase の 4 通りを、ローカルのブランチが残る場合と `origin` だけに残る場合で試した。書いた確かめ方で、統合済みのブランチだけを除けた（[ノート](../../notes/001-reproduction-and-options.md) に記録）。
+- **関連コミット**：未コミット（比較基点 `d02ac5b` からの差分）
 
 ## 独立再確認結果
 
-<!-- 独立コンテキストでの再確認結果、実行環境、未確認事項を記録する -->
+- **結果**：解消（2026-12-29）
+- **確認した方法**：
+  - 3.5 節・検証方針の 12・手順どおりの確認に、統合済みのブランチを除く手順が入ったことを照合した。`git branch --merged` だけに頼らず、チケットの `status` で判定するため、`04.branching.md` 5 章とも合う。
+  - 模擬リポジトリ（`pr-only`）で、未統合・merge・squash・rebase と、ローカルのブランチが残る場合・`origin` だけに残る場合の 8 通りを再現した。squash と rebase の統合済みブランチも見つかるが、統合ブランチにあるチケットの `status` が `done` のため除け、未統合のブランチだけが残った。
+- **実行環境**：Linux 7.0.0-48-generic / Python 3.14.4 / uv 0.13.8 / Git 2.53.0（比較基点 `d02ac5b` からの未コミットの差分）
+- **未確認事項**：Windows での動作、実際の PR / MR 一覧での確認。`git fetch` に触れていない点は、新しい指摘 `planning-round2-001-archive-precheck-omits-fetch` に分けた。

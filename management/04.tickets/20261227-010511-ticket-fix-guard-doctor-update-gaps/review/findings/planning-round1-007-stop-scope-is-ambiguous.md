@@ -1,9 +1,9 @@
 ---
 id: planning-round1-007-stop-scope-is-ambiguous
 title: 不正な `integration_branch` で停止する範囲に、`init.py`・`ticket_status.py`・`--base` の扱いがない
-status: in-progress
+status: done
 created: 2026-12-29 13:12:19
-updated: 2026-12-29 13:51:07
+updated: 2026-12-29 14:01:57
 severity: minor
 reviewer: worker-high
 ---
@@ -41,8 +41,16 @@ reviewer: worker-high
 
 ## 修正内容
 
-<!-- 実施した修正の概要と関連コミットを記録する -->
+- **修正概要**：[plan.md](../../plan.md) の 2.3 節に、`init.py` は書き込む新しい設定で判定することと、`update_changed_files.py --base` の動作を加えた。検証方針の 5・6 にも加えた。`ticket_status.py` は、起票済みのチケットで直すことと理由を、対象外に書いた。
+- **確認**：現在の配布原本で、不正な設定 5 通り（項目なし・`null`・空・前後の空白・数値）を、どちらの統合ポリシーでも `init.py --integration-branch main` で直せた。
+- **関連コミット**：未コミット（比較基点 `d02ac5b` からの差分）
 
 ## 独立再確認結果
 
-<!-- 独立コンテキストでの再確認結果、実行環境、未確認事項を記録する -->
+- **結果**：解消（2026-12-29）
+- **確認した方法**：
+  - 2.3 節と検証方針の 5・6 に、`init.py` と `--base` の扱いが入った。`ticket_status.py` は、対象外に理由があり、引き継ぎ先のチケットの 4 番目の項目と AC 4 にも載っている。
+  - `init.py --integration-branch main` で、不正な設定 5 通り（項目なし・`null`・空・前後の空白・数値）を、どちらの統合ポリシーでも直せた。
+  - `integration_branch` が `null` のとき、`update_changed_files.py --base main` は、`local-update` では成功し、`pr-only` では停止した。計画の説明と合う。
+- **実行環境**：Linux 7.0.0-48-generic / Python 3.14.4 / uv 0.13.8 / Git 2.53.0（比較基点 `d02ac5b` からの未コミットの差分）
+- **未確認事項**：Windows での動作。AC 5 と停止する範囲の食い違いは、新しい指摘 `planning-round2-002-stop-scope-conflicts-with-ac5` に分けた。

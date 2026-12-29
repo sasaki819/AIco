@@ -3,9 +3,9 @@ id: 20261227-010511-ticket-fix-guard-doctor-update-gaps
 title: ブランチガード・診断・更新処理などの既存不具合 14 件を修正する
 status: in-progress
 created: 2026-12-27 01:05:11
-updated: 2026-12-29 13:51:08
-phase: planning
-phase_status: fixing
+updated: 2026-12-29 16:18:02
+phase: implementation
+phase_status: working
 branch: feature/20261227-010511-ticket-fix-guard-doctor-update-gaps
 parent: null
 children: []
@@ -40,6 +40,15 @@ adrs: []
 | 13 | `aico-ticket-cancel` | `pr-only` で親チケットを中止するとき、別のブランチで進行中の子が、統合ブランチの記録では未着手（`open`）に見える。そのまま子も中止すると、後で子の完了の PR / MR が競合する。 |
 | 14 | `aico-ticket-cancel` | `pr-only` で、起票をコミットする前に親チケットを中止すると、書かれた `git grep` では子が見つからない。親だけが中止され、子は `open` のまま残る。 |
 
+### 設計中に見つけた不具合
+
+2026-12-29 に、設計を進める中で見つけ、模擬リポジトリで再現した。直す処理が 3・7・10 と同じ場所にあるため、このチケットで直す。
+
+| 番号 | 場所 | 現在の動作 |
+| :--- | :--- | :--- |
+| 15 | `update_frontmatter.py`・`create_adr.py`・`create_ticket.py` | 参照（`--ticket`・`--parent`・`--add discussions=` など）に、ID ではなく記録のパスを渡すと、パスがそのまま記録される。多くは書き込んだ後にエラーになり、`followups` と `superseded_by` は成功扱いになる。 |
+| 16 | `update_frontmatter.py` | 記録以外で frontmatter のあるファイルを `--file` に指定すると、`Unexpected error: 'other'` としか表示しない。 |
+
 ### 改善の候補
 
 不具合ではないが、Part 2 の確認で見つかった改善の候補である（発見時の記録は、[plan.md](../20261227-010511-ticket-pr-only-skills-and-docs/plan.md) の判断ログ、[確認結果](../20261227-010511-ticket-pr-only-skills-and-docs/notes/002-skill-scenario-check.md)、[closing-round9-001](../20261227-010511-ticket-pr-only-skills-and-docs/review/findings/closing-round9-001-parent-cancel-cannot-see-children.md) の再確認結果）。  
@@ -64,8 +73,8 @@ adrs: []
 - [ ] 1：`update.py` がブランチ違反で停止したとき、`update.py` が受け付けない引数を案内しないこと。
 - [ ] 2：`installer/upgrade.py` のステップ 5 で診断エラーが出たとき、`init.py` と同じ形式で各エラーに修復案内を併記すること。
 - [ ] 3：`parent`・`children`・`superseded_by` に自分自身を指定した記録を、どちらの統合ポリシーでも `doctor.py` が `ERROR` として検出すること。
-- [ ] 4：frontmatter の構文誤りや UTF-8 でない文字のために読み込めない記録・ノートがあっても、`doctor.py` が診断を続けて原因のファイル名を示し、検査していない項目を「正常」と表示しないこと。
-- [ ] 5：`integration_branch` が未設定または不正な値のとき、変更系スクリプトが `local-update` の detached HEAD でも実行を拒否すること。
+- [ ] 4：frontmatter の構文誤りや UTF-8 でない文字のために読み込めない記録・ノート・`SKILL.md` があっても、`doctor.py` が診断を続けて原因のファイル名を示し、検査していない項目を「正常」と表示しないこと。
+- [ ] 5：`integration_branch` が未設定または不正な値のとき、統合ブランチ名を使う変更系スクリプトが、`local-update` の detached HEAD でも実行を拒否すること。
 - [ ] 6：`integration_branch` の前後に空白がある設定で `installer/upgrade.py` を実行しても、ファイルを書き換えた後に失敗しないこと。
 - [ ] 7：Runbook 実施記録の `followups` に指定できる記録の種別が、仕様書・`update_frontmatter.py`・`_lib/validation.py`・`doctor.py` で一致すること。
 - [ ] 8：レビューの指摘を修正するとき、いつコミットするかが `aico-review-fix` からわかること。
@@ -75,9 +84,11 @@ adrs: []
 - [ ] 12：統合していない作業ブランチにあるリンクが、アーカイブで切れないこと。または、リンク切れの避け方と直し方が、`aico-archive` からわかること。
 - [ ] 13：`pr-only` で親チケットを中止するときに、進行中の子が統合ブランチでは未着手に見えることと、実際の状態の確かめ方（PR / MR 一覧と、子の作業ブランチ）が、`aico-ticket-cancel` からわかること。
 - [ ] 14：起票をコミットする前でも、`aico-ticket-cancel` に書かれた方法で、子が見つかること。
+- [ ] 15：参照を記録のパスで指定しても、frontmatter には ID だけが書かれること。参照が誤っているときは、どのファイルも変えずに停止すること。
+- [ ] 16：`update_frontmatter.py` に記録以外のファイルを指定したとき、更新できない理由とファイル名を示すこと。
 - [ ] 「改善の候補」のうち、このチケットで行う 6 件を反映すること。
 - [ ] 確定した動作に合わせて、仕様書（`docs/03.spec/`）とユーザーガイド（`docs/04.user-guide/`、および同期先の `template/management/01.manual/`）の関連箇所を更新すること。
-- [ ] 14 件それぞれの再発を検出する自動テストを追加し、Linux および Windows 11（管理者／通常権限）で全件通過し `tools/aico doctor --strict` が通ること。
+- [ ] 不具合 16 件それぞれの再発を検出する自動テストを追加し、Linux および Windows 11（管理者／通常権限）で全件通過し `tools/aico doctor --strict` が通ること。
 
 ## DoR（着手合意）
 
@@ -93,9 +104,9 @@ adrs: []
 
 ## 現在地
 
-- **状況**：計画レビューの指摘 12 件（major 4・minor 8）をすべて採用し、計画を修正している
+- **状況**：設計（仕様書 7 件）の承認を得て、実装を始めた
 - **ブロッカー（確認待ち）**：なし
-- **次に取る行動**：`aico-review-fix` で計画に反映し、`aico-review-recheck` で独立した再確認を行う
+- **次に取る行動**：スクリプトとインストーラーの不具合を検出するテストを用意し、直す（[plan.md](plan.md) のステップ 2）
 
 ## 変更ファイル
 
@@ -119,3 +130,4 @@ adrs: []
 - 関連チケット（Part 2：スキル・文書の対応）：[20261227-010511-ticket-pr-only-skills-and-docs](../20261227-010511-ticket-pr-only-skills-and-docs/index.md)
 - 後続チケット（改善の候補から分けた、スクリプトの改善）：[20261229-115736-ticket-warn-stale-base-and-started-tickets](../20261229-115736-ticket-warn-stale-base-and-started-tickets/index.md)
 - 後続チケット（改善の候補から分けた、スキルの改善）：[20261229-115736-ticket-fill-skill-procedure-gaps](../20261229-115736-ticket-fill-skill-procedure-gaps/index.md)
+- 後続チケット（計画レビューの指摘から分けた、スキルの frontmatter の正確な検査）：[20261229-135147-ticket-bundle-yaml-parser-for-skill-check](../20261229-135147-ticket-bundle-yaml-parser-for-skill-check/index.md)
