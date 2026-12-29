@@ -6,6 +6,7 @@
 
 | ID | タイトル | 状態 | フェーズ | 作業ブランチ | 親チケット | 更新日時 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| [20261229-161847-ticket-mirror-all-custom-skill-files](20261229-161847-ticket-mirror-all-custom-skill-files/index.md) | 導入先の独自スキルにある画像などのファイルを、同期先へ同じ内容で写す | open | drafting / working | feature/20261229-161847-ticket-mirror-all-custom-skill-files | - | 2026-12-29 16:18:47 |
 | [20261229-135147-ticket-bundle-yaml-parser-for-skill-check](20261229-135147-ticket-bundle-yaml-parser-for-skill-check/index.md) | スキルの frontmatter を正確に検査できるよう、PyYAML を同梱する | open | drafting / working | feature/20261229-135147-ticket-bundle-yaml-parser-for-skill-check | - | 2026-12-29 13:51:47 |
 | [20261229-115736-ticket-warn-stale-base-and-started-tickets](20261229-115736-ticket-warn-stale-base-and-started-tickets/index.md) | 変更ファイルの更新と状況確認で、古い統合ブランチ・別チケットの混入・着手済みを知らせる | open | drafting / working | feature/20261229-115736-ticket-warn-stale-base-and-started-tickets | - | 2026-12-29 11:57:36 |
 | [20261229-115736-ticket-fill-skill-procedure-gaps](20261229-115736-ticket-fill-skill-procedure-gaps/index.md) | スキルに書かれていない手順と案内 13 件を補う | open | drafting / working | feature/20261229-115736-ticket-fill-skill-procedure-gaps | - | 2026-12-29 11:57:36 |
