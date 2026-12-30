@@ -1,9 +1,9 @@
 ---
 id: implementation-round3-002-tests-miss-ok-message-and-kept-paths
 title: 読み込めない SKILL.md があるのに「正常」とも表示するなど、今回直した箇所の 4 通りの壊し方を自動テストが検出しない
-status: open
+status: in-progress
 created: 2026-12-30 00:21:40
-updated: 2026-12-30 00:21:40
+updated: 2026-12-30 09:18:37
 severity: minor
 reviewer: worker-high
 ---
@@ -48,7 +48,10 @@ reviewer: worker-high
 
 ## 採否判断（人間選別）
 
-<!-- 採用（in-progress）または見送り（cancelled）の判断と理由を記録する -->
+- **判断**：採用（`in-progress`・2026-12-30、人間が承認）
+- **理由・方針**：
+  - `implementation-round2-009` で直した問題が戻っても気づけないため、直す。
+  - 案 1 を採る。既存のテストに、4 つの確認を加える。
 
 ## 修正内容
 

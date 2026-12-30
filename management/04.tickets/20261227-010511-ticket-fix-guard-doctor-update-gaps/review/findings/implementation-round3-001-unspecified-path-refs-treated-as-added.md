@@ -1,9 +1,9 @@
 ---
 id: implementation-round3-001-unspecified-path-refs-treated-as-added
 title: 指定していない参照がパスで書かれていると、新しく加えた参照として扱われ、相手の親を書き換えるか、更新が止まる
-status: open
+status: in-progress
 created: 2026-12-30 00:21:40
-updated: 2026-12-30 00:21:40
+updated: 2026-12-30 09:18:26
 severity: minor
 reviewer: worker-high
 ---
@@ -67,7 +67,11 @@ reviewer: worker-high
 
 ## 採否判断（人間選別）
 
-<!-- 採用（in-progress）または見送り（cancelled）の判断と理由を記録する -->
+- **判断**：採用（`in-progress`・2026-12-30、人間が承認）
+- **理由・方針**：
+  - `implementation-round2-007` の修正の見落としで、外す操作で別のチケットの `parent` が変わる。承認された方針にも含まれない動作のため、直す。
+  - 案 1 を採る。相手への反映と検証を、`--set`・`--add` で指定した参照だけに限る。
+  - 指定していないパスを ID に直したときに、相手の記録に逆向きの参照がなくても補わないことは受け入れる。`doctor.py` が不足を示し、`tools/aico init --sync-refs` で補える。
 
 ## 修正内容
 

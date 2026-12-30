@@ -1,9 +1,9 @@
 ---
 id: implementation-round3-003-doctor-checks-other-skill-md-than-sync
 title: スキルの本文ではない SKILL.md について、doctor.py が確かめる範囲が、同期の処理と違う
-status: open
+status: in-progress
 created: 2026-12-30 00:36:05
-updated: 2026-12-30 00:36:05
+updated: 2026-12-30 09:18:37
 severity: minor
 reviewer: worker-high
 ---
@@ -48,7 +48,10 @@ UTF-8 の内容で同期した後に、UTF-8 でない内容に変えた。
 
 ## 採否判断（人間選別）
 
-<!-- 採用（in-progress）または見送り（cancelled）の判断と理由を記録する -->
+- **判断**：採用（`in-progress`・2026-12-30、人間が承認）
+- **理由・方針**：
+  - 同期できていない `SKILL.md` があるのに正常と表示する場合が、`implementation-round2-009` の修正の後も残っているため、直す。
+  - 案 1 を採る。`doctor.py` が確かめる範囲を、同期の処理と同じにする。
 
 ## 修正内容
 
