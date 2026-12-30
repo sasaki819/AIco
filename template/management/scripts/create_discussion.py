@@ -17,12 +17,12 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from _lib.cli import add_common_args, emit_result, run_cli, to_posix_rel
-from _lib.frontmatter import dump_frontmatter, format_yaml_scalar
+from _lib.frontmatter import format_yaml_scalar
 from _lib.fs import ensure_not_exists, write_text_atomic
 from _lib.manifest import resolve_context
 from _lib.naming import argparse_slug, argparse_title, format_id_datetime, format_timestamp, now_local
 from _lib.templates import render_template
-from _lib.validation import SCHEMA_KEYS, require_integration_branch, resolve_target
+from _lib.validation import ref_ids, require_integration_branch, resolve_target, rewrite_record
 
 
 def main() -> int:
@@ -77,14 +77,12 @@ def main() -> int:
 
     if followup_rec is not None:
         new_data = dict(followup_rec.data)
-        fups = list(new_data.get("followups") or [])
+        fups = ref_ids(new_data.get("followups"))
         if rec_id not in fups:
             fups.append(rec_id)
             new_data["followups"] = fups
             new_data["updated"] = ts
-            f_content = dump_frontmatter(
-                new_data, followup_rec.body, SCHEMA_KEYS["runbook_record"]["order"]
-            )
+            f_content = rewrite_record(followup_rec, new_data)
             if write_text_atomic(followup_rec.path, f_content, dry_run=args.dry_run):
                 changed.append(to_posix_rel(followup_rec.path, ctx.repo_root))
 

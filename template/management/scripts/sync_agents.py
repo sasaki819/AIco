@@ -16,7 +16,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from _lib.agents_sync import apply_sync, check_sync_drift
+from _lib.agents_sync import apply_sync, check_sync_drift, plan_sync
 from _lib.cli import EXIT_ERROR, EXIT_OK, add_common_args, emit_result, run_cli
 from _lib.manifest import resolve_context
 from _lib.validation import require_non_integration_in_pr_only
@@ -65,12 +65,15 @@ def main() -> int:
         )
 
     require_non_integration_in_pr_only(ctx)
-    changed, deleted, warnings = apply_sync(ctx, only=args.only, dry_run=args.dry_run)
+    plan = plan_sync(ctx, only=args.only)
+    changed, deleted, warnings = apply_sync(ctx, only=args.only, dry_run=args.dry_run, plan=plan)
     all_changed = changed + deleted
     if args.dry_run:
         msg = f"[DRY-RUN] 同期予定: 作成/更新 {len(changed)}件, 削除 {len(deleted)}件"
     elif all_changed:
         msg = f"同期完了: 作成/更新 {len(changed)}件, 削除 {len(deleted)}件"
+    elif plan.unsynced:
+        msg = "変更はありません（同期できないファイルがあります）"
     else:
         msg = "同期状態はすでに最新です（変更なし）"
 

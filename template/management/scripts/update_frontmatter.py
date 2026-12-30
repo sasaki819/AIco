@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -18,32 +19,25 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from _lib.cli import AicoError, AicoUsageError, add_common_args, emit_result, run_cli, to_posix_rel
-from _lib.frontmatter import dump_frontmatter, parse_frontmatter
-from _lib.fs import read_text_utf8, write_text_atomic
+from _lib.frontmatter import read_frontmatter, rewrite_frontmatter
+from _lib.fs import UnreadableFileError, read_text_utf8, write_text_atomic
 from _lib.manifest import resolve_context
 from _lib.naming import format_timestamp, now_local
 from _lib.validation import (
+    BIDIRECTIONAL_REFS,
     IMMUTABLE_KEYS,
+    REFERENCE_KINDS,
     SCHEMA_KEYS,
     count_unresolved_findings,
     detect_record_kind,
+    ref_ids,
     require_non_integration_in_pr_only,
     resolve_target,
+    rewrite_record,
     sync_bidirectional_ref,
     validate_record_frontmatter,
     validate_transition,
 )
-
-BIDIR_TARGET_KINDS: dict[tuple[str, str], tuple[str, ...]] = {
-    ("ticket", "parent"): ("ticket",),
-    ("ticket", "children"): ("ticket",),
-    ("ticket", "discussions"): ("discussion",),
-    ("ticket", "adrs"): ("adr",),
-    ("discussion", "tickets"): ("ticket",),
-    ("discussion", "adrs"): ("adr",),
-    ("adr", "discussions"): ("discussion",),
-    ("adr", "tickets"): ("ticket",),
-}
 
 
 def _parse_kv(raw: str, flag_name: str) -> tuple[str, str]:
@@ -72,7 +66,7 @@ def _resolve_file_path(raw: str, repo_root: Path) -> Path:
 def main() -> int:
     parser = argparse.ArgumentParser(description="記録の YAML frontmatter を検証付きで更新する")
     parser.add_argument("--file", required=True, help="対象 Markdown ファイルパス")
-    parser.add_argument("--set", dest="sets", action="append", default=[], help="スカラー値設定 (key=value)")
+    parser.add_argument("--set", dest="sets", action="append", default=[], help="スカラー値設定 (key=value)。本文だけを直した場合の更新日時は --set updated=now で更新する")
     parser.add_argument("--set-null", dest="set_nulls", action="append", default=[], help="null 許容キーをクリア (key)")
     parser.add_argument("--add", dest="adds", action="append", default=[], help="配列キーへ重複なしで追記 (list_key=value)")
     parser.add_argument("--remove", dest="removes", action="append", default=[], help="配列キーから削除 (list_key=value)")
@@ -90,15 +84,19 @@ def main() -> int:
     if not file_path.is_file():
         raise AicoError(f"対象ファイルが存在しません: {args.file}")
 
+    rel_file = to_posix_rel(file_path, ctx.repo_root)
     kind = detect_record_kind(ctx.management_root, file_path)
-    if kind is None:
-        raise AicoError(f"AIco 管理対象の記録ファイルとして識別できません: {to_posix_rel(file_path, ctx.repo_root)}")
+    if kind not in SCHEMA_KEYS:
+        raise AicoError(
+            f"{rel_file}: frontmatter を持つ記録ではないため更新できません（対象：議事録・ADR・チケットの index.md・"
+            "ノート・レビュー指摘・Runbook 手順書・Runbook 実施記録の index.md）"
+        )
+    try:
+        old_data, _ = read_frontmatter(file_path)
+    except UnreadableFileError as exc:
+        raise AicoError(f"{rel_file}: {exc.reason}") from exc
 
-    text = read_text_utf8(file_path)
-    old_data, body = parse_frontmatter(text)
-    if old_data is None:
-        raise AicoError(f"YAML frontmatter が見つかりません: {to_posix_rel(file_path, ctx.repo_root)}")
-
+    rec_id = str(old_data.get("id", ""))
     schema = SCHEMA_KEYS[kind]
     allowed_keys = set(schema["required"]) | set(schema["optional"])
     list_keys = set(schema["lists"])
@@ -107,6 +105,40 @@ def main() -> int:
     new_data: dict[str, Any] = {
         k: (list(v) if isinstance(v, list) else v) for k, v in old_data.items()
     }
+
+    # References given in the arguments: the others are only rewritten as IDs, leaving their counterparts alone
+    given: set[tuple[str, str]] = set()
+
+    def to_ids(key: str, values: list[str]) -> list[str]:
+        """Replace paths, as an earlier version wrote them, with the IDs. A path of no record stays as is."""
+        ids = []
+        for value in values:
+            if re.search(r"[/\\]|\.md$", value):
+                try:
+                    kinds = REFERENCE_KINDS[(kind, key)]
+                    value = resolve_target(ctx, value, allowed_kinds=kinds, include_archived=True).record_id
+                except UnreadableFileError:
+                    raise
+                except AicoError:
+                    pass
+            ids.append(value)
+        return list(dict.fromkeys(ids))
+
+    def resolve_ref(key: str, value: str, written: list[str]) -> str:
+        """Return the ID of the record that value (an ID or a path) refers to.
+
+        Only a new reference has to be valid: one already written there may be broken, and stays as is.
+        """
+        kinds = REFERENCE_KINDS[(kind, key)]
+        try:
+            ref_id = resolve_target(ctx, value, allowed_kinds=kinds, include_archived=True).record_id
+        except AicoError:
+            if value in written:
+                return value
+            raise
+        if ref_id == rec_id and kind in kinds and ref_id not in written:
+            raise AicoError(f"自身を {key} に{'追加' if key in list_keys else '指定'}できません")
+        return ref_id
 
     # Apply --set
     for item in args.sets:
@@ -117,6 +149,9 @@ def main() -> int:
             raise AicoError(f"記録種別 '{kind}' に未知キー '{k}' は設定できません")
         if k in list_keys:
             raise AicoError(f"配列キー '{k}' の更新には --add / --remove を使用してください")
+        if (kind, k) in REFERENCE_KINDS:
+            v = resolve_ref(k, v, ref_ids(new_data.get(k)))
+            given.add((k, v))
         new_data[k] = v
 
     # Apply --set-null
@@ -139,10 +174,10 @@ def main() -> int:
             raise AicoError(f"キー '{k}' は配列キーではありません")
         if not v.strip():
             raise AicoError(f"配列キー '{k}' に空値は追加できません")
-        cur = list(new_data.get(k) or [])
-        if v not in cur:
-            cur.append(v)
-        new_data[k] = cur
+        cur = to_ids(k, ref_ids(new_data.get(k)))
+        ref_id = resolve_ref(k, v, cur)
+        given.add((k, ref_id))
+        new_data[k] = list(dict.fromkeys([*cur, ref_id]))
 
     # Apply --remove
     for item in args.removes:
@@ -151,12 +186,11 @@ def main() -> int:
             raise AicoError(f"記録種別 '{kind}' に未知キー '{k}' は設定できません")
         if k not in list_keys:
             raise AicoError(f"キー '{k}' は配列キーではありません")
-        cur = list(new_data.get(k) or [])
-        new_data[k] = [x for x in cur if x != v]
+        targets = to_ids(k, [v])
+        new_data[k] = [x for x in to_ids(k, ref_ids(new_data.get(k))) if x not in targets]
 
     # Validate --supersedes
     old_adr = None
-    rec_id = str(new_data.get("id", ""))
     if args.supersedes:
         if kind != "adr":
             raise AicoError("--supersedes は ADR ファイルに対してのみ使用できます")
@@ -181,9 +215,9 @@ def main() -> int:
     if tr_errors:
         raise AicoError("状態遷移検証エラー:\n- " + "\n- ".join(tr_errors))
 
-    # Always guard: ticket status -> done requires 0 unresolved findings
-    if kind == "ticket" and new_data.get("status") == "done":
-        open_f, inprog_f, _ = count_unresolved_findings(file_path.parent, is_ticket=True)
+    # Always guard: status -> done requires 0 unresolved findings
+    if kind in ("ticket", "runbook_record") and new_data.get("status") == "done":
+        open_f, inprog_f, _ = count_unresolved_findings(file_path.parent, is_ticket=kind == "ticket")
         unresolved = open_f + inprog_f
         if unresolved:
             ids = ", ".join(f.record_id for f in unresolved)
@@ -191,87 +225,51 @@ def main() -> int:
                 f"未解決のレビュー指摘（open / in-progress）が {len(unresolved)} 件残っているため status: done へ更新できません: {ids}"
             )
 
-    # Pre-validate all added/changed references before any write
+    # References to write back on the counterpart records
     bidir_ops: list[tuple[str, list[str], list[str]]] = []
-    if kind == "ticket":
-        old_parent = old_data.get("parent")
-        new_parent = new_data.get("parent")
-        if old_parent != new_parent:
-            if new_parent is not None:
-                if new_parent == rec_id:
-                    raise AicoError("自身を parent に指定できません")
-                resolve_target(ctx, new_parent, allowed_kinds=("ticket",), include_archived=True)
-            bidir_ops.append(
-                (
-                    "parent",
-                    [new_parent] if new_parent else [],
-                    [old_parent] if old_parent else [],
-                )
-            )
-
-    for lk in ("children", "discussions", "adrs", "tickets"):
-        if (kind, lk) not in BIDIR_TARGET_KINDS:
+    for key in ("parent", "children", "discussions", "adrs", "tickets"):
+        if (kind, key) not in BIDIRECTIONAL_REFS:
             continue
-        old_list = list(old_data.get(lk) or [])
-        new_list = list(new_data.get(lk) or [])
-        added = [x for x in new_list if x not in old_list]
-        removed = [x for x in old_list if x not in new_list]
-        for aid in added:
-            if lk == "children" and aid == rec_id:
-                raise AicoError("自身を children に追加できません")
-            resolve_target(
-                ctx,
-                aid,
-                allowed_kinds=BIDIR_TARGET_KINDS[(kind, lk)],
-                include_archived=True,
-            )
+        old_ids, new_ids = ref_ids(old_data.get(key)), ref_ids(new_data.get(key))
+        if new_ids == old_ids:
+            continue
+        added = [x for x in new_ids if x not in old_ids and (key, x) in given]
+        removed = [x for x in to_ids(key, old_ids) if x not in new_ids]
         if added or removed:
-            bidir_ops.append((lk, added, removed))
+            bidir_ops.append((key, added, removed))
 
-    if kind == "runbook_record":
-        old_fu = list(old_data.get("followups") or [])
-        new_fu = list(new_data.get("followups") or [])
-        for fid in [x for x in new_fu if x not in old_fu]:
-            resolve_target(
+    def write_back(dry_run: bool) -> list[Path]:
+        return [
+            path
+            for key, added, removed in bidir_ops
+            for path in sync_bidirectional_ref(
                 ctx,
-                fid,
-                allowed_kinds=("ticket", "discussion", "adr", "runbook", "runbook_record"),
-                include_archived=True,
+                source_kind=kind,
+                source_id=rec_id,
+                key=key,
+                added_ids=added,
+                removed_ids=removed,
+                timestamp=ts,
+                dry_run=dry_run,
             )
+        ]
 
-    # Execute atomic writes
-    changed: list[str] = []
-    new_content = dump_frontmatter(new_data, body, schema["order"])
-    if write_text_atomic(file_path, new_content, dry_run=args.dry_run):
-        changed.append(to_posix_rel(file_path, ctx.repo_root))
-
-    for key, added, removed in bidir_ops:
-        for p in sync_bidirectional_ref(
-            ctx,
-            source_kind=kind,
-            source_id=rec_id,
-            key=key,
-            added_ids=added,
-            removed_ids=removed,
-            timestamp=ts,
-            dry_run=args.dry_run,
-        ):
-            rel = to_posix_rel(p, ctx.repo_root)
-            if rel not in changed:
-                changed.append(rel)
-
+    # Prepare every write (the dry run validates all counterparts) before executing the first one
+    new_content = rewrite_frontmatter(read_text_utf8(file_path), new_data, schema["order"])
+    write_back(dry_run=True)
+    old_adr_content = ""
     if old_adr is not None:
-        old_adr_data = dict(old_adr.data)
-        old_adr_data["status"] = "deprecated"
-        old_adr_data["superseded_by"] = rec_id
-        old_adr_data["updated"] = ts
-        old_adr_content = dump_frontmatter(old_adr_data, old_adr.body, SCHEMA_KEYS["adr"]["order"])
-        if write_text_atomic(old_adr.path, old_adr_content, dry_run=args.dry_run):
-            rel = to_posix_rel(old_adr.path, ctx.repo_root)
-            if rel not in changed:
-                changed.append(rel)
+        old_adr_data = {**old_adr.data, "status": "deprecated", "superseded_by": rec_id, "updated": ts}
+        old_adr_content = rewrite_record(old_adr, old_adr_data)
 
-    rel_file = to_posix_rel(file_path, ctx.repo_root)
+    written: list[Path] = []
+    if write_text_atomic(file_path, new_content, dry_run=args.dry_run):
+        written.append(file_path)
+    written.extend(write_back(dry_run=args.dry_run))
+    if old_adr is not None and write_text_atomic(old_adr.path, old_adr_content, dry_run=args.dry_run):
+        written.append(old_adr.path)
+    changed = list(dict.fromkeys(to_posix_rel(p, ctx.repo_root) for p in written))
+
     if args.dry_run:
         msg = f"[DRY-RUN] 更新予定: {rel_file} (変更ファイル数: {len(changed)})"
     elif changed:

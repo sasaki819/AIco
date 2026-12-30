@@ -99,6 +99,125 @@ class TestFrontmatter(unittest.TestCase):
         self.assertEqual(body, "# Just a heading\n")
 
 
+class TestRewriteFrontmatter(unittest.TestCase):
+    """rewrite_frontmatter() touches only the lines of changed keys (Spec 07 2.3)."""
+
+    ORDER = ["id", "title", "status", "updated", "parent", "children", "discussions", "adrs"]
+    # Keys are out of schema order on purpose, and the body has no newline at the end.
+    TEXT = """\
+---
+# first comment
+title: 'It''s: quoted'
+id: "x-1"
+
+status: open
+children: [a, "b, c"]
+# about discussions
+discussions:
+  - d1
+
+  - "d: 2"
+
+# last comment
+updated: 2026-01-01 00:00:00
+---
+
+# Heading
+
+---
+status: open"""
+
+    def _rewrite(self, new_data: dict, text: str = TEXT, key_order: list[str] | None = ORDER) -> str:
+        result = frontmatter.rewrite_frontmatter(text, new_data, key_order)
+        parsed, body = frontmatter.parse_frontmatter(result)
+        self.assertEqual(parsed, new_data)
+        self.assertEqual(body, frontmatter.parse_frontmatter(self.TEXT)[1])
+        return result
+
+    def test_only_changed_keys_are_rewritten(self) -> None:
+        data, _ = frontmatter.parse_frontmatter(self.TEXT)
+        assert data is not None
+        # (key, new value, lines before, lines after)
+        cases = (
+            ("title", "a: b", "title: 'It''s: quoted'\n", 'title: "a: b"\n'),
+            ("status", "done", "status: open\nchildren", "status: done\nchildren"),
+            ("status", None, "status: open\nchildren", "status: null\nchildren"),
+            ("children", ["a", "b, c", "d"], 'children: [a, "b, c"]\n', "children:\n  - a\n  - b, c\n  - d\n"),
+            ("children", [], 'children: [a, "b, c"]\n', "children: []\n"),
+            # a block list ends at its last element: blank lines inside it go, those after it stay
+            ("discussions", ["d1"], '  - d1\n\n  - "d: 2"\n', "  - d1\n"),
+            ("discussions", [], 'discussions:\n  - d1\n\n  - "d: 2"\n', "discussions: []\n"),
+            ("updated", "2026-02-02 00:00:00", "2026-01-01 00:00:00", "2026-02-02 00:00:00"),
+            # a missing key goes before the next one in the schema order, else at the end
+            ("parent", "p-1", "children: [a", "parent: p-1\nchildren: [a"),
+            ("adrs", ["r1"], "00:00:00\n---\n", "00:00:00\nadrs:\n  - r1\n---\n"),
+            ("unknown", "x", "00:00:00\n---\n", "00:00:00\nunknown: x\n---\n"),
+        )
+        for key, value, before, after in cases:
+            with self.subTest(key=key, value=value):
+                self.assertEqual(self.TEXT.count(before), 1, before)
+                expected = self.TEXT.replace(before, after)
+                new_data = {**data, key: value}
+                self.assertEqual(self._rewrite(new_data), expected)
+                # CRLF records become LF, and nothing else changes
+                self.assertEqual(self._rewrite(new_data, self.TEXT.replace("\n", "\r\n")), expected)
+
+    def test_comments_beside_lists(self) -> None:
+        """A comment, indented or not, neither ends a list nor makes the record unreadable."""
+        text = """\
+---
+adrs: []
+  # indented, below an empty list
+children:
+  # before the first
+  - a
+# between, not indented
+  - b
+  # after the last
+updated: 2026-01-01 00:00:00
+---
+
+# Heading
+"""
+        data = {"adrs": [], "children": ["a", "b"], "updated": "2026-01-01 00:00:00"}
+        self.assertEqual(frontmatter.parse_frontmatter(text)[0], data)
+        children = text[text.index("children:") : text.index("  # after the last")]
+        for key, value, before, after in (
+            ("adrs", ["r1"], "adrs: []\n", "adrs:\n  - r1\n"),
+            # comments inside a list go with its old lines, the one after it stays
+            ("children", ["a", "b", "c"], children, "children:\n  - a\n  - b\n  - c\n"),
+            ("children", [], children, "children: []\n"),
+        ):
+            with self.subTest(key=key, value=value):
+                new_data = {**data, key: value}
+                result = frontmatter.rewrite_frontmatter(text, new_data, self.ORDER)
+                self.assertEqual(result, text.replace(before, after))
+                self.assertEqual(frontmatter.parse_frontmatter(result)[0], new_data)
+
+    def test_unchanged_added_and_removed_keys(self) -> None:
+        data, _ = frontmatter.parse_frontmatter(self.TEXT)
+        assert data is not None
+        self.assertEqual(self._rewrite(data), self.TEXT)
+
+        with self.subTest("a comment stays with the key below it"):
+            added = self._rewrite({**data, "new": "n"}, key_order=["new", "discussions"])
+            self.assertEqual(added, self.TEXT.replace("# about discussions\n", "new: n\n# about discussions\n"))
+
+        with self.subTest("several keys at once"):
+            new_data = {**data, "parent": "p-1", "adrs": [], "status": "done"}
+            del new_data["title"]
+            expected = (
+                self.TEXT.replace("title: 'It''s: quoted'\n", "")
+                .replace("status: open\nchildren", "status: done\nparent: p-1\nchildren")
+                .replace("00:00:00\n---\n", "00:00:00\nadrs: []\n---\n")
+            )
+            self.assertEqual(self._rewrite(new_data), expected)
+
+        for text in ("# no frontmatter\n", "\ufeff" + self.TEXT):
+            with self.subTest(text=text[:5]), self.assertRaises(AicoError):
+                frontmatter.rewrite_frontmatter(text, data)
+
+
 class TestMarkers(unittest.TestCase):
     def test_multiple_unique_auto_markers(self) -> None:
         text = (
@@ -222,6 +341,10 @@ class TestFs(unittest.TestCase):
             bom_f = p / "bom.md"
             bom_f.write_bytes(b"\xef\xbb\xbfhello\n")
             self.assertTrue(any("BOM" in e for e in fs.check_utf8_lf(bom_f)))
+            self.assertTrue(fs.read_text_utf8(bom_f).startswith("\ufeff"))
+            with self.assertRaises(fs.UnreadableFileError) as cm:
+                fs.read_text_utf8(bom_f, reject_bom=True)
+            self.assertEqual((cm.exception.path, cm.exception.reason), (bom_f, fs.BOM_ISSUE))
 
             crlf_f = p / "crlf.md"
             crlf_f.write_bytes(b"hello\r\nworld\r\n")
@@ -1519,6 +1642,7 @@ class TestDoctorModeResolutionAndFreshness(unittest.TestCase):
 _TS = "2026-01-01 00:00:00"
 _SYNC_TS = "2030-01-01 00:00:00"
 _INVALID_POLICIES = (None, "", " ", "unknown", "PR-ONLY", 123, True, [], {})
+_INVALID_BRANCHES = (None, "", " ", " develop", "develop ", "develop\n", 5, True, ["develop"], {})
 _SHARED_INDEXES = [
     "management/index.md",
     "management/02.discussions/index.md",
@@ -1671,6 +1795,38 @@ class TestIntegrationPolicyManifest(unittest.TestCase):
                 self.assertIsNot(result, data)
                 self.assertEqual(list(data.items()), before)
 
+    def test_integration_branch_name(self) -> None:
+        self.assertEqual(manifest.validate_integration_branch("develop"), [])
+        self.assertEqual(manifest.resolve_integration_branch({"integration_branch": "develop"}), "develop")
+
+        base = self._template_manifest()
+        del base["integration_branch"]
+        for data in ({}, *({"integration_branch": value} for value in _INVALID_BRANCHES)):
+            with self.subTest(data=data):
+                errs = manifest.validate_integration_branch(data.get("integration_branch"))
+                self.assertEqual(len(errs), 1, errs)
+                self.assertIn("integration_branch", errs[0])
+                with self.assertRaises(AicoError) as cm:
+                    manifest.resolve_integration_branch(data)
+                for expected in (
+                    errs[0],
+                    "management/aico-manifest.json を修正するか、",
+                    "tools/aico init --integration-branch <ブランチ名> を実行してください",
+                ):
+                    self.assertIn(expected, str(cm.exception))
+                # reported once, even if the key itself is missing
+                self.assertEqual(manifest.validate_manifest({**base, **data})[0], errs)
+
+    def test_unreadable_manifest_error_names_the_file(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "aico-manifest.json"
+            for raw in (b"{", '{"a": "日本語"}'.encode("cp932")):
+                with self.subTest(raw=raw):
+                    path.write_bytes(raw)
+                    with self.assertRaises(AicoError) as cm:
+                        manifest.load_manifest_raw(path)
+                    self.assertIn(str(path), str(cm.exception))
+
     def test_template_manifest_has_default_policy_after_branch(self) -> None:
         data = self._template_manifest()
         keys = list(data)
@@ -1716,6 +1872,11 @@ class TestIntegrationPolicyGuards(unittest.TestCase):
                         with self.assertRaises(AicoError) as cm:
                             require(local)
                         self.assertIn("--allow-non-integration", str(cm.exception))
+                        # scripts without that option must not suggest it
+                        with self.assertRaises(AicoError) as cm:
+                            require(local, accepts_override=False)
+                        self.assertNotIn("--allow-non-integration", str(cm.exception))
+                        self.assertIn("'develop' へ切り替えて", str(cm.exception))
                     self.assertEqual(require(local, allow_non_integration=True), current)
 
                 with self.subTest(state=state, policy="pr-only"):
@@ -1731,19 +1892,31 @@ class TestIntegrationPolicyGuards(unittest.TestCase):
                             self._assert_pr_only_rejected(call)
 
             # Without a usable integration_branch the branch cannot be judged, so every branch is refused
-            for branch in ("develop", "feature/x"):
-                git(repo, "checkout", "-q", branch)
-                for value in ("", "  ", None, 5, ["develop"]):
-                    pr = _make_ctx(repo, integration_policy="pr-only", integration_branch=value)
-                    for name, call in (
-                        ("require", lambda: require(pr)),
-                        ("require+allow", lambda: require(pr, allow_non_integration=True)),
-                        ("pr_guard", lambda: pr_guard(pr)),
-                    ):
-                        with self.subTest(branch=branch, integration_branch=value, guard=name):
-                            with self.assertRaises(AicoError) as cm:
-                                call()
-                            self.assertIn("integration_branch", str(cm.exception))
+            for checkout in (("develop",), ("feature/x",), ("--detach", "develop")):
+                git(repo, "checkout", "-q", *checkout)
+                for policy in ("local-update", "pr-only"):
+                    contexts = [_make_ctx(repo, integration_policy=policy)]
+                    del contexts[0].manifest["integration_branch"]
+                    contexts += [
+                        _make_ctx(repo, integration_policy=policy, integration_branch=value)
+                        for value in _INVALID_BRANCHES
+                    ]
+                    for ctx in contexts:
+                        value = ctx.manifest.get("integration_branch", "(missing)")
+                        for name, call in (
+                            ("require", lambda: require(ctx)),
+                            ("require+allow", lambda: require(ctx, allow_non_integration=True)),
+                            ("require, no override", lambda: require(ctx, accepts_override=False)),
+                            ("pr_guard", lambda: pr_guard(ctx)),
+                        ):
+                            with self.subTest(checkout=checkout, policy=policy, value=value, guard=name):
+                                if name == "pr_guard" and policy == "local-update":
+                                    self.assertIsNone(call())  # does not use the name
+                                    continue
+                                with self.assertRaises(AicoError) as cm:
+                                    call()
+                                self.assertIn(manifest.INTEGRATION_BRANCH_REMEDIATION, str(cm.exception))
+                                self.assertNotIn("--allow-non-integration", str(cm.exception))
 
     def test_sync_bidirectional_ref_by_policy(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -1780,12 +1953,32 @@ class TestIntegrationPolicyGuards(unittest.TestCase):
                             sync(ctx, key, target)
             self.assertEqual(snapshot_tree(mgmt), before)
 
+            originals = {path: path.read_text(encoding="utf-8") for path in (parent, disc)}
             self.assertEqual(sync(local, "parent", _tkt(2)), [parent])
             self.assertEqual(sync(local, "discussions", _disc(1)), [disc])
-            for path, key in ((parent, "children"), (disc, "tickets")):
+            # writing back to a ticket keeps its updated, so that the working branch merges cleanly
+            for path, key, updated in ((parent, "children", _TS), (disc, "tickets", _SYNC_TS)):
                 data, _ = frontmatter.parse_frontmatter(path.read_text(encoding="utf-8"))
                 self.assertEqual(data[key], [_tkt(1)])
-                self.assertEqual(data["updated"], _SYNC_TS)
+                self.assertEqual(data["updated"], updated)
+
+            for key, target in (("parent", _tkt(2)), ("discussions", _disc(1))):
+                validation.sync_bidirectional_ref(
+                    local,
+                    source_kind="ticket",
+                    source_id=_tkt(1),
+                    key=key,
+                    added_ids=[],
+                    removed_ids=[target],
+                    timestamp="2030-02-02 00:00:00",
+                )
+            for path, key, updated in ((parent, "children", _TS), (disc, "tickets", "2030-02-02 00:00:00")):
+                self.assertEqual(
+                    path.read_text(encoding="utf-8"),
+                    originals[path]
+                    .replace(f"updated: {_TS}", f"updated: {updated}")
+                    .replace("---\n\n", f"{key}: []\n---\n\n"),
+                )
 
     def test_determine_next_skill_closed_tickets_under_pr_only(self) -> None:
         for status, skill in (("done", "aico-ticket-close"), ("cancelled", "aico-ticket-cancel")):
@@ -1999,6 +2192,9 @@ class TestReferences(unittest.TestCase):
         index = references.build_relations_index(records)
         followed = {key for key, rel in index.items() if rel.followup_from}
         self.assertEqual(followed, {("ticket", _tkt(1)), ("discussion", _disc(1))})
+        self.assertEqual(validation.FOLLOWUP_KINDS, ("discussion", "ticket"))
+        (edge,) = (e for e in references._BACKLINK_EDGES if e[1] == "followups")
+        self.assertIs(edge[2], validation.FOLLOWUP_KINDS)
 
     def test_broken_references_do_not_crash(self) -> None:
         missing = _tkt(99)
@@ -2112,7 +2308,7 @@ class TestReferences(unittest.TestCase):
                 with self.subTest(destination=path.relative_to(mgmt).as_posix()):
                     data, _ = frontmatter.parse_frontmatter(path.read_text(encoding="utf-8"))
                     self.assertEqual(data[key], value)
-                    self.assertEqual(data["updated"], _SYNC_TS)
+                    self.assertEqual(data["updated"], _TS if path.name == "index.md" else _SYNC_TS)
                     self.assertEqual(data["created"], _TS)
 
             self.assertEqual(references.sync_all_bidirectional_refs(ctx, timestamp=_SYNC_TS), [])

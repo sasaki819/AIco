@@ -25,7 +25,7 @@ from _lib.git_utils import (
     get_diff_name_status,
     get_status_summary,
 )
-from _lib.manifest import resolve_context
+from _lib.manifest import resolve_context, resolve_integration_branch
 from _lib.markers import replace_auto_block
 from _lib.validation import collect_records, require_non_integration_in_pr_only, resolve_target
 
@@ -83,7 +83,7 @@ def main() -> int:
             )
         ticket = tickets[0]
 
-    base_branch = args.base or str(ctx.manifest["integration_branch"])
+    base_branch = args.base or resolve_integration_branch(ctx.manifest)
     if not branch_exists(ctx.repo_root, base_branch):
         raise AicoError(f"比較基点ブランチが Git に存在しません: {base_branch}")
 

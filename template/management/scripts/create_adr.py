@@ -17,15 +17,16 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from _lib.cli import AicoError, add_common_args, emit_result, run_cli, to_posix_rel
-from _lib.frontmatter import dump_frontmatter, format_yaml_list, format_yaml_scalar
+from _lib.frontmatter import format_yaml_list, format_yaml_scalar
 from _lib.fs import ensure_not_exists, write_text_atomic
 from _lib.manifest import resolve_context
 from _lib.naming import argparse_slug, argparse_title, format_id_datetime, format_timestamp, now_local
 from _lib.templates import render_template
 from _lib.validation import (
-    SCHEMA_KEYS,
     require_integration_branch,
     resolve_target,
+    resolve_target_ids,
+    rewrite_record,
     sync_bidirectional_ref,
 )
 
@@ -60,15 +61,9 @@ def main() -> int:
     out_path = ctx.management_root / "03.adr" / f"{rec_id}.md"
     ensure_not_exists(out_path, "ADR ファイル")
 
-    tickets = list(dict.fromkeys(args.ticket))
-    discussions = list(dict.fromkeys(args.discussion))
-
     # Pre-validate all targets before writing anything
-    for tid in tickets:
-        resolve_target(ctx, tid, allowed_kinds=("ticket",), include_archived=True)
-    for did in discussions:
-        resolve_target(ctx, did, allowed_kinds=("discussion",), include_archived=True)
-
+    tickets = resolve_target_ids(ctx, args.ticket, "ticket")
+    discussions = resolve_target_ids(ctx, args.discussion, "discussion")
     old_adr = None
     if args.supersedes:
         old_adr = resolve_target(ctx, args.supersedes, allowed_kinds=("adr",), include_archived=True)
@@ -124,8 +119,7 @@ def main() -> int:
         old_data["status"] = "deprecated"
         old_data["superseded_by"] = rec_id
         old_data["updated"] = ts
-        old_content = dump_frontmatter(old_data, old_adr.body, SCHEMA_KEYS["adr"]["order"])
-        if write_text_atomic(old_adr.path, old_content, dry_run=args.dry_run):
+        if write_text_atomic(old_adr.path, rewrite_record(old_adr, old_data), dry_run=args.dry_run):
             changed.append(to_posix_rel(old_adr.path, ctx.repo_root))
 
     rel_out = to_posix_rel(out_path, ctx.repo_root)

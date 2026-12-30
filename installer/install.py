@@ -645,8 +645,16 @@ def _perform_install(
     agents_dst = repo_root / "AGENTS.md"
     agents_exists = agents_dst.is_file()
     if agents_exists:
-        existing_agents_text = agents_dst.read_text(encoding="utf-8")
-        if re.search(r"^[ \t]*<!-- AICO:BEGIN -->[ \t]*$", existing_agents_text.replace("\r\n", "\n"), flags=re.MULTILINE):
+        try:
+            existing_agents_text = agents_dst.read_text(encoding="utf-8")
+        except UnicodeDecodeError as exc:
+            raise InstallError(
+                f"AGENTS.md: UTF-8 として読み込めません: {exc} -> "
+                "UTF-8（BOM なし）・LF で保存し直してから再実行してください"
+            ) from exc
+        # A BOM would keep the marker on the first line from matching
+        marker_text = existing_agents_text.removeprefix("\ufeff").replace("\r\n", "\n")
+        if re.search(r"^[ \t]*<!-- AICO:BEGIN -->[ \t]*$", marker_text, flags=re.MULTILINE):
             raise InstallError(
                 "AGENTS.md にすでに <!-- AICO:BEGIN --> が含まれています。既存導入済みの場合は tools/aico update を使用してください"
             )
@@ -655,8 +663,13 @@ def _perform_install(
 
     claude_dst = repo_root / "CLAUDE.md"
     if claude_dst.is_file():
-        claude_text = claude_dst.read_text(encoding="utf-8").replace("\r\n", "\n")
-        if claude_text != CLAUDE_MD_EXPECTED:
+        claude_err = _validate_utf8_no_bom(claude_dst, repo_root)
+        if claude_err:
+            raise InstallError(
+                f"{claude_err} -> 必要な記述を AGENTS.md（マーカー外）へ移し、"
+                "CLAUDE.md を退避・削除してから再実行してください"
+            )
+        if claude_dst.read_text(encoding="utf-8").strip() != CLAUDE_MD_EXPECTED.strip():
             raise InstallError(
                 "既存の CLAUDE.md に '@AGENTS.md' 以外の独自記述が含まれています。"
                 "独自内容を AGENTS.md（マーカー外）へ移し、CLAUDE.md を退避・削除してから再実行してください。"

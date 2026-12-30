@@ -63,6 +63,7 @@ TEXT_LF_EXTENSIONS = frozenset({
 })
 TEXT_LF_NAMES = frozenset({".gitignore", ".gitattributes"})
 TEXT_CRLF_EXTENSIONS = frozenset({".bat", ".cmd"})
+ENCODING_FIX = "UTF-8（BOM なし）・LF で保存し直すか、Git の履歴から正しい内容へ戻してください"
 
 
 class UpgradeError(Exception):
@@ -449,12 +450,17 @@ def _run_git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
     )
 
 
-def _require_upgrade_branch(repo_root: Path, raw_branch: Any, policy: str) -> None:
+def _require_upgrade_branch(repo_root: Path, integration_branch: Any, policy: str) -> None:
     """Reject the wrong branch: local-update needs integration_branch, pr-only needs any other one."""
-    integration_branch = raw_branch.strip() if isinstance(raw_branch, str) else ""
-    if not integration_branch:
+    if (
+        not isinstance(integration_branch, str)
+        or not integration_branch
+        or integration_branch != integration_branch.strip()
+    ):
         raise UpgradeError(
-            f"導入先の integration_branch が未設定または不正なためブランチを判定できません: {raw_branch!r}"
+            f"導入先の integration_branch が未設定または不正なためブランチを判定できません: {integration_branch!r}"
+            "（management/aico-manifest.json を修正するか、"
+            "tools/aico init --integration-branch <ブランチ名> を実行してください）"
         )
     # symbolic-ref fails on a detached HEAD, whereas rev-parse --abbrev-ref returns the string "HEAD".
     proc = _run_git(["symbolic-ref", "--quiet", "--short", "HEAD"], repo_root)
@@ -601,6 +607,9 @@ def _extract_managed_block(text: str) -> str:
 
 def _replace_managed_block(existing_text: str, new_block: str) -> str:
     norm = existing_text.replace("\r\n", "\n")
+    if re.match(r"\ufeff[ \t]*<!-- AICO:BEGIN -->[ \t]*$", norm, flags=re.MULTILINE):
+        # A BOM matters only when it hides the marker on the first line
+        raise UpgradeError(f"AGENTS.md: UTF-8 BOM が含まれています -> {ENCODING_FIX}")
     begins = list(re.finditer(r"^[ \t]*<!-- AICO:BEGIN -->[ \t]*$", norm, flags=re.MULTILINE))
     ends = list(re.finditer(r"^[ \t]*<!-- AICO:END -->[ \t]*$", norm, flags=re.MULTILINE))
     if len(begins) != 1 or len(ends) != 1 or begins[0].start() >= ends[0].start():
@@ -1236,14 +1245,21 @@ def _run_upgrade(
     template_optional_skills = discovered_opt | declared_tpl_opt
 
     target_opt_tpl_dir = mgmt_root / "templates" / "optional-skills"
-    _validate_and_collect_optional_skills(
-        target_opt_tpl_dir,
-        repo_root,
-        declared_skills=None,
-        allow_missing_root=True,
-        allow_missing_skills=True,
-        reject_bom=False,
-    )
+    try:
+        _validate_and_collect_optional_skills(
+            target_opt_tpl_dir,
+            repo_root,
+            declared_skills=None,
+            allow_missing_root=True,
+            allow_missing_skills=True,
+            reject_bom=False,
+        )
+    except UpgradeError as exc:
+        # Same fix as in doctor.py: whatever is wrong, the update creates the removed directory again
+        raise UpgradeError(
+            f"{exc}\n-> Git の履歴から正しい内容へ戻すか、{_logical_rel(target_opt_tpl_dir, repo_root)}/ を"
+            "削除してコミットしてから tools/aico update を実行してください（配布元の内容で作り直します）"
+        ) from exc
 
     cur_opt_cfg = cur_manifest.get("optional_skills") if isinstance(cur_manifest.get("optional_skills"), dict) else {}
     enabled_opt_skills = {
@@ -1313,6 +1329,21 @@ def _run_upgrade(
     agents_dst = repo_root / "AGENTS.md"
     if not agents_dst.is_file():
         raise UpgradeError("リポジトリルートに AGENTS.md が存在しません")
+    agents_err = _validate_utf8_file(agents_dst, repo_root, reject_bom=False)
+    if agents_err:
+        raise UpgradeError(f"{agents_err} -> {ENCODING_FIX}")
+    # sync_agents.py refuses to replace the same CLAUDE.md, but only in step 4, after the other files are replaced
+    claude_dst = repo_root / "CLAUDE.md"
+    cur_tools = cur_manifest.get("tools")
+    if isinstance(cur_tools, list) and "claude" in cur_tools and claude_dst.is_file():
+        claude_err = _validate_utf8_file(claude_dst, repo_root, reject_bom=True)
+        if not claude_err and claude_dst.read_text(encoding="utf-8").strip() != "@AGENTS.md":
+            claude_err = "CLAUDE.md: '@AGENTS.md' 以外の独自記述が含まれています"
+        if claude_err:
+            raise UpgradeError(
+                f"{claude_err} -> 必要な記述を AGENTS.md のマーカー外へ移し、CLAUDE.md を削除してコミットしてから "
+                "tools/aico update を実行してください"
+            )
     new_block = _extract_managed_block((template_dir / "AGENTS.md").read_text(encoding="utf-8"))
     new_agents = _replace_managed_block(agents_dst.read_text(encoding="utf-8"), new_block)
     if _write_text_atomic(agents_dst, new_agents, dry_run=dry_run):
@@ -1447,7 +1478,7 @@ def _run_upgrade(
             changed.append(rel_m)
 
     doctor_summary: dict[str, Any] | None = None
-    warn_remediations: dict[str, str] = {}
+    remediations: dict[str, str] = {}
     if not dry_run:
         # Run latest sync_agents.py
         sync_proc = subprocess.run(
@@ -1506,27 +1537,26 @@ def _run_upgrade(
         except json.JSONDecodeError:
             doc_payload = None
 
+        doc_data = (doc_payload or {}).get("data") or {}
+        doc_remediations = doc_data.get("remediations")
+        if isinstance(doc_remediations, dict):
+            for key, rem in doc_remediations.items():
+                if isinstance(key, str) and rem:
+                    remediations.setdefault(key, str(rem))
+        for chk in doc_data.get("checks", []):
+            if isinstance(chk, dict) and chk.get("remediation"):
+                key = f"[{chk.get('category', '')}] {chk.get('message', '')}"
+                remediations.setdefault(key, str(chk["remediation"]))
+
         if doc_proc.returncode != 0:
-            doc_errs = (doc_payload or {}).get("errors", [])
+            doc_errs = [
+                f"{e} -> {remediations[e]}" if e in remediations else e for e in (doc_payload or {}).get("errors", [])
+            ]
             detail = "\n- ".join(doc_errs) if doc_errs else (doc_proc.stdout + doc_proc.stderr).strip()
             raise UpgradeError(f"ステップ5 (doctor.py) でエラーを検出しました:\n- {detail}")
 
         if doc_payload is not None:
-            doc_data = doc_payload.get("data", {})
             doctor_summary = doc_data.get("summary")
-            doc_remediations = doc_data.get("remediations")
-            if isinstance(doc_remediations, dict):
-                for key, rem in doc_remediations.items():
-                    if isinstance(key, str) and rem:
-                        warn_remediations.setdefault(key, str(rem))
-            for chk in doc_data.get("checks", []):
-                if (
-                    isinstance(chk, dict)
-                    and chk.get("level") == "WARN"
-                    and chk.get("remediation")
-                ):
-                    key = f"[{chk.get('category', '')}] {chk.get('message', '')}"
-                    warn_remediations.setdefault(key, str(chk["remediation"]))
             for w in doc_payload.get("warnings", []):
                 if w not in warnings:
                     warnings.append(w)
@@ -1540,7 +1570,7 @@ def _run_upgrade(
         "doctor": doctor_summary,
         "dry_run": dry_run,
     }
-    return changed, warnings, meta, warn_remediations
+    return changed, warnings, meta, remediations
 
 
 def main() -> int:
