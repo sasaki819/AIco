@@ -1,9 +1,9 @@
 ---
 id: implementation-round3-003-doctor-checks-other-skill-md-than-sync
 title: スキルの本文ではない SKILL.md について、doctor.py が確かめる範囲が、同期の処理と違う
-status: in-progress
+status: done
 created: 2026-12-30 00:36:05
-updated: 2026-12-30 09:26:42
+updated: 2026-12-30 14:31:33
 severity: minor
 reviewer: worker-high
 ---
@@ -68,4 +68,21 @@ UTF-8 の内容で同期した後に、UTF-8 でない内容に変えた。
 
 ## 独立再確認結果
 
-<!-- 独立コンテキストでの再確認結果、実行環境、未確認事項を記録する -->
+- **判定**：解消（`done`・比較基点 `0e79007`・対象 `a7cacf2`／修正 `81c9501`）
+- **確認内容**：
+  - `template/management/scripts/_lib/agents_sync.py`（647〜655・677 行）の `iter_skill_files()` を `_plan_skills_and_overlays()` と `doctor.py`（27・769〜777 行）で共有しており、`iter_skill_files()` の抽出条件が変更前の同期処理と同一であることを実物で確認した。
+  - `docs/03.spec/07.scripts.md` 5.3 節（526 行）の「スキルの本文ではない `SKILL.md`」「確かめる範囲は同期の対象と同じで、シンボリックリンクと、その先にあるものは含まない」という記述と実装が一致していることを確認した。
+  - `/tmp` 配下の独立コピー（`init.py --tools claude` で初期化、UTF-8 で同期後に CP932 化）で、6 パターンすべてについて `sync_agents.py --check` と `doctor.py` の終了コード・`スキル・ワーカー同期` の判定・`OK4` 表示が一致することを確認した（加えて `.agents/skills/SKILL.md` がシンボリックリンクファイルの場合も `0`/`0`/`OK4` で一致）。
+    - `.agents/skills/SKILL.md`：sync `1` / doctor `1`（`OK4` なし。`0e79007` では doctor が報告しなかった）。
+    - `.agents/skills/own-skill/sub/SKILL.md`：sync `1` / doctor `1`（`OK4` なし）。
+    - `.agents/skills/own-skill/sub/deep/SKILL.md`：sync `1` / doctor `1`（`OK4` なし）。
+    - `.agents/skills/linked-skill/sub/SKILL.md`（シンボリックリンクのフォルダ配下）：sync `0` / doctor `0`（`OK4` あり。`0e79007` では doctor が `ERROR`）。
+    - `.agents/skills/own-skill/sub/SKILL.md`（シンボリックリンクのファイル）：sync `0` / doctor `0`（`OK4` あり。`0e79007` では doctor が `ERROR`）。
+    - `.agents/skills/own-skill/__pycache__/SKILL.md`：sync `0` / doctor `0`（`OK4` あり。`0e79007` では doctor が `ERROR`）。
+  - 破壊テスト（`/tmp` 写し）で、`doctor.py` から直下 `SKILL.md` を除外する壊し方と、`iter_skill_files()` でシンボリックリンクを含める壊し方の双方を `tests.test_daily_scripts.TestDoctorUnreadableFiles` が検出した。
+  - `python3 -m unittest tests.test_daily_scripts tests.test_lib -v` で 181 件中 180 件通過（失敗 1 件はシェルの `GIT_EDITOR=false` 起因の別テストで、`env -u GIT_EDITOR` で通過を確認）。
+- **付記（今回の差分外）**：
+  - `.agents/skills/__pycache__/SKILL.md`（`.agents/skills/` 直下の `__pycache__` 内）は、`doctor.py` 779 行目の既存ループ（`skills_root.iterdir()`）がスキルの本文として扱うため、sync `0` / doctor `1` と食い違う（`0e79007` から同じ既知挙動で、今回の差分による後退ではない）。
+  - `aico-archive` 有効・無効時の `.agents/skills/aico-archive/sub/SKILL.md` も `0e79007` と同一挙動（双方終了コード `1`）。
+- **実行環境**：Linux 7.0.0-56-generic / Python 3.14.4 / uv 0.13.8 / Git 2.53.0
+- **未確認事項**：Windows 11 での動作、修正内容に記載されたツール 3 通り × スキル配置 5 通りの全網羅比較、他テストファイル（`test_lifecycle`・`test_installer` 等）。

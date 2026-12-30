@@ -13,6 +13,7 @@
 | implementation | round1 | 再レビュー | 2026-12-29 23:17:40 | 2b93cad | worker-high（スクリプトとインストーラー） | Linux 7.0.0-48-generic / Python 3.14.4 / uv 0.13.8 / Git 2.53.0（対象 cda7b80） | Windows での動作、読み取りの権限がない CLAUDE.md での更新、新しい指摘の直す案の試作 |
 | implementation | round2 | 再レビュー | 2026-12-30 00:19:11 | 2ff4a9f | worker-high（担当者 B：指摘 001〜006、スキル・仕様書・ガイド・計画） | Linux 7.0.0-48-generic / Python 3.14.4 / uv 0.13.8 / Git 2.53.0（対象 3d94173） | Windows 11 での動作（別に確認）、Git サーバーの画面上での競合の解消、判断ログにある壊し方の数 |
 | implementation | round2 | 再レビュー | 2026-12-30 00:22:37 | 2ff4a9f | worker-high（担当者 A：スクリプト・インストーラー・自動テスト。007〜011） | Linux 7.0.0-48-generic / Python 3.14.4 / uv 0.13.8 / Git 2.53.0（対象 3d94173 の写し） | Windows での動作（別に確認）、全自動テストの再実行（対応するテストだけを実行） |
+| implementation | round3 | 再レビュー | 2026-12-30 14:31:33 | 0e79007 | worker-high | Linux 7.0.0-56-generic / Python 3.14.4 / uv 0.13.8 / Git 2.53.0（対象 a7cacf2、修正 81c9501） | Windows 11 での動作、001 修正記録の 2,980 通り全網羅再実行、003 修正記録のツール 3 通り×スキル配置 5 通り全網羅比較、他テストファイル（test_lifecycle・test_installer 等） |
 
 ## 指摘一覧
 
@@ -57,8 +58,8 @@
 | [implementation-round2-009-doctor-ok-with-unreadable-nested-skill-md](findings/implementation-round2-009-doctor-ok-with-unreadable-nested-skill-md.md) | スキルの下位のフォルダにある SKILL.md を読み込めないと、同期できていないのに doctor.py が正常と表示する | minor | done | 2026-12-30 00:22:37 |
 | [implementation-round2-010-tests-miss-late-claude-md-check](findings/implementation-round2-010-tests-miss-late-claude-md-check.md) | CLAUDE.md の確認を書き込みの後へ移すなど、4 通りの壊し方を自動テストが検出しない | minor | done | 2026-12-30 00:22:37 |
 | [implementation-round2-011-install-rejects-claude-md-without-final-newline](findings/implementation-round2-011-install-rejects-claude-md-without-final-newline.md) | install.py が、末尾に改行のない CLAUDE.md を「独自記述が含まれている」として止める | minor | done | 2026-12-30 00:22:37 |
-| [implementation-round3-001-unspecified-path-refs-treated-as-added](findings/implementation-round3-001-unspecified-path-refs-treated-as-added.md) | 指定していない参照がパスで書かれていると、新しく加えた参照として扱われ、相手の親を書き換えるか、更新が止まる | minor | in-progress | 2026-12-30 09:26:42 |
-| [implementation-round3-002-tests-miss-ok-message-and-kept-paths](findings/implementation-round3-002-tests-miss-ok-message-and-kept-paths.md) | 読み込めない SKILL.md があるのに「正常」とも表示するなど、今回直した箇所の 4 通りの壊し方を自動テストが検出しない | minor | in-progress | 2026-12-30 09:26:42 |
-| [implementation-round3-003-doctor-checks-other-skill-md-than-sync](findings/implementation-round3-003-doctor-checks-other-skill-md-than-sync.md) | スキルの本文ではない SKILL.md について、doctor.py が確かめる範囲が、同期の処理と違う | minor | in-progress | 2026-12-30 09:26:42 |
+| [implementation-round3-001-unspecified-path-refs-treated-as-added](findings/implementation-round3-001-unspecified-path-refs-treated-as-added.md) | 指定していない参照がパスで書かれていると、新しく加えた参照として扱われ、相手の親を書き換えるか、更新が止まる | minor | done | 2026-12-30 14:31:33 |
+| [implementation-round3-002-tests-miss-ok-message-and-kept-paths](findings/implementation-round3-002-tests-miss-ok-message-and-kept-paths.md) | 読み込めない SKILL.md があるのに「正常」とも表示するなど、今回直した箇所の 4 通りの壊し方を自動テストが検出しない | minor | done | 2026-12-30 14:31:33 |
+| [implementation-round3-003-doctor-checks-other-skill-md-than-sync](findings/implementation-round3-003-doctor-checks-other-skill-md-than-sync.md) | スキルの本文ではない SKILL.md について、doctor.py が確かめる範囲が、同期の処理と違う | minor | done | 2026-12-30 14:31:33 |
 
 <!-- AICO:AUTO:END:findings -->

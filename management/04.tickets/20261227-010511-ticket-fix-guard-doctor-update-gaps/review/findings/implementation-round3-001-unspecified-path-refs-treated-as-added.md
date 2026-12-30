@@ -1,9 +1,9 @@
 ---
 id: implementation-round3-001-unspecified-path-refs-treated-as-added
 title: 指定していない参照がパスで書かれていると、新しく加えた参照として扱われ、相手の親を書き換えるか、更新が止まる
-status: in-progress
+status: done
 created: 2026-12-30 00:21:40
-updated: 2026-12-30 09:26:42
+updated: 2026-12-30 14:31:33
 severity: minor
 reviewer: worker-high
 ---
@@ -85,4 +85,18 @@ reviewer: worker-high
 
 ## 独立再確認結果
 
-<!-- 独立コンテキストでの再確認結果、実行環境、未確認事項を記録する -->
+- **判定**：解消（`done`・比較基点 `0e79007`・対象 `a7cacf2`／修正 `81c9501`）
+- **確認内容**：
+  - `template/management/scripts/update_frontmatter.py`（110・154・179・236 行）で、`given` に `--set`・`--add` で指定した `(key, id)` だけを記録し、`added` の抽出を `(key, x) in given` に限定していることを実物で確認した。
+  - `docs/03.spec/07.scripts.md` 4.3 節（312 行）の「引数で指定していない参照は、ID に直すだけで、検証も、相手側の記録の変更もしない」という記述と実装が一致していることを確認した。
+  - `/tmp` 配下の独立コピーで `2ff4a9f`・`0e79007`・`81c9501` の 3 版 × 両統合ポリシー（`local-update`・`pr-only`）× 12 ケースを実行し、以下を確認した。
+    - `children` に別親 `p2` を持つ子 `c` のパスがある状態で `--add children=c2`・`--remove children=c2`・`--remove children=no-such-id` を実行しても、`c.parent` が `p2` のまま変わらない（`0e79007` の `local-update` では `t` へ書き換えられていた）。
+    - `children` に自身のパス `t_path` がある状態で `--add children=c2`・`--remove children=c2` を実行しても、終了コード `0` で完了する（`0e79007` では自己参照エラーで停止していた）。
+    - `discussions` に `d1_path`（`d1.tickets: []`）がある状態で `--add discussions=d2` を実行しても、`d1.tickets` は空のまま維持される。
+    - 引数で明示した `--add children=c_id`・`--set parent=p2_id` は `local-update` で相手記録へ反映される。
+    - `parent` に `p2_path` がある状態で `--set title=x` を実行しても `t.parent` はパスのまま維持され、`--set-null parent` でも `p2.children` は変わらない。
+  - 破壊テスト（`/tmp` 写し）で `(key, x) in given` の絞り込み削除、`--set` の `given.add` 削除、`--add` の `given.add` 削除の 3 通りすべてを `tests.test_daily_scripts.TestRecordUpdates.test_paths_are_recorded_as_ids` が検出した。
+  - `python3 -m unittest tests.test_daily_scripts tests.test_lib -v` で 181 件中 180 件通過（失敗 1 件はシェルの `GIT_EDITOR=false` 起因の別テスト `test_local_update_remaining_conflicts_are_resolved_item_by_item (how='rebase')` で、`env -u GIT_EDITOR` で再実行し通過を確認）。
+- **付記（今回の差分外）**：`children` に自身のパス `t_path` がある状態で、引数で自己参照を明示した `--add children=t_id` または `--add children=t_path` は、`81c9501` でも `自分自身を参照することはできません` で終了コード `1` となる（`2ff4a9f`・`0e79007` でも終了コード `1` のため後退ではない）。
+- **実行環境**：Linux 7.0.0-56-generic / Python 3.14.4 / uv 0.13.8 / Git 2.53.0
+- **未確認事項**：Windows 11 での動作、修正内容に記載された 2,980 通りの全網羅再実行、他テストファイル（`test_lifecycle`・`test_installer` 等）。

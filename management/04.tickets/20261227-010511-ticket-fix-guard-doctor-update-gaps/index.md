@@ -1,11 +1,11 @@
 ---
 id: 20261227-010511-ticket-fix-guard-doctor-update-gaps
 title: ブランチガード・診断・更新処理などの既存不具合を修正する
-status: in-progress
+status: done
 created: 2026-12-27 01:05:11
-updated: 2026-12-30 09:26:42
-phase: implementation
-phase_status: re-reviewing
+updated: 2026-12-30 15:46:46
+phase: closing
+phase_status: done
 branch: feature/20261227-010511-ticket-fix-guard-doctor-update-gaps
 parent: null
 children: []
@@ -82,29 +82,29 @@ adrs: []
 
 ## AC（受け入れ条件）
 
-- [ ] 1：`update.py` がブランチ違反で停止したとき、`update.py` が受け付けない引数を案内しないこと。
-- [ ] 2：`installer/upgrade.py` のステップ 5 で診断エラーが出たとき、`init.py` と同じ形式で各エラーに修復案内を併記すること。
-- [ ] 3：`parent`・`children`・`superseded_by` に自分自身を指定した記録を、どちらの統合ポリシーでも `doctor.py` が `ERROR` として検出すること。
-- [ ] 4：frontmatter の構文誤りや UTF-8 でない文字のために読み込めない記録・ノート・`SKILL.md` があっても、`doctor.py` が診断を続けて原因のファイル名を示し、検査していない項目を「正常」と表示しないこと。
-- [ ] 5：`integration_branch` が未設定または不正な値のとき、統合ブランチ名を使う変更系スクリプトが、`local-update` の detached HEAD でも実行を拒否すること。
-- [ ] 6：`integration_branch` の前後に空白がある設定で `installer/upgrade.py` を実行しても、ファイルを書き換えた後に失敗しないこと。
-- [ ] 7：Runbook 実施記録の `followups` に指定できる記録の種別が、仕様書・`update_frontmatter.py`・`_lib/validation.py`・`doctor.py` で一致すること。
-- [ ] 8：レビューの指摘を修正するとき、いつコミットするかが `aico-review-fix` からわかること。
-- [ ] 9：完了条件を満たさなかった場合の `status` と、レビュー・再確認の後に完了を確定する手順が、`aico-runbook-run` とレビュー系スキルからわかること。
-- [ ] 10：`update_frontmatter.py` が、指定していない項目の書式を変えないこと。
-- [ ] 11：`local-update` で、作業中のチケットを参照する ADR や子チケットを作っても、チケットの記録が競合しないこと。または、競合の避け方と直し方が、スキルからわかること。
-- [ ] 12：統合していない作業ブランチにあるリンクが、アーカイブで切れないこと。または、リンク切れの避け方と直し方が、`aico-archive` からわかること。
-- [ ] 13：`pr-only` で親チケットを中止するときに、進行中の子が統合ブランチでは未着手に見えることと、実際の状態の確かめ方（PR / MR 一覧と、子の作業ブランチ）が、`aico-ticket-cancel` からわかること。
-- [ ] 14：起票をコミットする前でも、`aico-ticket-cancel` に書かれた方法で、子が見つかること。
-- [ ] 15：参照を記録のパスで指定しても、frontmatter には ID だけが書かれること。参照が誤っているときは、どのファイルも変えずに停止すること。
-- [ ] 16：`update_frontmatter.py` に記録以外のファイルを指定したとき、更新できない理由とファイル名を示すこと。
-- [ ] 17：Runbook 実施記録に未解決のレビュー指摘が残っているとき、`update_frontmatter.py` が `done` への更新を拒否し、`doctor.py` が `ERROR` として検出すること。
-- [ ] 18：表の 4 つの場合に、原因とファイル名を示し、案内どおりにすると直ること。
-- [ ] 19：`local-update` で、作業中に統合ブランチで作成した記録へリンクするときは、先に統合ブランチを取り込む必要があることが、`aico-ticket-close` からわかること。
-- [ ] 20：表の 3 つの場合に、`install.py` が、どのファイルも変えずに、原因とファイル名を示して停止すること。導入済みの場合を除き、案内どおりにすると導入できること。
-- [ ] 「改善の候補」のうち、このチケットで行う 6 件を反映すること。
-- [ ] 確定した動作に合わせて、仕様書（`docs/03.spec/`）とユーザーガイド（`docs/04.user-guide/`、および同期先の `template/management/01.manual/`）の関連箇所を更新すること。
-- [ ] 不具合 1〜20 のそれぞれについて、再発を検出する自動テストを追加し、Linux および Windows 11（管理者／通常権限）で全件通過し `tools/aico doctor --strict` が通ること。
+- [x] 1：`update.py` がブランチ違反で停止したとき、`update.py` が受け付けない引数を案内しないこと。
+- [x] 2：`installer/upgrade.py` のステップ 5 で診断エラーが出たとき、`init.py` と同じ形式で各エラーに修復案内を併記すること。
+- [x] 3：`parent`・`children`・`superseded_by` に自分自身を指定した記録を、どちらの統合ポリシーでも `doctor.py` が `ERROR` として検出すること。
+- [x] 4：frontmatter の構文誤りや UTF-8 でない文字のために読み込めない記録・ノート・`SKILL.md` があっても、`doctor.py` が診断を続けて原因のファイル名を示し、検査していない項目を「正常」と表示しないこと。
+- [x] 5：`integration_branch` が未設定または不正な値のとき、統合ブランチ名を使う変更系スクリプトが、`local-update` の detached HEAD でも実行を拒否すること。
+- [x] 6：`integration_branch` の前後に空白がある設定で `installer/upgrade.py` を実行しても、ファイルを書き換えた後に失敗しないこと。
+- [x] 7：Runbook 実施記録の `followups` に指定できる記録の種別が、仕様書・`update_frontmatter.py`・`_lib/validation.py`・`doctor.py` で一致すること。
+- [x] 8：レビューの指摘を修正するとき、いつコミットするかが `aico-review-fix` からわかること。
+- [x] 9：完了条件を満たさなかった場合の `status` と、レビュー・再確認の後に完了を確定する手順が、`aico-runbook-run` とレビュー系スキルからわかること。
+- [x] 10：`update_frontmatter.py` が、指定していない項目の書式を変えないこと。
+- [x] 11：`local-update` で、作業中のチケットを参照する ADR や子チケットを作っても、チケットの記録が競合しないこと。または、競合の避け方と直し方が、スキルからわかること。
+- [x] 12：統合していない作業ブランチにあるリンクが、アーカイブで切れないこと。または、リンク切れの避け方と直し方が、`aico-archive` からわかること。
+- [x] 13：`pr-only` で親チケットを中止するときに、進行中の子が統合ブランチでは未着手に見えることと、実際の状態の確かめ方（PR / MR 一覧と、子の作業ブランチ）が、`aico-ticket-cancel` からわかること。
+- [x] 14：起票をコミットする前でも、`aico-ticket-cancel` に書かれた方法で、子が見つかること。
+- [x] 15：参照を記録のパスで指定しても、frontmatter には ID だけが書かれること。参照が誤っているときは、どのファイルも変えずに停止すること。
+- [x] 16：`update_frontmatter.py` に記録以外のファイルを指定したとき、更新できない理由とファイル名を示すこと。
+- [x] 17：Runbook 実施記録に未解決のレビュー指摘が残っているとき、`update_frontmatter.py` が `done` への更新を拒否し、`doctor.py` が `ERROR` として検出すること。
+- [x] 18：表の 4 つの場合に、原因とファイル名を示し、案内どおりにすると直ること。
+- [x] 19：`local-update` で、作業中に統合ブランチで作成した記録へリンクするときは、先に統合ブランチを取り込む必要があることが、`aico-ticket-close` からわかること。
+- [x] 20：表の 3 つの場合に、`install.py` が、どのファイルも変えずに、原因とファイル名を示して停止すること。導入済みの場合を除き、案内どおりにすると導入できること。
+- [x] 「改善の候補」のうち、このチケットで行う 6 件を反映すること。
+- [x] 確定した動作に合わせて、仕様書（`docs/03.spec/`）とユーザーガイド（`docs/04.user-guide/`、および同期先の `template/management/01.manual/`）の関連箇所を更新すること。
+- [x] 不具合 1〜20 のそれぞれについて、再発を検出する自動テストを追加し、Linux および Windows 11（管理者／通常権限）で全件通過し `tools/aico doctor --strict` が通ること。
 
 ## DoR（着手合意）
 
@@ -120,25 +120,97 @@ adrs: []
 
 ## 現在地
 
-- **状況**：実装レビューの指摘 12 件（major 2・minor 10）は、独立した再確認ですべて解消した。`install.py` の修正（20）も正しいと確認された。再確認で見つかった新しい指摘 11 件（すべて minor）も、人間がすべて採用して修正し、独立した再確認ですべて解消した。この再確認で、このチケットの変更が原因の新しい指摘が 3 件（すべて minor）見つかり、人間がすべて採用し、修正した
+- **状況**：完了確定（`status: done`・`phase: closing`・`phase_status: done`、人間の完了承認済み）
 - **ブロッカー（確認待ち）**：なし
-- **次に取る行動**：今回の修正について、独立した再確認を受ける（[plan.md](plan.md) のステップ 6）
+- **次に取る行動**：なし（完了済み）
 
 ## 変更ファイル
 
 <!-- AICO:AUTO:BEGIN:changed-files -->
 
-変更されたプロジェクト資産はない。
+| 種別 | パス |
+| :--- | :--- |
+| `M` | `docs/02.policy/05.branching.md` |
+| `M` | `docs/03.spec/01.directory-and-naming.md` |
+| `M` | `docs/03.spec/02.records-and-templates.md` |
+| `M` | `docs/03.spec/03.workflow.md` |
+| `M` | `docs/03.spec/04.branching.md` |
+| `M` | `docs/03.spec/06.skills.md` |
+| `M` | `docs/03.spec/07.scripts.md` |
+| `M` | `docs/03.spec/08.adoption-and-migration.md` |
+| `M` | `docs/04.user-guide/04.user-guide.md` |
+| `M` | `docs/04.user-guide/06.pr-only-workflow.md` |
+| `M` | `installer/install.py` |
+| `M` | `installer/upgrade.py` |
+| `M` | `template/.agents/skills/aico-create-adr/SKILL.md` |
+| `M` | `template/.agents/skills/aico-create-ticket/SKILL.md` |
+| `M` | `template/.agents/skills/aico-review-fix/SKILL.md` |
+| `M` | `template/.agents/skills/aico-review-recheck/SKILL.md` |
+| `M` | `template/.agents/skills/aico-review-triage/SKILL.md` |
+| `M` | `template/.agents/skills/aico-review/SKILL.md` |
+| `M` | `template/.agents/skills/aico-ticket-cancel/SKILL.md` |
+| `M` | `template/.agents/skills/aico-ticket-close/SKILL.md` |
+| `M` | `template/management/01.manual/04.user-guide.md` |
+| `M` | `template/management/01.manual/06.pr-only-workflow.md` |
+| `M` | `template/management/scripts/_lib/agents_sync.py` |
+| `M` | `template/management/scripts/_lib/frontmatter.py` |
+| `M` | `template/management/scripts/_lib/fs.py` |
+| `M` | `template/management/scripts/_lib/manifest.py` |
+| `M` | `template/management/scripts/_lib/references.py` |
+| `M` | `template/management/scripts/_lib/validation.py` |
+| `M` | `template/management/scripts/create_adr.py` |
+| `M` | `template/management/scripts/create_discussion.py` |
+| `M` | `template/management/scripts/create_ticket.py` |
+| `M` | `template/management/scripts/doctor.py` |
+| `M` | `template/management/scripts/sync_agents.py` |
+| `M` | `template/management/scripts/update.py` |
+| `M` | `template/management/scripts/update_changed_files.py` |
+| `M` | `template/management/scripts/update_frontmatter.py` |
+| `M` | `template/management/templates/optional-skills/aico-archive.md` |
+| `M` | `template/management/templates/optional-skills/aico-create-runbook.md` |
+| `M` | `template/management/templates/optional-skills/aico-runbook-run.md` |
+| `M` | `tests/test_daily_scripts.py` |
+| `M` | `tests/test_lib.py` |
+| `M` | `tests/test_lifecycle.py` |
+| `M` | `tests/test_user_guide.py` |
 
 <!-- AICO:AUTO:END:changed-files -->
 
 ## DoD（完了の定義）
 
-- **AC 検証結果と根拠**：
-- **未検証項目と人の判断結果**：なし
-- **プロジェクト側設計書・仕様書の更新確認**：未確認（不要時は理由を記載する）
-- **ADR の要否判断**：未確認（不要時は理由、作成時は相対リンクを記載する）
-- **関連記録への導線確認**：未確認
+- **AC 検証結果と根拠**：すべて達成した。根拠は、次の自動テストと確認である。
+
+  | AC | 根拠 |
+  | :--- | :--- |
+  | 1 | `TestIntegrationPolicyGuards`・`test_upgrade_local_update_guards_and_fills_legacy_manifest`：受け付けない引数を案内しない。 |
+  | 2 | `test_upgrade_shows_doctor_errors_in_the_same_form_as_init`：`init.py` と `upgrade.py` の表示が一致する。 |
+  | 3 | `TestDoctorSelfReferences`：自己参照の 3 項目を両方の統合ポリシーで検出し、案内したコマンドで直せる。 |
+  | 4 | `TestDoctorUnreadableFiles`：ファイルの種類ごとに壊しても（スキルの本文ではない `SKILL.md` を含む）、原因のファイルを示して診断を続け、検査していない項目を「正常」と表示しない。 |
+  | 5 | `TestInvalidIntegrationBranch`：不正な値のそれぞれで、統合ブランチ・作業ブランチ・detached HEAD のどこでも停止する。 |
+  | 6 | `test_upgrade_rejects_unusable_integration_branch`：書き換える前に停止し、案内したコマンドで直すと更新できる。 |
+  | 7 | `test_followups_kinds_agree_between_update_and_doctor`・`TestReferences`：記録の種別ごとに判定が一致する。 |
+  | 8・9・13・19 | `test_rules_repeated_in_several_documents_agree`・`test_runbook_completion_table_matches_spec`：決まりが、スキルと仕様書に書かれている。 |
+  | 10 | `test_only_changed_items_are_rewritten`・`TestRewriteFrontmatter`：既存の記録を更新するすべての処理で、変わった項目の行だけが変わる。 |
+  | 11 | `test_local_update_*_ticket_in_progress_does_not_conflict` の 4 件：merge・squash・rebase で競合しない。残る競合は、書いた直し方で解消できる（`test_local_update_remaining_conflicts_are_resolved_item_by_item`・`test_pr_only_conflicts_when_taking_in_integration_branch_are_resolved`）。 |
+  | 12 | `test_local_update_archive_with_unmerged_references`・`test_pr_only_archive_with_unmerged_references`・`test_local_update_cancel_is_reflected_without_broken_links_or_lost_references`：書いた手順でリンクが切れず、切れた場合も書いた直し方で直る。 |
+  | 14 | `test_pr_only_children_are_found_by_both_commands`・`test_local_update_child_created_after_start_is_found_on_integration_branch`：書いたコマンドで子が見つかる。 |
+  | 15 | `test_paths_are_recorded_as_ids`・`test_missing_references_stop_only_new_values`・`test_other_scripts_stop_and_name_the_file`：パスを渡しても ID だけが書かれる。誤った参照では、どのファイルも変わらない。 |
+  | 16 | `test_files_other_than_records_are_rejected`：理由とファイル名を示して停止する。 |
+  | 17 | `TestDoneWithUnresolvedFindings`：チケットと Runbook 実施記録を同じ扱いにする。 |
+  | 18 | `test_bom_is_named_only_where_it_matters_and_is_repaired_as_guided`・`test_upgrade_names_the_cause_and_the_fix_of_unusable_agents_md`・`test_upgrade_stops_before_writing_if_claude_md_cannot_be_replaced`・`test_broken_optional_skill_originals_are_repaired_as_guided`：原因を示し、案内どおりにすると直る。 |
+  | 20 | `test_install_names_the_cause_and_the_fix_of_unusable_context_files`：どのファイルも変えずに停止し、案内どおりにすると導入できる（導入済みの場合は `tools/aico update` を案内する）。 |
+  | 改善の候補 6 件 | 反映した。`--set updated=now` は `test_updated_is_refreshed_on_its_own`、子の扱い・比較基点・再確認の追記・worktree の例は、`tests/test_user_guide.py` の検査で確かめた。 |
+  | 文書の更新 | 仕様書 7 件・方針 1 件・ガイド 2 件を更新し、ガイドの同期先と一致することを確かめた。リンクと節の参照の誤りはない。 |
+  | 自動テスト・診断 | コミット `a7cacf2` に対し、Linux（`Python 3.14.4`、`env -u GIT_EDITOR` で 262 件全通過・失敗 0・スキップ 0、`uv run management/scripts/doctor.py --strict` `OK=9, WARN=0, ERROR=0`）、Windows 11 管理者権限（`Python 3.15.2`、262 件全通過・失敗 0・スキップ 0、`tools\aico.bat doctor --strict` `OK=9, WARN=0, ERROR=0`）、Windows 11 通常権限（`gsudo -i Medium`、262 件中失敗 0・symlink 関連 12 件スキップ、`tools\aico.bat doctor --strict` `OK=9, WARN=0, ERROR=0`）を確認済み。Windows 検証用一時物 7 件削除・`C:\Users\sasaki\data\aico` クリーン確認済み。なお実行環境変数に `GIT_EDITOR=false` が立っている場合、`tests/test_daily_scripts.py:7165` の `git -c core.editor=true rebase --continue` が `GIT_EDITOR` に負けて 1 件失敗する環境依存がある（製品不具合ではない）。 |
+  | 手順確認 | 模擬リポジトリによる 1 回目（A〜D）・2 回目（E〜G）・3 回目（H〜L・`a7cacf2` 対象・`verify3.py` 機械照合合格）の全 12 流れが完走し、最終 `doctor.py --strict` はすべて `OK=9, WARN=0, ERROR=0`（[002-procedure-walkthrough](notes/002-procedure-walkthrough.md)）。 |
+  | 独立レビュー | 計画レビュー 14 件・実装レビュー round1（12 件）・round2（11 件）・round3（3 件）の計 40 件すべて独立再確認で解消（`done`）、新規指摘 0 件（[review/index.md](review/index.md)）。 |
+- **未検証項目と人の判断結果**：2026-12-30 に人間が完了を承認し、以下を受け入れ・引き継ぎとして確定した。
+  - 実際の GitHub / GitLab 上での PR / MR 操作（ローカル bare リポジトリ＋別 clone での代用で受け入れて完了）。
+  - 実行環境変数に `GIT_EDITOR=false` がある場合の `tests/test_daily_scripts.py:7165` 環境依存（受け入れて完了し、[20261229-115736-ticket-warn-stale-base-and-started-tickets](../20261229-115736-ticket-warn-stale-base-and-started-tickets/index.md) へ引き継ぎ）。
+  - 流れ H〜L の手順確認で挙がった細かな案内改善の気づき（受け入れて完了し、[20261229-115736-ticket-fill-skill-procedure-gaps](../20261229-115736-ticket-fill-skill-procedure-gaps/index.md) へ引き継ぎ）。
+- **プロジェクト側設計書・仕様書の更新確認**：更新済み（`docs/03.spec/` の `01`〜`04`・`06`〜`08` 章、`docs/02.policy/05.branching.md`、`docs/04.user-guide/` の `04`・`06` および同期先 `template/management/01.manual/`）。
+- **ADR の要否判断**：新規の ADR は不要である。どれも既存の仕様に合わせる修正か手順の補いであり、複数の作業に影響する新しい設計判断はない。決めた点と理由は、[plan.md](plan.md) の判断ログに記録した。
+- **関連記録への導線確認**：確認済み（本チケット `## 親子チケット・関連` の先行・関連・後続チケット 6 件、ノート 2 件、レビュー記録への相対リンクすべて実在し、`doctor.py --strict` でリンク切れ 0 件）。
 
 ## 親子チケット・関連
 
