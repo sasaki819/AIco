@@ -106,6 +106,9 @@ def main() -> int:
         k: (list(v) if isinstance(v, list) else v) for k, v in old_data.items()
     }
 
+    # References given in the arguments: the others are only rewritten as IDs, leaving their counterparts alone
+    given: set[tuple[str, str]] = set()
+
     def to_ids(key: str, values: list[str]) -> list[str]:
         """Replace paths, as an earlier version wrote them, with the IDs. A path of no record stays as is."""
         ids = []
@@ -148,6 +151,7 @@ def main() -> int:
             raise AicoError(f"配列キー '{k}' の更新には --add / --remove を使用してください")
         if (kind, k) in REFERENCE_KINDS:
             v = resolve_ref(k, v, ref_ids(new_data.get(k)))
+            given.add((k, v))
         new_data[k] = v
 
     # Apply --set-null
@@ -171,7 +175,9 @@ def main() -> int:
         if not v.strip():
             raise AicoError(f"配列キー '{k}' に空値は追加できません")
         cur = to_ids(k, ref_ids(new_data.get(k)))
-        new_data[k] = list(dict.fromkeys([*cur, resolve_ref(k, v, cur)]))
+        ref_id = resolve_ref(k, v, cur)
+        given.add((k, ref_id))
+        new_data[k] = list(dict.fromkeys([*cur, ref_id]))
 
     # Apply --remove
     for item in args.removes:
@@ -227,7 +233,7 @@ def main() -> int:
         old_ids, new_ids = ref_ids(old_data.get(key)), ref_ids(new_data.get(key))
         if new_ids == old_ids:
             continue
-        added = [x for x in new_ids if x not in old_ids]
+        added = [x for x in new_ids if x not in old_ids and (key, x) in given]
         removed = [x for x in to_ids(key, old_ids) if x not in new_ids]
         if added or removed:
             bidir_ops.append((key, added, removed))

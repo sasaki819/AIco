@@ -6,7 +6,7 @@ import json
 import os
 import shutil
 import tomllib
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -644,6 +644,17 @@ def _read_normalized_lf_text(path: Path) -> str:
     return raw.decode("utf-8").removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
 
 
+def iter_skill_files(src_skills: Path) -> Iterator[Path]:
+    """Yield the files under .agents/skills/ to be mirrored: neither symlinks (nor what they lead to) nor caches."""
+    if not src_skills.is_dir() or src_skills.is_symlink():
+        return
+    for p in sorted(src_skills.rglob("*")):
+        if "__pycache__" in p.parts or p.suffix.lower() in BYTECODE_CACHE_EXTS:
+            continue
+        if p.is_file() and not p.is_symlink():
+            yield p
+
+
 def _plan_skills_and_overlays(
     repo: Path,
     mgmt: Path,
@@ -663,18 +674,14 @@ def _plan_skills_and_overlays(
     optional_set = set(OPTIONAL_SKILLS)
 
     effective_skills: dict[str, str | UnreadableFileError] = {}
-    if src_skills.is_dir() and not src_skills.is_symlink():
-        for p in sorted(src_skills.rglob("*")):
-            if "__pycache__" in p.parts or p.suffix.lower() in BYTECODE_CACHE_EXTS:
-                continue
-            if p.is_file() and not p.is_symlink():
-                rel = _logical_rel(p, src_skills)
-                try:
-                    effective_skills[rel] = read_text_utf8(p).removeprefix("\ufeff")
-                except UnreadableFileError as exc:
-                    # Handled per-skill, on mirroring, or in doctor.py UTF-8 validation
-                    if p.name == "SKILL.md":
-                        effective_skills[rel] = exc
+    for p in iter_skill_files(src_skills):
+        rel = _logical_rel(p, src_skills)
+        try:
+            effective_skills[rel] = read_text_utf8(p).removeprefix("\ufeff")
+        except UnreadableFileError as exc:
+            # Handled per-skill, on mirroring, or in doctor.py UTF-8 validation
+            if p.name == "SKILL.md":
+                effective_skills[rel] = exc
 
     core_aico_skills = (
         sorted(

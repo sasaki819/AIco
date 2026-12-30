@@ -4295,7 +4295,25 @@ class TestRecordUpdates(_PolicyScriptsTestCase):
                 self._ok(repo, "update_frontmatter.py", "--file", tkt["path"], *args)
                 self.assertEqual(tkt["id"] in self._refs(repo / parent["path"], "children"), is_child, args)
                 self.assertEqual(tkt["id"] in self._refs(repo / disc["path"], "tickets"), synced, args)
+                self.assertIn(disc["path"], self._item(self._text(repo / tkt["path"]), "discussions"), args)
             self._ok(repo, "update_frontmatter.py", "--file", tkt["path"], "--add", f"discussions={disc['id']}")
+
+        with self.subTest("paths other than the given reference"):
+            # 同じ項目に残っているパスは ID に直すだけで、別の親を持つ子の記録も変えず、自身を指していても停止しない
+            other = self._create(repo, "ticket", "c2")
+            self._ok(repo, "update_frontmatter.py", "--file", child["path"], "--set", f"parent={parent['id']}")
+            changed = [tkt["path"], *([other["path"]] if policy == "local-update" else [])]
+            for rest in (child, tkt):
+                for written, option, expected in (
+                    (rest["path"], "--add", [rest["id"], other["id"]]),
+                    (f"{rest['path']}, {other['id']}", "--remove", [rest["id"]]),
+                ):
+                    self._set_line(repo / tkt["path"], "children", f"[{written}]")
+                    command = ("--file", tkt["path"], option, f"children={other['id']}")
+                    result = self._ok(repo, "update_frontmatter.py", *command)
+                    self.assertEqual(result["data"]["updated_fields"]["children"], expected, (written, option))
+                    self.assertEqual(result["changed_files"], changed, (written, option))
+            self._set_line(repo / tkt["path"], "children", "[]")
 
         with self.subTest("same record as an ID and as a path"):
             both = ("--discussion", disc["id"], "--discussion", disc["path"])
@@ -4310,13 +4328,17 @@ class TestRecordUpdates(_PolicyScriptsTestCase):
         self.assertEqual(parse_json_output(proc)["errors"], [], proc.stdout)
 
     def test_missing_references_stop_only_new_values(self) -> None:
-        """実在しない参照や自己参照が書かれていても、同じ値の指定では停止しないこと。実在しない参照は、書かれている値のまま外せること。"""
+        """実在しない参照や自己参照が書かれていても、停止しないこと。実在しない参照は、書かれている値のまま外せること。"""
         repo = self._repo("local-update")
         adr = self._create(repo, "adr", "a", "--status", "accepted")["path"]
         self._ok(repo, "create_runbook.py", "--slug", "ops", "--title", "手順")
         run = self._ok(repo, "create_runbook_record.py", "--runbook", "ops", "--slug", "run", "--title", "run")["path"]
         other = self._create(repo, "discussion", "d")["id"]
         update = "update_frontmatter.py"
+        # 受け付けない種別の記録を指すパスも、書かれている値のまま残し、別の参照を加えられる
+        self._set_line(repo / run, "followups", f"[{adr}]")
+        result = self._ok(repo, update, "--file", run, "--add", f"followups={other}")
+        self.assertEqual(result["data"]["updated_fields"]["followups"], [adr, other])
         for missing in ("20260101-000000-adr-x", "management/03.adr/20260101-000000-adr-x.md"):
             with self.subTest(missing=missing):
                 self._set_line(repo / adr, "superseded_by", missing)
@@ -5196,6 +5218,7 @@ class TestDoneWithUnresolvedFindings(_DoctorTestCase):
 class TestDoctorUnreadableFiles(_DoctorTestCase):
     """読み込めないファイルがある場合の診断（Spec 07 5.1 節、5.3 節「読み込めないファイルの扱い」）。"""
 
+    OK4 = "スキル・ワーカー同期および SKILL.md 規約は正常です"
     OK5 = "すべての管理マーカー・自動生成マーカー・オーバーレイマーカーは正常です"
     OK6 = "すべての記録・frontmatter・3軸状態・相互参照は正常です"
     OK7 = "一覧鮮度・相対リンク・Markdown構造は正常です"
@@ -5254,13 +5277,14 @@ class TestDoctorUnreadableFiles(_DoctorTestCase):
             "skill": ".agents/skills/aico-review/SKILL.md",
             "optional_skill": ".agents/skills/aico-archive/SKILL.md",
             "own_skill": ".agents/skills/own-skill/SKILL.md",
-            "nested_skill": ".agents/skills/own-skill/sub/SKILL.md",
+            "nested_skill": ".agents/skills/own-skill/sub/deep/SKILL.md",
+            "stray_skill": ".agents/skills/SKILL.md",
             "agents_md": "AGENTS.md",
             "claude_md": "CLAUDE.md",
         }
         own = "---\nname: own-skill\ndescription: d\n---\n\n# own\n"
-        for key, text in (("own_skill", own), ("nested_skill", "# sub\n")):
-            (repo / files[key]).parent.mkdir()
+        for key, text in (("own_skill", own), ("nested_skill", "# sub\n"), ("stray_skill", "# stray\n")):
+            (repo / files[key]).parent.mkdir(parents=True, exist_ok=True)
             (repo / files[key]).write_text(text, encoding="utf-8", newline="\n")
         for script in ("sync_agents.py", "rebuild_indexes.py"):
             proc = run_script(repo, script, clear_ci_env=True)
@@ -5298,9 +5322,8 @@ class TestDoctorUnreadableFiles(_DoctorTestCase):
         return sorted((c["category"], c["level"], c["message"].split(": ")[0]) for c in found)
 
     def _ok_messages(self, data: dict[str, Any]) -> dict[str, list[str]]:
-        return {
-            cat: [c["message"] for c in self._items(data, cat, "OK")] for cat in (self.CAT5, self.CAT6, self.CAT7)
-        }
+        cats = (self.CAT4, self.CAT5, self.CAT6, self.CAT7)
+        return {cat: [c["message"] for c in self._items(data, cat, "OK")] for cat in cats}
 
     def test_each_kind_of_file_is_named_and_the_rest_is_still_checked(self) -> None:
         """1 種類ずつ壊したときに、原因のファイルだけを示し、行っていない検査を正常と表示しないこと。"""
@@ -5318,7 +5341,7 @@ class TestDoctorUnreadableFiles(_DoctorTestCase):
             *((key, "encoding") for key in ("plan", "review_index", "dashboard", "ticket_list", "manual")),
             *((key, how) for key in ("worker", "skill", "own_skill") for how in ("syntax", "encoding", "missing")),
             *(("own_skill", how) for how in ("bom",)),
-            *((key, "encoding") for key in ("optional_skill", "nested_skill", "agents_md", "claude_md")),
+            *((key, "encoding") for key in ("optional_skill", "nested_skill", "stray_skill", "agents_md", "claude_md")),
             *((key, "bom") for key in ("agents_md", "claude_md")),
         )
         for key, how in cases:
@@ -5349,6 +5372,7 @@ class TestDoctorUnreadableFiles(_DoctorTestCase):
                 self.assertEqual(
                     self._ok_messages(data),
                     {
+                        self.CAT4: [] if self.CAT4 in categories else [self.OK4],
                         self.CAT5: [] if key == "agents_md" else [expected5],
                         self.CAT6: [self.SKIP6] if key in records else [] if self.CAT6 in categories else [self.OK6],
                         self.CAT7: [except7 + (self.OK7_SKIP if skip7 else self.OK7)],
@@ -5400,7 +5424,8 @@ class TestDoctorUnreadableFiles(_DoctorTestCase):
         self.assertEqual({item for item in named if item[1] in files.values()}, expected, errors)
         # 相互参照は検査していないため、実在しない superseded_by は報告しない
         self.assertFalse(any("adr-missing" in c["message"] for c in errors), errors)
-        self.assertEqual(self._ok_messages(data), {self.CAT5: [], self.CAT6: [self.SKIP6], self.CAT7: [self.SKIP7]})
+        expected_ok = {self.CAT4: [], self.CAT5: [], self.CAT6: [self.SKIP6], self.CAT7: [self.SKIP7]}
+        self.assertEqual(self._ok_messages(data), expected_ok)
         lines = self._doctor_text(repo)
         self.assertIn(f"[OK] ({self.CAT6}) {self.SKIP6}", lines)
         self.assertIn(f"[OK] ({self.CAT7}) {self.SKIP7}", lines)
@@ -5420,7 +5445,8 @@ class TestDoctorUnreadableFiles(_DoctorTestCase):
                 _, data = self._doctor(repo, *args)
                 self.assertEqual([p for p in self._problems(data) if p[0] != self.CAT2], problem)
                 self.assertEqual(
-                    self._ok_messages(data), {self.CAT5: [self.OK5], self.CAT6: [self.SKIP6], self.CAT7: [expected7]}
+                    self._ok_messages(data),
+                    {self.CAT4: [self.OK4], self.CAT5: [self.OK5], self.CAT6: [self.SKIP6], self.CAT7: [expected7]},
                 )
 
     def test_bom_is_named_only_where_it_matters_and_is_repaired_as_guided(self) -> None:
@@ -5528,6 +5554,22 @@ class TestDoctorUnreadableFiles(_DoctorTestCase):
         manifest = json.loads(path.read_text(encoding="utf-8"))
         path.write_text(json.dumps({**manifest, "tools": ["codex"]}, ensure_ascii=False), encoding="utf-8", newline="\n")
         self.assertEqual((sync()[1]["warnings"], sync("--check")[0]), ([], 0))
+
+    def test_skill_md_that_is_not_synchronized_is_not_reported(self) -> None:
+        """シンボリックリンクと、その先にある SKILL.md は同期の対象ではないため、読み込めなくても報告しないこと。"""
+        repo = self._copy("linked")
+        skills, shared = repo / ".agents" / "skills", repo / "shared" / "linked-skill"
+        broken = shared / "sub" / "SKILL.md"
+        broken.parent.mkdir(parents=True)
+        broken.write_bytes("# 日本語\n".encode("cp932"))
+        body = (repo / self._files["own_skill"]).read_text(encoding="utf-8").replace("own-skill", shared.name)
+        (shared / "SKILL.md").write_text(body, encoding="utf-8", newline="\n")
+        create_symlink_or_skip(self, skills / shared.name, shared)
+        create_symlink_or_skip(self, skills / "own-skill" / "sub" / "SKILL.md", broken)
+        proc = run_script(repo, "sync_agents.py", "--check", clear_ci_env=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        rc, data = self._doctor(repo, "--strict")
+        self.assertEqual((rc, self._problems(data)), (0, []), data)
 
     def test_unreadable_manifest_is_named(self) -> None:
         repo = self._copy("manifest")

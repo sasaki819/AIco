@@ -24,6 +24,7 @@ from _lib.agents_sync import (
     CLAUDE_MD_EXPECTED,
     FORBIDDEN_SCRIPT_EXTS,
     diagnose_sync,
+    iter_skill_files,
     resolve_all_optional_skills_originals,
 )
 from _lib.cli import EXIT_ERROR, EXIT_OK, AicoError, add_common_args, emit_result, run_cli, to_posix_rel
@@ -764,6 +765,17 @@ def main() -> int:
             cat4_issue = True
             _add_item(checks, cat, "WARN", w, _sync_warn_remediation(w, mgmt_rel))
 
+    # A SKILL.md other than the one of a skill has no rules of its own, but its copy is left unsynchronized as well
+    for md in iter_skill_files(skills_root):
+        if md.name != "SKILL.md" or md.parent.parent == skills_root:
+            continue
+        try:
+            read_text_utf8(md)
+        except UnreadableFileError as exc:
+            cat4_issue = True
+            rel_md = md.relative_to(ctx.repo_root).as_posix()
+            _add_item(checks, cat, "ERROR", f"{rel_md}: {exc.reason}", _ENCODING_REMEDIATION)
+
     if skills_root.is_dir():
         for sd in sorted(p for p in skills_root.iterdir() if p.is_dir()):
             skill_md = sd / "SKILL.md"
@@ -771,14 +783,6 @@ def main() -> int:
                 rel_skill = skill_md.relative_to(ctx.repo_root).as_posix()
             except ValueError:
                 rel_skill = to_posix_rel(skill_md, ctx.repo_root)
-            # A SKILL.md in a subfolder has no rules of its own, but its copy is left unsynchronized as well
-            for nested in sorted(p for p in sd.rglob("SKILL.md") if p != skill_md and p.is_file()):
-                try:
-                    read_text_utf8(nested)
-                except UnreadableFileError as exc:
-                    cat4_issue = True
-                    rel_nested = f"{rel_skill.removesuffix(skill_md.name)}{nested.relative_to(sd).as_posix()}"
-                    _add_item(checks, cat, "ERROR", f"{rel_nested}: {exc.reason}", _ENCODING_REMEDIATION)
             if not skill_md.is_file():
                 cat4_issue = True
                 _add_item(checks, cat, "ERROR", f"SKILL.md が存在しません: {rel_skill}")
