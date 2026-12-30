@@ -1,9 +1,9 @@
 ---
 id: 20261229-135147-ticket-bundle-yaml-parser-for-skill-check
 title: スキルの frontmatter を正確に検査できるよう、PyYAML を同梱する
-status: open
+status: cancelled
 created: 2026-12-29 13:51:47
-updated: 2026-12-29 13:51:47
+updated: 2026-12-30 19:58:11
 phase: drafting
 phase_status: working
 branch: feature/20261229-135147-ticket-bundle-yaml-parser-for-skill-check
@@ -78,9 +78,10 @@ PyYAML 6.0.5（MIT ライセンス）の Python 部分（C 拡張を除く 17 �
 
 ## 現在地
 
-- **状況**：起票完了
+- **状況**：中止（`drafting` / `working` 時点で方針転換により中止）
+- **中止理由**：[20261230-182025-adr-aico-non-interference-boundary-and-claude-md-coexistence](../../03.adr/20261230-182025-adr-aico-non-interference-boundary-and-claude-md-coexistence.md) で `doctor.py` の `SKILL.md` 検査を `aico-*` 限定へ戻す方針を決定したため、PyYAML 同梱の主動機が消滅し、標準ライブラリのみ原則を維持することとした。
 - **ブロッカー（確認待ち）**：なし
-- **次に取る行動**：DoR を確認し `aico-ticket-start` で作業ブランチを作成する
+- **次に取る行動**：なし（新方針にもとづく後続チケットで対応する）
 
 ## 変更ファイル
 
@@ -101,3 +102,5 @@ PyYAML 6.0.5（MIT ライセンス）の Python 部分（C 拡張を除く 17 �
 ## 親子チケット・関連
 
 - 関連チケット（発見元。先に統合する）：[20261227-010511-ticket-fix-guard-doctor-update-gaps](../20261227-010511-ticket-fix-guard-doctor-update-gaps/index.md)
+- 中止根拠 ADR：[20261230-182025-adr-aico-non-interference-boundary-and-claude-md-coexistence](../../03.adr/20261230-182025-adr-aico-non-interference-boundary-and-claude-md-coexistence.md)
+- 関連議事録：[20261230-181842-discussion-aico-non-interference-boundary-cleanup](../../02.discussions/20261230-181842-discussion-aico-non-interference-boundary-cleanup.md)

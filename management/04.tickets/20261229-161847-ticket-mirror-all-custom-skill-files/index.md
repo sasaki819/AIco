@@ -1,9 +1,9 @@
 ---
 id: 20261229-161847-ticket-mirror-all-custom-skill-files
 title: 導入先の独自スキルにある画像などのファイルを、同期先へ同じ内容で写す
-status: open
+status: cancelled
 created: 2026-12-29 16:18:47
-updated: 2026-12-29 16:18:47
+updated: 2026-12-30 19:58:11
 phase: drafting
 phase_status: working
 branch: feature/20261229-161847-ticket-mirror-all-custom-skill-files
@@ -59,9 +59,10 @@ adrs: []
 
 ## 現在地
 
-- **状況**：起票完了
+- **状況**：中止（`drafting` / `working` 時点で方針転換により中止）
+- **中止理由**：[20261230-182025-adr-aico-non-interference-boundary-and-claude-md-coexistence](../../03.adr/20261230-182025-adr-aico-non-interference-boundary-and-claude-md-coexistence.md) で導入先独自スキル（非 `aico-*`）の同期・削除・検査を AIco 管轄外へ戻す方針を決定したため、本チケットの前提が消滅した。
 - **ブロッカー（確認待ち）**：なし
-- **次に取る行動**：DoR を確認し `aico-ticket-start` で作業ブランチを作成する
+- **次に取る行動**：なし（新方針にもとづく後続チケットで対応する）
 
 ## 変更ファイル
 
@@ -82,3 +83,5 @@ adrs: []
 ## 親子チケット・関連
 
 - 関連チケット（発見元。先に統合する）：[20261227-010511-ticket-fix-guard-doctor-update-gaps](../20261227-010511-ticket-fix-guard-doctor-update-gaps/index.md)
+- 中止根拠 ADR：[20261230-182025-adr-aico-non-interference-boundary-and-claude-md-coexistence](../../03.adr/20261230-182025-adr-aico-non-interference-boundary-and-claude-md-coexistence.md)
+- 関連議事録：[20261230-181842-discussion-aico-non-interference-boundary-cleanup](../../02.discussions/20261230-181842-discussion-aico-non-interference-boundary-cleanup.md)

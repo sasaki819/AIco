@@ -4,6 +4,7 @@
 
 | ID | タイトル | 状態 | 更新日時 |
 | :--- | :--- | :--- | :--- |
+| [20261230-181842-discussion-aico-non-interference-boundary-cleanup](20261230-181842-discussion-aico-non-interference-boundary-cleanup.md) | AIco 管轄外資材への非干渉原則に沿った同期・検査・CLAUDE.md の見直し | done | 2026-12-30 20:23:52 |
 | [20261223-034408-discussion-protected-branch-and-team-workflow](20261223-034408-discussion-protected-branch-and-team-workflow.md) | 保護ブランチ環境向けの PR 型運用とダッシュボード公開方針の検討 | done | 2026-12-27 01:05:11 |
 | [20261219-005617-discussion-gitattributes-and-wrapper-eol-policy](20261219-005617-discussion-gitattributes-and-wrapper-eol-policy.md) | tools/aico 移行に伴う導入先 .gitattributes 管理と改行コード保護方針の検討 | done | 2026-12-19 02:16:51 |
 | [20261216-225552-discussion-unified-cli-entrypoint](20261216-225552-discussion-unified-cli-entrypoint.md) | OS共通の単一エントリポイント化と既存ラッパー移行方針の検討 | done | 2026-12-17 02:59:43 |

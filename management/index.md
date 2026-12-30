@@ -8,9 +8,9 @@
 
 | 区分 | 件数（状態内訳） | 一覧 |
 | :--- | :--- | :--- |
-| 議事録 | active: 0 / closed: 11 | [02.discussions/index.md](02.discussions/index.md) |
-| ADR | accepted: 4 / open: 0 / その他: 0 | [03.adr/index.md](03.adr/index.md) |
-| チケット | active: 6 / closed: 4 | [04.tickets/index.md](04.tickets/index.md) |
+| 議事録 | active: 0 / closed: 12 | [02.discussions/index.md](02.discussions/index.md) |
+| ADR | accepted: 5 / open: 0 / その他: 0 | [03.adr/index.md](03.adr/index.md) |
+| チケット | active: 6 / closed: 6 | [04.tickets/index.md](04.tickets/index.md) |
 | Runbook | 2件 | [05.runbooks/index.md](05.runbooks/index.md) |
 
 <!-- AICO:AUTO:END:summary -->
@@ -21,8 +21,8 @@
 
 | ID | タイトル | 状態 | フェーズ | 作業ブランチ | 更新日時 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| [20261229-161847-ticket-mirror-all-custom-skill-files](04.tickets/20261229-161847-ticket-mirror-all-custom-skill-files/index.md) | 導入先の独自スキルにある画像などのファイルを、同期先へ同じ内容で写す | open | drafting / working | feature/20261229-161847-ticket-mirror-all-custom-skill-files | 2026-12-29 16:18:47 |
-| [20261229-135147-ticket-bundle-yaml-parser-for-skill-check](04.tickets/20261229-135147-ticket-bundle-yaml-parser-for-skill-check/index.md) | スキルの frontmatter を正確に検査できるよう、PyYAML を同梱する | open | drafting / working | feature/20261229-135147-ticket-bundle-yaml-parser-for-skill-check | 2026-12-29 13:51:47 |
+| [20261230-202352-ticket-preserve-eol-and-claude-md-marker-coexistence](04.tickets/20261230-202352-ticket-preserve-eol-and-claude-md-marker-coexistence/index.md) | 共存ファイルのマーカー外改行コードを保持し、CLAUDE.md をマーカー共存管理へ移行する | open | drafting / working | feature/20261230-202352-ticket-preserve-eol-and-claude-md-marker-coexistence | 2026-12-30 20:23:52 |
+| [20261230-202352-ticket-limit-skill-sync-and-doctor-to-aico-scope](04.tickets/20261230-202352-ticket-limit-skill-sync-and-doctor-to-aico-scope/index.md) | 独自スキル・他ツール指示ファイル・管理ルート任意領域への干渉を撤去し aico-* 管理範囲へ限定する | open | drafting / working | feature/20261230-202352-ticket-limit-skill-sync-and-doctor-to-aico-scope | 2026-12-30 20:23:52 |
 | [20261229-115736-ticket-warn-stale-base-and-started-tickets](04.tickets/20261229-115736-ticket-warn-stale-base-and-started-tickets/index.md) | 変更ファイルの更新と状況確認で、古い統合ブランチ・別チケットの混入・着手済みを知らせる | open | drafting / working | feature/20261229-115736-ticket-warn-stale-base-and-started-tickets | 2026-12-30 15:47:52 |
 | [20261229-115736-ticket-fill-skill-procedure-gaps](04.tickets/20261229-115736-ticket-fill-skill-procedure-gaps/index.md) | スキルに書かれていない手順と案内 21 件を補う | open | drafting / working | feature/20261229-115736-ticket-fill-skill-procedure-gaps | 2026-12-30 15:47:52 |
 | [20261223-050409-ticket-docs-rebase-index-conflict-guide](04.tickets/20261223-050409-ticket-docs-rebase-index-conflict-guide/index.md) | 直接コミット型での rebase 一覧競合解消手順と本体 AGENTS.md 方針を追記する | open | drafting / working | feature/20261223-050409-ticket-docs-rebase-index-conflict-guide | 2026-12-29 03:30:02 |
