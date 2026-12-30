@@ -1,9 +1,9 @@
 ---
 id: 20261229-115736-ticket-fill-skill-procedure-gaps
-title: スキルに書かれていない手順と案内 17 件を補う
+title: スキルに書かれていない手順と案内 21 件を補う
 status: open
 created: 2026-12-29 11:57:36
-updated: 2026-12-30 00:32:24
+updated: 2026-12-30 15:47:52
 phase: drafting
 phase_status: working
 branch: feature/20261229-115736-ticket-fill-skill-procedure-gaps
@@ -13,16 +13,16 @@ discussions: []
 adrs: []
 ---
 
-# スキルに書かれていない手順と案内 17 件を補う
+# スキルに書かれていない手順と案内 21 件を補う
 
 ## 概要
 
 スキルに書かれておらず、作業者や AI が迷う手順と案内を補う。  
-[20261227-010511-ticket-fix-guard-doctor-update-gaps](../20261227-010511-ticket-fix-guard-doctor-update-gaps/index.md) の「改善の候補」から分けた 13 件（1〜13）と、同じチケットの実装中に見つかった 3 件（14〜16）、実装レビューの再確認で見つかった 1 件（17）を扱う。  
+[20261227-010511-ticket-fix-guard-doctor-update-gaps](../20261227-010511-ticket-fix-guard-doctor-update-gaps/index.md) の「改善の候補」から分けた 13 件（1〜13）と、同じチケットの実装中に見つかった 3 件（14〜16）、実装レビューの再確認で見つかった 1 件（17）、完了前の 3 回目手順確認（流れ H〜L）で挙がった 4 件（18〜21）を扱う。  
 発見時の記録は、次の場所にある。
 
 - **1〜13**：[plan.md](../20261227-010511-ticket-pr-only-skills-and-docs/plan.md) の判断ログと、[確認結果](../20261227-010511-ticket-pr-only-skills-and-docs/notes/002-skill-scenario-check.md)
-- **14〜16**：20261227-010511-ticket-fix-guard-doctor-update-gaps の `notes/002-procedure-walkthrough.md`（同チケットを統合した後に読める）
+- **14〜16・18〜21**：[002-procedure-walkthrough.md](../20261227-010511-ticket-fix-guard-doctor-update-gaps/notes/002-procedure-walkthrough.md)
 - **17 と、6 の直し方**：同チケットの実装レビューの 2 回目の再確認（2026-12-30）で見つけ、写しで再現した。内容は、次の表に書いた
 
 | 番号 | 場所 | 補う内容 |
@@ -31,7 +31,7 @@ adrs: []
 | 2 | `aico-ticket-close`（共通） | 区切って閉じるときに、残りを起票済みのチケットへ引き継ぐ場合の手順。 |
 | 3 | `aico-ticket-close`（`local-update`） | 完了後に PR / MR で修正を求められた場合の手順（今は `pr-only` の場合だけを書いている）。 |
 | 4 | `aico-ticket-cancel`（`local-update`） | 起票を、記録に残さず破棄する手順。 |
-| 5 | `aico-ticket-cancel`（共通） | 着手済みのチケットを中止するときに、成果物だけを取り消す方法と、AC・`plan.md` の扱い。 |
+| 5 | `aico-ticket-cancel`（共通） | 着手済みのチケットを中止するときに、成果物だけを取り消す方法（`pr-only` で分岐点の内容へ戻す具体コマンド、`local-update` で記録のみ取り込む具体コマンドとコミット時点を含む）と、AC・`plan.md` の扱い。 |
 | 6 | `aico-ticket-cancel`（`local-update`） | 着手済みのチケットを中止したときの、`## 変更ファイル` の扱い。記録のみを統合ブランチへ取り込むと、残さなかった成果物が一覧に残り、`doctor.py` も示さない。取り込みをコミットした後に、統合ブランチで `update_changed_files.py` を実行すると、一覧から消えることを確かめた。 |
 | 7 | `aico-discuss`（`pr-only`） | 現在の管理用ブランチが、統合済みでないことを確かめる方法。 |
 | 8 | `aico-discuss`（`pr-only`） | 統合済みのチケットや ADR について後から議事録を作る場合は、参照を議事録の側に書くこと。 |
@@ -44,10 +44,14 @@ adrs: []
 | 15 | `aico-discuss`（`local-update`） | 議事録を、既存のチケットや ADR へ関連付けるコマンド（例：`update_frontmatter.py --file <議事録のパス> --add tickets=<チケットID>`）。 |
 | 16 | `AGENTS.md`（`local-update`） | リモートだけにあるコミットの有無を確かめるコマンド（例：`git log <統合ブランチ>..origin/<統合ブランチ>`）。今は、有無によって進め方が変わることだけが書かれている。 |
 | 17 | `aico-archive`（共通） | 別のブランチが、アーカイブした記録のフォルダに、新しい下位フォルダ（`artifacts/` など）のファイルを加えていた場合の直し方。統合しても競合にならず、ファイルが元の場所に取り残され、`doctor.py` も示さない。すでにある下位フォルダに加えたファイルは、Git が競合として移動先を示すため、対象にしない。 |
+| 18 | `aico-ticket-cancel`（`pr-only`） | 統合ブランチの取り込みで記録の本文（`## 親子チケット・関連` 等）が競合した場合の解消方針、および取り込み前コミットの時点（流れ J）。 |
+| 19 | `aico-ticket-close`（`pr-only`） | PR / MR 提出前の取り込みで成果物が競合したときに、解消前に仕様判断を人間に尋ねる手順・再承認までのチケット状態の扱い、および取り込みコミット前のリンク切れ扱いの読みやすさ（流れ I）。 |
+| 20 | `aico-archive`・`aico-ticket-close`（共通） | 未統合ブランチのチケット自体が完了（`done`）しているかを確かめる具体方法（`git show` 等、流れ K）、およびリンク修正時に `updated` を更新するかどうかの明記（流れ L）。 |
+| 21 | `aico-ticket-status`（`local-update`） | 作業ブランチで完了済みのチケットを統合ブランチ上から照会した際に古い記録から `aico-ticket-start` と表示される場合の読み替え（流れ L）。 |
 
 ## AC（受け入れ条件）
 
-- [ ] 17 件のそれぞれについて、補う内容が、対象のスキル・`AGENTS.md`・ガイドのいずれかからわかること。行わないと決めたものは、理由を `plan.md` に記録すること。
+- [ ] 21 件のそれぞれについて、補う内容が、対象のスキル・`AGENTS.md`・ガイドのいずれかからわかること。行わないと決めたものは、理由を `plan.md` に記録すること。
 - [ ] 仕様書（`docs/03.spec/`）とユーザーガイド（`docs/04.user-guide/`、および同期先の `template/management/01.manual/`）の関連箇所が、スキルと同じ内容であること。
 - [ ] 補った手順のとおりに、模擬リポジトリで進められること。
 - [ ] 補った内容が抜けたことを検出する自動テストを追加し、Linux および Windows 11（管理者／通常権限）で全件通過し `tools/aico doctor --strict` が通ること。

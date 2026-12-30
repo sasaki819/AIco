@@ -3,7 +3,7 @@ id: 20261229-115736-ticket-warn-stale-base-and-started-tickets
 title: 変更ファイルの更新と状況確認で、古い統合ブランチ・別チケットの混入・着手済みを知らせる
 status: open
 created: 2026-12-29 11:57:36
-updated: 2026-12-30 00:32:24
+updated: 2026-12-30 15:47:52
 phase: drafting
 phase_status: working
 branch: feature/20261229-115736-ticket-warn-stale-base-and-started-tickets
@@ -18,8 +18,8 @@ adrs: []
 ## 概要
 
 作業中に見落としやすい状態を、スクリプトの結果から気づけるようにする。  
-[20261227-010511-ticket-fix-guard-doctor-update-gaps](../20261227-010511-ticket-fix-guard-doctor-update-gaps/index.md) の「改善の候補」から分けた 3 件（1〜3）と、その計画の作成中に見つけた 1 件（4）、実装レビューの再確認で見つけた 1 件（5）を扱う。  
-発見時の記録は、[plan.md](../20261227-010511-ticket-pr-only-skills-and-docs/plan.md) の判断ログと、[確認結果](../20261227-010511-ticket-pr-only-skills-and-docs/notes/002-skill-scenario-check.md) にある。5 は、2 回目の再確認（2026-12-30）で見つけ、写しで再現した。内容は、次の表に書いた。
+[20261227-010511-ticket-fix-guard-doctor-update-gaps](../20261227-010511-ticket-fix-guard-doctor-update-gaps/index.md) の「改善の候補」から分けた 3 件（1〜3）と、その計画の作成中に見つけた 1 件（4）、実装レビューの再確認で見つけた 1 件（5）、完了時のテスト検証で見つけた環境依存 1 件（6）を扱う。  
+発見時の記録は、[plan.md](../20261227-010511-ticket-pr-only-skills-and-docs/plan.md) の判断ログと、[確認結果](../20261227-010511-ticket-pr-only-skills-and-docs/notes/002-skill-scenario-check.md) にある。5 は、2 回目の再確認（2026-12-30）で見つけ、写しで再現した。6 は、同チケットの完了時検証（2026-12-30）で再現した。内容は、次の表に書いた。
 
 | 番号 | 場所 | 今の動作 | 改善の内容 |
 | :--- | :--- | :--- | :--- |
@@ -28,6 +28,7 @@ adrs: []
 | 3 | `ticket_status.py` | 着手済みのチケットは、作業ブランチ以外では未着手に見える。別の clone では、二重に着手できる。 | 着手済みと気づけるようにする。 |
 | 4 | `ticket_status.py` | `aico-manifest.json` に `integration_branch` の項目がないと、「Unexpected error: 'integration_branch'」とだけ表示する。 | 設定の直し方を示す。 |
 | 5 | `update_frontmatter.py` | `--remove` で指定した参照が書かれていなくても、「変更なし」と表示して正常終了する。以前の版がパスで書いた参照は、参照先をアーカイブすると、ID でも新しいパスでも外せないが、外れなかったことに気づけない（書かれているとおりのパスを指定すれば外せる）。 | 外す対象がないことを警告する。 |
+| 6 | `tests/test_daily_scripts.py`（L7165） | 実行シェルの環境変数に `GIT_EDITOR=false` が立っている環境では、`git -c core.editor=true rebase --continue` が `GIT_EDITOR` に負けて `test_local_update_remaining_conflicts_are_resolved_item_by_item (how='rebase')` が失敗する。 | `GIT_EDITOR=true` を明示指定（または未設定化）し、環境変数に左右されず通るようにする。 |
 
 ## AC（受け入れ条件）
 
@@ -36,8 +37,9 @@ adrs: []
 - [ ] 3：統合ブランチの記録では未着手のチケットが、作業ブランチで着手済みのとき、`ticket_status.py` の結果からわかること。
 - [ ] 4：`integration_branch` の項目がないとき、`ticket_status.py` が設定の直し方を示すこと。
 - [ ] 5：`--remove` で指定した参照が書かれていないとき、`update_frontmatter.py` が、外す対象がないことを警告すること。
+- [ ] 6：環境変数 `GIT_EDITOR=false` が設定されたシェルでも、`test_local_update_remaining_conflicts_are_resolved_item_by_item` を含む全テストが通過すること。
 - [ ] 確定した動作に合わせて、仕様書（`docs/03.spec/`）・スキル・ユーザーガイド（`docs/04.user-guide/`、および同期先の `template/management/01.manual/`）の関連箇所を更新すること。
-- [ ] 5 件それぞれの自動テストを追加し、Linux および Windows 11（管理者／通常権限）で全件通過し `tools/aico doctor --strict` が通ること。
+- [ ] 6 件それぞれの自動テストを追加・検証し、Linux および Windows 11（管理者／通常権限）で全件通過し `tools/aico doctor --strict` が通ること。
 
 ## DoR（着手合意）
 
