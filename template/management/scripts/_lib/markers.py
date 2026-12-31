@@ -26,6 +26,34 @@ HASH_MANAGED_END_RE = re.compile(r"^[ \t]*# AICO:END[ \t]*$")
 
 OVERRIDE_BEGIN_LINE = "<!-- AICO:OVERRIDE:BEGIN -->"
 OVERRIDE_END_LINE = "<!-- AICO:OVERRIDE:END -->"
+MANAGED_BEGIN_LINE = "<!-- AICO:BEGIN -->"
+MANAGED_END_LINE = "<!-- AICO:END -->"
+_STRICT_EOL_RE = re.compile(r"\r\n|\n|\r")
+
+
+def split_lines_strict(text: str) -> list[tuple[str, str]]:
+    """Split text into (line_body, eol) pairs strictly on CRLF, LF, or CR."""
+    if not text:
+        return []
+    lines: list[tuple[str, str]] = []
+    pos = 0
+    for m in _STRICT_EOL_RE.finditer(text):
+        lines.append((text[pos : m.start()], m.group(0)))
+        pos = m.end()
+    if pos < len(text):
+        lines.append((text[pos:], ""))
+    return lines
+
+
+def detect_insert_eol(outside_text: str) -> str:
+    """Return '\\r\\n' iff outside_text uses CRLF exclusively, else '\\n'."""
+    eols = {eol for _, eol in split_lines_strict(outside_text) if eol}
+    return "\r\n" if eols == {"\r\n"} else "\n"
+
+
+def is_text_blank_strict(text: str) -> bool:
+    """Return True if text has no non-whitespace characters across strictly split lines."""
+    return all(body.strip() == "" for body, _ in split_lines_strict(text))
 
 
 @dataclass(frozen=True)
@@ -44,9 +72,13 @@ def _format_begin_tag(kind: str, label: str | None) -> str:
     return f"AICO:AUTO:BEGIN:{label}"
 
 
-def validate_markers(text: str) -> tuple[list[MarkerBlock], list[str]]:
+def validate_markers(
+    text: str,
+    *,
+    check_override_trailing: bool = True,
+) -> tuple[list[MarkerBlock], list[str]]:
     """Parse and validate all AIco markers in text."""
-    lines = text.splitlines()
+    lines = [body for body, _ in split_lines_strict(text)]
     blocks: list[MarkerBlock] = []
     errors: list[str] = []
 
@@ -166,15 +198,16 @@ def validate_markers(text: str) -> tuple[list[MarkerBlock], list[str]]:
             f"L{start_idx + 1}: {tag} に対応する終了マーカーが欠落しています"
         )
 
-    override_blocks = [b for b in blocks if b.kind == "override"]
-    if override_blocks:
-        last_override = override_blocks[-1]
-        for trail_idx in range(last_override.end_line + 1, len(lines)):
-            if lines[trail_idx].strip() != "":
-                errors.append(
-                    f"L{trail_idx + 1}: AICO:OVERRIDE:END の後ろに空行以外のテキストが存在します"
-                )
-                break
+    if check_override_trailing:
+        override_blocks = [b for b in blocks if b.kind == "override"]
+        if override_blocks:
+            last_override = override_blocks[-1]
+            for trail_idx in range(last_override.end_line + 1, len(lines)):
+                if lines[trail_idx].strip() != "":
+                    errors.append(
+                        f"L{trail_idx + 1}: AICO:OVERRIDE:END の後ろに空行以外のテキストが存在します"
+                    )
+                    break
 
     return blocks, errors
 
@@ -182,7 +215,7 @@ def validate_markers(text: str) -> tuple[list[MarkerBlock], list[str]]:
 def find_forbidden_marker_lines(text: str) -> list[int]:
     """Return 1-based line numbers containing a line-leading '<!-- AICO:' marker (fence-agnostic)."""
     result: list[int] = []
-    for idx, line in enumerate(text.splitlines()):
+    for idx, (line, _) in enumerate(split_lines_strict(text)):
         if FORBIDDEN_AICO_MARKER_LINE_RE.match(line):
             result.append(idx + 1)
     return result
@@ -213,7 +246,7 @@ def remove_override_block(text: str) -> str:
     if override_block is None:
         return text
 
-    lines = text.splitlines()
+    lines = [body for body, _ in split_lines_strict(text)]
     before_lines = list(lines[: override_block.begin_line])
     while before_lines and before_lines[-1] == "":
         before_lines.pop()
@@ -265,11 +298,11 @@ def _replace_block(
         tag = _format_begin_tag(kind, label)
         raise AicoError(f"対象マーカーが見つかりません: {tag}")
 
-    lines = text.splitlines(keepends=True)
-    before = "".join(lines[: target.begin_line + 1])
-    if before and not before.endswith("\n"):
+    strict_lines = split_lines_strict(text)
+    before = "".join(b + e for b, e in strict_lines[: target.begin_line + 1])
+    if before and not before.endswith(("\n", "\r")):
         before += "\n"
-    after = "".join(lines[target.end_line :])
+    after = "".join(b + e for b, e in strict_lines[target.end_line :])
     inner = new_inner.replace("\r\n", "\n").replace("\r", "\n")
     if kind == "auto":
         stripped = inner.strip("\n")
@@ -277,6 +310,88 @@ def _replace_block(
     elif inner and not inner.endswith("\n"):
         inner += "\n"
     return before + inner + after
+
+
+def _render_managed_block_lines(new_inner: str) -> list[str]:
+    inner_lines = [body for body, _ in split_lines_strict(new_inner)]
+    return [MANAGED_BEGIN_LINE, *inner_lines, MANAGED_END_LINE]
+
+
+def append_managed_block_preserve_eol(text: str, new_inner: str) -> str:
+    """Append <!-- AICO:BEGIN --> ... <!-- AICO:END --> at EOF while preserving existing line endings."""
+    insert_eol = detect_insert_eol(text)
+    block = insert_eol.join(_render_managed_block_lines(new_inner)) + insert_eol
+    strict_lines = split_lines_strict(text)
+    if all(body.strip() == "" for body, _ in strict_lines):
+        return block
+    last_body, last_eol = strict_lines[-1]
+    if last_eol == "":
+        return text + insert_eol + insert_eol + block
+    if last_body == "":
+        return text + block
+    sep_eol = "\r" if last_eol == "\r" and insert_eol == "\n" else insert_eol
+    return text + sep_eol + block
+
+
+def replace_managed_block_preserve_eol(
+    text: str,
+    new_inner: str,
+    *,
+    check_override_trailing: bool = False,
+) -> str:
+    """Replace <!-- AICO:BEGIN --> ... <!-- AICO:END --> while preserving outside text and EOLs."""
+    blocks, errors = validate_markers(text, check_override_trailing=check_override_trailing)
+    if errors:
+        raise AicoError("マーカー不整合のため更新を中止しました: " + "; ".join(errors))
+    target = next((b for b in blocks if b.kind == "managed"), None)
+    if target is None:
+        raise AicoError("対象マーカーが見つかりません: AICO:BEGIN")
+    strict_lines = split_lines_strict(text)
+    before_lines = strict_lines[: target.begin_line]
+    after_lines = strict_lines[target.end_line + 1 :]
+    before = "".join(b + e for b, e in before_lines)
+    after = "".join(b + e for b, e in after_lines)
+    outside_has_eol = any(e for _, e in before_lines + after_lines)
+    insert_eol = detect_insert_eol(before + after) if outside_has_eol else detect_insert_eol(text)
+    end_eol = insert_eol if strict_lines[target.end_line][1] else ""
+    block = insert_eol.join(_render_managed_block_lines(new_inner)) + end_eol
+    return before + block + after
+
+
+def remove_managed_block_preserve_eol(
+    text: str,
+    *,
+    check_override_trailing: bool = False,
+) -> str | None:
+    """Remove <!-- AICO:BEGIN --> ... <!-- AICO:END --> and at most one separator blank line.
+
+    Returns None when only whitespace/blank lines remain outside the managed block.
+    """
+    blocks, errors = validate_markers(text, check_override_trailing=check_override_trailing)
+    if errors:
+        raise AicoError("マーカー不整合のため除去を中止しました: " + "; ".join(errors))
+    target = next((b for b in blocks if b.kind == "managed"), None)
+    if target is None:
+        return text
+    strict_lines = split_lines_strict(text)
+    pre = list(strict_lines[: target.begin_line])
+    post = list(strict_lines[target.end_line + 1 :])
+    if all(body.strip() == "" for body, _ in pre + post):
+        return None
+    pre_has_text = any(body.strip() != "" for body, _ in pre)
+    post_has_text = any(body.strip() != "" for body, _ in post)
+    if pre_has_text and not post_has_text:
+        if pre and pre[-1][0] == "":
+            pre.pop()
+    elif not pre_has_text and post_has_text:
+        if post and post[0][0] == "":
+            post.pop(0)
+    else:
+        if pre and pre[-1][0] == "":
+            pre.pop()
+        elif post and post[0][0] == "":
+            post.pop(0)
+    return "".join(b + e for b, e in pre + post)
 
 
 def replace_managed_block(text: str, new_inner: str) -> str:
@@ -296,14 +411,14 @@ def extract_managed_block(text: str) -> str:
         raise AicoError("マーカー不整合: " + "; ".join(errors))
     for b in blocks:
         if b.kind == "managed":
-            lines = text.splitlines()
+            lines = [body for body, _ in split_lines_strict(text)]
             return "\n".join(lines[b.begin_line + 1 : b.end_line])
     raise AicoError("AICO:BEGIN マーカーが見つかりません")
 
 
 def validate_hash_managed_markers(text: str) -> tuple[list[MarkerBlock], list[str]]:
     """Parse and validate `# AICO:BEGIN` ... `# AICO:END` markers in line-comment files."""
-    lines = text.splitlines()
+    lines = [body for body, _ in split_lines_strict(text)]
     blocks: list[MarkerBlock] = []
     errors: list[str] = []
     open_begin: int | None = None

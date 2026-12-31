@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import dataclasses
+import importlib.util
 import io
 import json
 import os
@@ -17,6 +18,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests.helpers import (
+    INSTALLER_DIR,
     REPO_ROOT,
     SCRIPTS_LIB_ROOT,
     TEMPLATE_DIR,
@@ -329,6 +331,250 @@ class TestMarkers(unittest.TestCase):
             _, errs_bad = markers.validate_hash_managed_markers(bad)
             self.assertTrue(len(errs_bad) >= 1, f"Expected hash marker error for: {bad!r}")
 
+    def test_split_lines_strict_and_eol_detection(self) -> None:
+        self.assertEqual(markers.split_lines_strict(""), [])
+        self.assertEqual(
+            markers.split_lines_strict("a\r\nb\nc\rd"),
+            [("a", "\r\n"), ("b", "\n"), ("c", "\r"), ("d", "")],
+        )
+        # Non-ASCII/vertical line separators (\x0b, \x0c, \u2028, \u2029) must NOT split lines
+        special = "a\x0bb\x0cc\u2028d\u2029e\r\nf\r"
+        self.assertEqual(
+            markers.split_lines_strict(special),
+            [("a\x0bb\x0cc\u2028d\u2029e", "\r\n"), ("f", "\r")],
+        )
+        self.assertEqual(markers.detect_insert_eol("a\r\nb\r\n"), "\r\n")
+        self.assertEqual(markers.detect_insert_eol("a\r\nb"), "\r\n")
+        self.assertEqual(markers.detect_insert_eol("a\r\nb\n"), "\n")
+        self.assertEqual(markers.detect_insert_eol("a\rb\r"), "\n")
+        self.assertEqual(markers.detect_insert_eol("no-eol"), "\n")
+        self.assertEqual(markers.detect_insert_eol(""), "\n")
+        self.assertTrue(markers.is_text_blank_strict("  \r\n\t\r\n  "))
+        self.assertFalse(markers.is_text_blank_strict("  \rx"))
+
+    def test_managed_block_preserve_eol_append_replace_remove_boundaries(self) -> None:
+        inner = "@AGENTS.md"
+        lf_block = "<!-- AICO:BEGIN -->\n@AGENTS.md\n<!-- AICO:END -->\n"
+        crlf_block = "<!-- AICO:BEGIN -->\r\n@AGENTS.md\r\n<!-- AICO:END -->\r\n"
+
+        # Append boundaries
+        append_cases = [
+            ("empty", "", lf_block),
+            ("spaces_only", "   \r\n\t\r", lf_block),
+            ("whitespace_only_line_kept", "# head\n   \n", "# head\n   \n\n" + lf_block),
+            ("trailing_blank_one", "# head\n\n", "# head\n\n" + lf_block),
+            ("trailing_blanks_two", "# head\n\n\n", "# head\n\n\n" + lf_block),
+            ("crlf_body_with_eol", "# head\r\nline2\r\n", "# head\r\nline2\r\n\r\n" + crlf_block),
+            ("crlf_trailing_blank", "# head\r\n\r\n", "# head\r\n\r\n" + crlf_block),
+            ("no_trailing_eol_lf", "# head", "# head\n\n" + lf_block),
+            ("no_trailing_eol_crlf", "# head\r\nbody", "# head\r\nbody\r\n\r\n" + crlf_block),
+            ("lone_cr_only_eol", "# head\r", "# head\r\r" + lf_block),
+            ("lone_cr_no_trailing_eol", "# head\rbody", "# head\rbody\n\n" + lf_block),
+            ("mixed_eol_body", "# head\r\nbody\n", "# head\r\nbody\n\n" + lf_block),
+        ]
+        for label, src, expected in append_cases:
+            with self.subTest("append", label=label):
+                self.assertEqual(markers.append_managed_block_preserve_eol(src, inner), expected)
+
+        for lone_cr_src in ("# head\r", "# head\rline2\r"):
+            with self.subTest("lone_cr_roundtrip", src=lone_cr_src):
+                appended = markers.append_managed_block_preserve_eol(lone_cr_src, inner)
+                self.assertNotIn("\r\n", appended)
+                self.assertEqual(markers.remove_managed_block_preserve_eol(appended), lone_cr_src)
+
+        # Replace boundaries (outside untouched + end_eol unified to insert_eol or "" + insert_eol fallback)
+        replace_cases = [
+            (
+                "crlf_middle",
+                "# h\r\n\r\n<!-- AICO:BEGIN -->\nold\n<!-- AICO:END -->\r\n\r\n# tail\r\n",
+                "# h\r\n\r\n<!-- AICO:BEGIN -->\r\n@AGENTS.md\r\n<!-- AICO:END -->\r\n\r\n# tail\r\n",
+            ),
+            (
+                "eof_no_newline_preserved",
+                "# h\r\n\r\n<!-- AICO:BEGIN -->\r\nold\r\n<!-- AICO:END -->",
+                "# h\r\n\r\n<!-- AICO:BEGIN -->\r\n@AGENTS.md\r\n<!-- AICO:END -->",
+            ),
+            (
+                "eof_lone_cr_normalized_to_insert_eol",
+                "# h\n\n<!-- AICO:BEGIN -->\nold\n<!-- AICO:END -->\r",
+                "# h\n\n<!-- AICO:BEGIN -->\n@AGENTS.md\n<!-- AICO:END -->\n",
+            ),
+            (
+                "mixed_outside_uses_lf_inside",
+                "# h\r\n\n<!-- AICO:BEGIN -->\r\nold\r\n<!-- AICO:END -->\r\n# t\r\n",
+                "# h\r\n\n<!-- AICO:BEGIN -->\n@AGENTS.md\n<!-- AICO:END -->\n# t\r\n",
+            ),
+            (
+                "marker_only_pure_crlf",
+                "<!-- AICO:BEGIN -->\r\nold\r\n<!-- AICO:END -->\r\n",
+                "<!-- AICO:BEGIN -->\r\n@AGENTS.md\r\n<!-- AICO:END -->\r\n",
+            ),
+            (
+                "marker_only_pure_crlf_no_eof_eol",
+                "<!-- AICO:BEGIN -->\r\nold\r\n<!-- AICO:END -->",
+                "<!-- AICO:BEGIN -->\r\n@AGENTS.md\r\n<!-- AICO:END -->",
+            ),
+            (
+                "outside_lf_inside_crlf_normalized",
+                "# h\n\n<!-- AICO:BEGIN -->\r\nold\r\n<!-- AICO:END -->\r\n",
+                "# h\n\n<!-- AICO:BEGIN -->\n@AGENTS.md\n<!-- AICO:END -->\n",
+            ),
+            (
+                "outside_no_eol_tail_pure_crlf",
+                "<!-- AICO:BEGIN -->\r\nold\r\n<!-- AICO:END -->\r\n# tail",
+                "<!-- AICO:BEGIN -->\r\n@AGENTS.md\r\n<!-- AICO:END -->\r\n# tail",
+            ),
+        ]
+        for label, src, expected in replace_cases:
+            with self.subTest("replace", label=label):
+                replaced = markers.replace_managed_block_preserve_eol(src, inner)
+                self.assertEqual(replaced, expected)
+                if label.startswith("marker_only_pure_crlf") or label == "outside_no_eol_tail_pure_crlf":
+                    eols = {eol for _, eol in markers.split_lines_strict(replaced) if eol}
+                    self.assertEqual(eols, {"\r\n"})
+
+        # Remove boundaries
+        remove_cases = [
+            ("only_block", lf_block, None),
+            ("only_blank_outside", "  \r\n\n<!-- AICO:BEGIN -->\r\n@AGENTS.md\r\n<!-- AICO:END -->\r\n\t\n", None),
+            ("tail_single_blank_removed", "# h\r\n\r\n" + crlf_block, "# h\r\n"),
+            ("tail_two_blanks_removes_only_one", "# h\n\n\n" + lf_block, "# h\n\n"),
+            ("tail_whitespace_line_preserved", "# h\n   \n\n" + lf_block, "# h\n   \n"),
+            ("tail_whitespace_line_only", "# h\n   \n" + lf_block, "# h\n   \n"),
+            ("tail_lone_cr_preserved", "# h\r\r" + lf_block, "# h\r"),
+            ("tail_no_eol_preserved", "# h\n" + lf_block, "# h\n"),
+            ("head_single_blank_removed", crlf_block + "\r\n# tail\r\n", "# tail\r\n"),
+            ("head_two_blanks_removes_only_one", lf_block + "\n\n# tail\n", "\n# tail\n"),
+            ("middle_prefers_preceding_blank", "# h\n\n" + lf_block + "\n# tail\n", "# h\n\n# tail\n"),
+            ("middle_fallback_to_following_blank", "# h\n" + lf_block + "\n# tail\n", "# h\n# tail\n"),
+            ("middle_no_eol_tail_preserved", "# h\r\n\r\n" + crlf_block + "# tail", "# h\r\n# tail"),
+        ]
+        for label, src, expected in remove_cases:
+            with self.subTest("remove", label=label):
+                self.assertEqual(markers.remove_managed_block_preserve_eol(src), expected)
+
+    def test_installer_standalone_helpers_match_markers_lib(self) -> None:
+        def load_mod(mod_name: str, path: Path):
+            spec = importlib.util.spec_from_file_location(mod_name, str(path))
+            assert spec is not None and spec.loader is not None
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+
+        inst_mod = load_mod("aico_test_install", INSTALLER_DIR / "install.py")
+        upg_mod = load_mod("aico_test_upgrade", INSTALLER_DIR / "upgrade.py")
+
+        samples = [
+            "",
+            "   \r\n\t\r",
+            "a\r\nb\r\n",
+            "a\nb\n",
+            "a\rb\r",
+            "a\r\nb\nc\rd",
+            "a\x0bb\x0cc\u2028d\u2029e\r\n",
+            "# head\n   \n",
+            "# head\n\n",
+            "# head\r\nbody",
+            "# head\r",
+        ]
+        block_lines = ["<!-- AICO:BEGIN -->", "@AGENTS.md", "<!-- AICO:END -->"]
+        inner = "@AGENTS.md"
+
+        for text in samples:
+            with self.subTest("split_detect_append", text=text):
+                expected_split = markers.split_lines_strict(text)
+                self.assertEqual(inst_mod._split_lines_strict(text), expected_split)
+                self.assertEqual(upg_mod._split_lines_strict(text), expected_split)
+
+                expected_eol = markers.detect_insert_eol(text)
+                self.assertEqual(inst_mod._detect_insert_eol(inst_mod._split_lines_strict(text)), expected_eol)
+                self.assertEqual(upg_mod._detect_insert_eol(upg_mod._split_lines_strict(text)), expected_eol)
+
+                expected_app = markers.append_managed_block_preserve_eol(text, inner)
+                self.assertEqual(inst_mod._append_managed_block(text, block_lines), expected_app)
+                self.assertEqual(upg_mod._append_managed_block(text, block_lines), expected_app)
+
+        replace_samples = [
+            "<!-- AICO:BEGIN -->\nold\n<!-- AICO:END -->\n",
+            "<!-- AICO:BEGIN -->\r\nold\r\n<!-- AICO:END -->\r\n",
+            "<!-- AICO:BEGIN -->\r\nold\r\n<!-- AICO:END -->",
+            "# h\r\n\r\n<!-- AICO:BEGIN -->\nold\n<!-- AICO:END -->\r\n\r\n# t\r\n",
+            "# h\r\n<!-- AICO:BEGIN -->\r\nold\r\n<!-- AICO:END -->",
+            "# h\n<!-- AICO:BEGIN -->\nold\n<!-- AICO:END -->\r",
+            "# h\r\n\n<!-- AICO:BEGIN -->\r\nold\r\n<!-- AICO:END -->\n# t\n",
+        ]
+        for text in replace_samples:
+            with self.subTest("replace", text=text):
+                expected_rep = markers.replace_managed_block_preserve_eol(text, inner)
+                self.assertEqual(upg_mod._replace_managed_block(text, block_lines), expected_rep)
+
+        ga_block = ["# AICO:BEGIN", "/tools/aico text eol=lf", "/tools/aico.bat text eol=crlf", "# AICO:END"]
+        for ga_src, ga_expected in (
+            (
+                "# AICO:BEGIN\r\nold\r\n# AICO:END\r\n",
+                "# AICO:BEGIN\r\n/tools/aico text eol=lf\r\n/tools/aico.bat text eol=crlf\r\n# AICO:END\r\n",
+            ),
+            (
+                "# AICO:BEGIN\r\nold\r\n# AICO:END",
+                "# AICO:BEGIN\r\n/tools/aico text eol=lf\r\n/tools/aico.bat text eol=crlf\r\n# AICO:END",
+            ),
+        ):
+            with self.subTest("hash_replace_pure_crlf", ga_src=ga_src):
+                ga_out = upg_mod._upsert_hash_managed_block(ga_src, ga_block, "")
+                self.assertEqual(ga_out, ga_expected)
+                self.assertEqual({eol for _, eol in markers.split_lines_strict(ga_out) if eol}, {"\r\n"})
+
+        html_marker_samples = [
+            "plain\n",
+            "<!-- AICO:BEGIN -->\nok\n<!-- AICO:END -->\r\n",
+            "<!-- AICO:BEGIN -->\n<!-- AICO:END -->\n<!-- AICO:OVERRIDE:BEGIN -->\n<!-- AICO:OVERRIDE:END -->\n",
+            "<!-- AICO:AUTO:BEGIN:list -->\n<!-- AICO:AUTO:END:list -->\n",
+            "<!-- AICO:AUTO:BEGIN:Bad_Id -->\n<!-- AICO:AUTO:END:Bad_Id -->\n",
+            "<!-- AICO:OVERRIDE:BEGIN -->\nfoo\n<!-- AICO:OVERRIDE:END -->\ntrailing text\n",
+            "<!-- AICO:BEGIN -->\nunclosed\n",
+            "<!-- AICO:END -->\n",
+            "<!-- AICO:BEGIN -->\n<!-- AICO:BEGIN -->\n<!-- AICO:END -->\n<!-- AICO:END -->\n",
+            "<!-- AICO:BEGIN -->\n<!-- AICO:OVERRIDE:BEGIN -->\n<!-- AICO:OVERRIDE:END -->\n<!-- AICO:END -->\n",
+            "<!-- AICO:BEGIN -->\n<!-- AICO:OVERRIDE:END -->\n",
+            "<!-- AICO:AUTO:BEGIN:a -->\n<!-- AICO:AUTO:END:b -->\n",
+        ]
+        for text in html_marker_samples:
+            for check_override_trailing in (False, True):
+                with self.subTest("html_markers", text=text, check_override_trailing=check_override_trailing):
+                    m_blocks, m_errs = markers.validate_markers(
+                        text, check_override_trailing=check_override_trailing
+                    )
+                    expected_blocks = [(b.kind, b.label, b.begin_line, b.end_line) for b in m_blocks]
+                    i_blocks, i_errs = inst_mod._validate_html_markers(
+                        text, check_override_trailing=check_override_trailing
+                    )
+                    u_blocks, u_errs = upg_mod._validate_html_markers(
+                        text, check_override_trailing=check_override_trailing
+                    )
+                    self.assertEqual(i_blocks, expected_blocks)
+                    self.assertEqual(u_blocks, expected_blocks)
+                    self.assertEqual(i_errs, m_errs)
+                    self.assertEqual(u_errs, m_errs)
+
+        hash_marker_samples = [
+            "* text=auto\r\n",
+            "# AICO:BEGIN\r\n/tools/aico text eol=lf\r\n# AICO:END\r\n",
+            "# AICO:BEGIN\nunclosed\n",
+            "# AICO:END\n",
+            "# AICO:BEGIN\n# AICO:BEGIN\n# AICO:END\n# AICO:END\n",
+            "# AICO:BEGIN\na\n# AICO:END\n# AICO:BEGIN\nb\n# AICO:END\n",
+        ]
+        for text in hash_marker_samples:
+            with self.subTest("hash_markers", text=text):
+                h_blocks, h_errs = markers.validate_hash_managed_markers(text)
+                expected_h = [(b.begin_line, b.end_line) for b in h_blocks]
+                ih_blocks, ih_errs = inst_mod._validate_hash_managed_markers(text)
+                uh_blocks, uh_errs = upg_mod._validate_hash_managed_markers(text)
+                self.assertEqual(ih_blocks, expected_h)
+                self.assertEqual(uh_blocks, expected_h)
+                self.assertEqual(ih_errs, h_errs)
+                self.assertEqual(uh_errs, h_errs)
+
 
 class TestFs(unittest.TestCase):
     def test_utf8_lf_checks(self) -> None:
@@ -366,6 +612,47 @@ class TestFs(unittest.TestCase):
             self.assertEqual(target.read_text(encoding="utf-8"), "v1\n")
             leftovers = [x.name for x in Path(td).iterdir() if x.name.startswith(".aico-tmp-")]
             self.assertEqual(leftovers, [])
+
+    def test_preserve_eol_read_and_write_atomic(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td)
+            crlf_f = p / "crlf.md"
+            crlf_bytes = b"a\r\nb\r\n"
+            crlf_f.write_bytes(crlf_bytes)
+            self.assertEqual(fs.read_text_utf8(crlf_f, preserve_eol=True), "a\r\nb\r\n")
+            self.assertEqual(fs.read_text_utf8(crlf_f, preserve_eol=False), "a\nb\n")
+
+            mixed_f = p / "mixed.md"
+            mixed_f.write_bytes(b"a\r\nb\nc\rd")
+            self.assertEqual(fs.read_text_utf8(mixed_f, preserve_eol=True), "a\r\nb\nc\rd")
+
+            bom_f = p / "bom.md"
+            bom_f.write_bytes(b"\xef\xbb\xbfa\r\n")
+            self.assertEqual(fs.read_text_utf8(bom_f, reject_bom=False, preserve_eol=True), "\ufeffa\r\n")
+            with self.assertRaises(fs.UnreadableFileError) as cm:
+                fs.read_text_utf8(bom_f, reject_bom=True, preserve_eol=True)
+            self.assertEqual(cm.exception.reason, fs.BOM_ISSUE)
+
+            # write_text_atomic(preserve_eol=True): preserves CRLF, mixed, lone CR; raw byte compare skips identical
+            target = p / "preserved.md"
+            raw_mixed = "a\r\nb\nc\rd"
+            self.assertTrue(fs.write_text_atomic(target, raw_mixed, preserve_eol=True))
+            self.assertEqual(target.read_bytes(), b"a\r\nb\nc\rd")
+            mtime1 = target.stat().st_mtime_ns
+            self.assertFalse(fs.write_text_atomic(target, raw_mixed, preserve_eol=True))
+            self.assertFalse(fs.write_text_atomic(target, raw_mixed, dry_run=True, preserve_eol=True))
+            self.assertEqual(target.stat().st_mtime_ns, mtime1)
+
+            # Changing only EOL is detected as diff under preserve_eol=True
+            self.assertTrue(fs.write_text_atomic(target, "a\nb\nc\nd", dry_run=True, preserve_eol=True))
+            self.assertTrue(fs.write_text_atomic(target, "a\nb\nc\nd", preserve_eol=True))
+            self.assertEqual(target.read_bytes(), b"a\nb\nc\nd")
+
+            # Existing BOM triggers rewrite under preserve_eol=True when target omits BOM
+            bom_target = p / "bom_target.md"
+            bom_target.write_bytes(b"\xef\xbb\xbfa\r\n")
+            self.assertTrue(fs.write_text_atomic(bom_target, "a\r\n", preserve_eol=True))
+            self.assertEqual(bom_target.read_bytes(), b"a\r\n")
 
 
 class TestMarkdownLinks(unittest.TestCase):
@@ -1344,6 +1631,42 @@ class TestAgentsSyncRenderers(unittest.TestCase):
             agents_sync.apply_sync(ctx, only="skills", plan=plan_sym)
             self.assertTrue((core_dir / "SKILL.md").is_symlink())
             self.assertEqual(target_outside.read_text(encoding="utf-8"), "# Keep untouched\n")
+
+    def test_handwritten_agents_ref_detection_boundaries(self) -> None:
+        detect = agents_sync._has_handwritten_agents_ref
+        positive = (
+            "@AGENTS.md",
+            "@./AGENTS.md",
+            "   @AGENTS.md   \t\r\n",
+            "# Header\r\n\r\n@./AGENTS.md\r\n",
+            "<!-- comment -->@AGENTS.md\n",
+            "<!-- multi\nline -->   @./AGENTS.md\t\n",
+            "```md\nfenced\n```\n@AGENTS.md\n",
+        )
+        for text in positive:
+            with self.subTest("positive", text=text):
+                self.assertTrue(detect(text), text)
+
+        negative = (
+            "",
+            "    @AGENTS.md\n",
+            "\t@AGENTS.md\n",
+            "    @./AGENTS.md\n",
+            "See @AGENTS.md for details\n",
+            "- @AGENTS.md\n",
+            "`@AGENTS.md`\n",
+            "<!-- @AGENTS.md -->\n",
+            "<!-- multi\n@AGENTS.md\n-->\n",
+            "```markdown\n@AGENTS.md\n```\n",
+            "~~~\n@./AGENTS.md\n~~~\n",
+            "````md\n```\n@AGENTS.md\n````\n",
+            "```md\nunclosed fence\n@AGENTS.md\n",
+            "~~~\nunclosed tilde\n@./AGENTS.md\n",
+            "<!-- comment -->@AGENTS.md extra\n",
+        )
+        for text in negative:
+            with self.subTest("negative", text=text):
+                self.assertFalse(detect(text), text)
 
 
 class TestCliEmitResult(unittest.TestCase):

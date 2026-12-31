@@ -16,7 +16,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from _lib.agents_sync import apply_sync, check_sync_drift, plan_sync
+from _lib.agents_sync import _plan_to_drifts, apply_sync, plan_sync
 from _lib.cli import EXIT_ERROR, EXIT_OK, add_common_args, emit_result, run_cli
 from _lib.manifest import resolve_context
 from _lib.validation import require_non_integration_in_pr_only
@@ -41,9 +41,14 @@ def main() -> int:
     ctx = resolve_context(__file__, args.root)
 
     if args.check:
-        drifts, warnings = check_sync_drift(ctx, only=args.only)
+        plan = plan_sync(ctx, only=args.only, collect_errors=False)
+        drifts = _plan_to_drifts(ctx, plan)
+        warnings = plan.warnings
+        notices = list(plan.notices)
         if drifts:
             text = f"同期ドリフトを {len(drifts)} 件検出しました:\n- " + "\n- ".join(drifts)
+            if notices:
+                text += "\n通知:\n- " + "\n- ".join(notices)
             return emit_result(
                 as_json=args.as_json,
                 pretty=args.pretty,
@@ -51,22 +56,26 @@ def main() -> int:
                 text=text,
                 warnings=warnings,
                 errors=drifts,
-                data={"only": args.only, "check": True, "drift_count": len(drifts)},
+                data={"only": args.only, "check": True, "drift_count": len(drifts), "notices": notices},
                 exit_code=EXIT_ERROR,
             )
+        text = "同期状態は最新です（ドリフトなし）"
+        if notices:
+            text += "\n通知:\n- " + "\n- ".join(notices)
         return emit_result(
             as_json=args.as_json,
             pretty=args.pretty,
             status="warn" if warnings else "ok",
-            text="同期状態は最新です（ドリフトなし）",
+            text=text,
             warnings=warnings,
-            data={"only": args.only, "check": True, "drift_count": 0},
+            data={"only": args.only, "check": True, "drift_count": 0, "notices": notices},
             exit_code=EXIT_OK,
         )
 
     require_non_integration_in_pr_only(ctx)
     plan = plan_sync(ctx, only=args.only)
     changed, deleted, warnings = apply_sync(ctx, only=args.only, dry_run=args.dry_run, plan=plan)
+    notices = list(plan.notices)
     all_changed = changed + deleted
     if args.dry_run:
         msg = f"[DRY-RUN] 同期予定: 作成/更新 {len(changed)}件, 削除 {len(deleted)}件"
@@ -74,6 +83,8 @@ def main() -> int:
         msg = f"同期完了: 作成/更新 {len(changed)}件, 削除 {len(deleted)}件"
     else:
         msg = "同期状態はすでに最新です（変更なし）"
+    if notices:
+        msg += "\n通知:\n- " + "\n- ".join(notices)
 
     return emit_result(
         as_json=args.as_json,
@@ -87,6 +98,7 @@ def main() -> int:
             "dry_run": args.dry_run,
             "changed_count": len(changed),
             "deleted_count": len(deleted),
+            "notices": notices,
         },
         exit_code=EXIT_OK,
     )

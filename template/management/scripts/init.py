@@ -417,6 +417,7 @@ def main() -> int:
         if rel not in changed:
             changed.append(rel)
 
+    notices = list(sync_plan.notices)
     warnings: list[str] = list(m_warnings) + list(sync_warns)
     errors: list[str] = []
     doctor_summary: dict[str, Any] | None = None
@@ -444,6 +445,7 @@ def main() -> int:
         "pr_template": pr_tpl_rel,
         "pr_template_action": pr_template_action,
         "synced_ref_files": synced_ref_files,
+        "notices": notices,
         "doctor": doctor_summary,
     }
 
@@ -482,6 +484,10 @@ def main() -> int:
             f"WARN={doctor_summary.get('warn', 0)}, ERROR={doctor_summary.get('error', 0)}"
         )
     mgmt_rel = str(new_manifest.get("management_root", "management"))
+    if notices:
+        lines.append("通知:")
+        for n in notices:
+            lines.append(f"  - {n}")
     if warnings:
         lines.append(
             f"警告（エラーではないため各ツールの既定モデルでそのまま使い始められます。"

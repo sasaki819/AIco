@@ -33,9 +33,16 @@ INTEGRATION_POLICIES = ("local-update", "pr-only")
 DEFAULT_INTEGRATION_POLICY = "local-update"
 MANAGED_BEGIN = "<!-- AICO:BEGIN -->"
 MANAGED_END = "<!-- AICO:END -->"
+MANAGED_BEGIN_RE = re.compile(r"^[ \t]*<!-- AICO:BEGIN -->[ \t]*$")
+MANAGED_END_RE = re.compile(r"^[ \t]*<!-- AICO:END -->[ \t]*$")
+AUTO_BEGIN_RE = re.compile(r"^[ \t]*<!-- AICO:AUTO:BEGIN:([^>\s]+) -->[ \t]*$")
+AUTO_END_RE = re.compile(r"^[ \t]*<!-- AICO:AUTO:END:([^>\s]+) -->[ \t]*$")
+OVERRIDE_BEGIN_RE = re.compile(r"^[ \t]*<!-- AICO:OVERRIDE:BEGIN -->[ \t]*$")
+OVERRIDE_END_RE = re.compile(r"^[ \t]*<!-- AICO:OVERRIDE:END -->[ \t]*$")
+SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 HASH_MANAGED_BEGIN_RE = re.compile(r"^[ \t]*# AICO:BEGIN[ \t]*$")
 HASH_MANAGED_END_RE = re.compile(r"^[ \t]*# AICO:END[ \t]*$")
-CLAUDE_MD_EXPECTED = "@AGENTS.md\n"
+STRICT_EOL_RE = re.compile(r"\r\n|\n|\r")
 EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_USAGE = 2
@@ -446,7 +453,10 @@ def _write_text_atomic(
     dry_run: bool,
     executable: bool = False,
     eol: str = "\n",
+    preserve_eol: bool = False,
 ) -> bool:
+    if preserve_eol:
+        return _write_bytes_atomic(path, text.encode("utf-8"), dry_run=dry_run, executable=executable)
     normalized = text.replace("\r\n", "\n").replace("\r", "\n")
     if eol != "\n":
         normalized = normalized.replace("\n", eol)
@@ -507,18 +517,166 @@ def _try_local_dir(raw_source: str) -> Path | None:
     return None
 
 
-def _extract_managed_block(agents_template_text: str) -> str:
-    norm = agents_template_text.replace("\r\n", "\n")
-    begins = list(re.finditer(r"^[ \t]*<!-- AICO:BEGIN -->[ \t]*$", norm, flags=re.MULTILINE))
-    ends = list(re.finditer(r"^[ \t]*<!-- AICO:END -->[ \t]*$", norm, flags=re.MULTILINE))
-    if len(begins) != 1 or len(ends) != 1 or begins[0].start() >= ends[0].start():
+def _split_lines_strict(text: str) -> list[tuple[str, str]]:
+    """Split text strictly on CRLF, LF, or CR, returning (line_body, eol) pairs."""
+    if not text:
+        return []
+    lines: list[tuple[str, str]] = []
+    pos = 0
+    for m in STRICT_EOL_RE.finditer(text):
+        lines.append((text[pos : m.start()], m.group(0)))
+        pos = m.end()
+    if pos < len(text):
+        lines.append((text[pos:], ""))
+    return lines
+
+
+def _detect_insert_eol(lines: list[tuple[str, str]]) -> str:
+    """Return '\\r\\n' only when outer lines use CRLF exclusively; otherwise '\\n'."""
+    eols = {eol for _, eol in lines if eol}
+    return "\r\n" if eols == {"\r\n"} else "\n"
+
+
+def _format_marker_tag(kind: str, label: str | None) -> str:
+    if kind == "managed":
+        return "AICO:BEGIN"
+    if kind == "override":
+        return "AICO:OVERRIDE:BEGIN"
+    return f"AICO:AUTO:BEGIN:{label}"
+
+
+def _validate_html_markers(
+    text: str,
+    *,
+    check_override_trailing: bool = True,
+) -> tuple[list[tuple[str, str | None, int, int]], list[str]]:
+    """Parse and validate AIco HTML comment markers."""
+    lines = [body for body, _ in _split_lines_strict(text)]
+    blocks: list[tuple[str, str | None, int, int]] = []
+    errors: list[str] = []
+
+    open_block: tuple[str, str | None, int] | None = None
+    seen_managed = False
+    seen_override = False
+    seen_auto_labels: set[str] = set()
+
+    for idx, line in enumerate(lines):
+        lineno = idx + 1
+        if MANAGED_BEGIN_RE.match(line):
+            if open_block is not None:
+                errors.append(f"L{lineno}: マーカーが入れ子になっています（AICO:BEGIN）")
+            elif seen_managed:
+                errors.append(f"L{lineno}: AICO:BEGIN ブロックが重複しています")
+                open_block = ("managed", None, idx)
+            else:
+                seen_managed = True
+                open_block = ("managed", None, idx)
+            continue
+
+        if MANAGED_END_RE.match(line):
+            if open_block is None:
+                errors.append(f"L{lineno}: 対応する AICO:BEGIN がない AICO:END を検出しました")
+            elif open_block[0] != "managed":
+                tag = _format_marker_tag(open_block[0], open_block[1])
+                errors.append(f"L{lineno}: {tag} に対して AICO:END が閉じられています")
+                open_block = None
+            else:
+                blocks.append(("managed", None, open_block[2], idx))
+                open_block = None
+            continue
+
+        if OVERRIDE_BEGIN_RE.match(line):
+            if open_block is not None:
+                errors.append(f"L{lineno}: マーカーが入れ子になっています（AICO:OVERRIDE:BEGIN）")
+            elif seen_override:
+                errors.append(f"L{lineno}: AICO:OVERRIDE:BEGIN ブロックが重複しています")
+                open_block = ("override", None, idx)
+            else:
+                seen_override = True
+                open_block = ("override", None, idx)
+            continue
+
+        if OVERRIDE_END_RE.match(line):
+            if open_block is None:
+                errors.append(f"L{lineno}: 対応する AICO:OVERRIDE:BEGIN がない AICO:OVERRIDE:END を検出しました")
+            elif open_block[0] != "override":
+                tag = _format_marker_tag(open_block[0], open_block[1])
+                errors.append(f"L{lineno}: {tag} に対して AICO:OVERRIDE:END が閉じられています")
+                open_block = None
+            else:
+                blocks.append(("override", None, open_block[2], idx))
+                open_block = None
+            continue
+
+        m_begin = AUTO_BEGIN_RE.match(line)
+        if m_begin:
+            label = m_begin.group(1)
+            if not SLUG_RE.match(label):
+                errors.append(
+                    f"L{lineno}: AICO:AUTO マーカーの <id> 書式が不正です: {label!r}"
+                )
+            if open_block is not None:
+                errors.append(f"L{lineno}: マーカーが入れ子になっています（AICO:AUTO:BEGIN:{label}）")
+            elif label in seen_auto_labels:
+                errors.append(f"L{lineno}: 同一 <id> の AICO:AUTO ブロックが重複しています: {label}")
+                open_block = ("auto", label, idx)
+            else:
+                seen_auto_labels.add(label)
+                open_block = ("auto", label, idx)
+            continue
+
+        m_end = AUTO_END_RE.match(line)
+        if m_end:
+            label = m_end.group(1)
+            if open_block is None:
+                errors.append(f"L{lineno}: 対応する開始マーカーがない AICO:AUTO:END:{label} を検出しました")
+            elif open_block[0] != "auto":
+                tag = _format_marker_tag(open_block[0], open_block[1])
+                errors.append(f"L{lineno}: {tag} に対して AICO:AUTO:END:{label} が閉じられています")
+                open_block = None
+            elif open_block[1] != label:
+                errors.append(f"L{lineno}: マーカー <id> が不一致です（開始: {open_block[1]}, 終了: {label}）")
+                open_block = None
+            else:
+                blocks.append(("auto", label, open_block[2], idx))
+                open_block = None
+            continue
+
+    if open_block is not None:
+        tag = _format_marker_tag(open_block[0], open_block[1])
+        errors.append(f"L{open_block[2] + 1}: {tag} に対応する終了マーカーが欠落しています")
+
+    if check_override_trailing:
+        override_blocks = [b for b in blocks if b[0] == "override"]
+        if override_blocks:
+            last_end = override_blocks[-1][3]
+            for trail_idx in range(last_end + 1, len(lines)):
+                if lines[trail_idx].strip() != "":
+                    errors.append(
+                        f"L{trail_idx + 1}: AICO:OVERRIDE:END の後ろに空行以外のテキストが存在します"
+                    )
+                    break
+
+    return blocks, errors
+
+
+def _extract_managed_block_lines(agents_template_text: str) -> list[str]:
+    lines = _split_lines_strict(agents_template_text)
+    blocks, errors = _validate_html_markers(agents_template_text, check_override_trailing=False)
+    managed_blocks = [b for b in blocks if b[0] == "managed"]
+    if errors or len(managed_blocks) != 1:
         raise InstallError("template/AGENTS.md に AICO:BEGIN〜AICO:END ブロックがありません")
-    return norm[begins[0].start() : ends[0].end()]
+    _, _, begin_idx, end_idx = managed_blocks[0]
+    return [lines[i][0] for i in range(begin_idx, end_idx + 1)]
+
+
+def _extract_managed_block(agents_template_text: str) -> str:
+    return "\n".join(_extract_managed_block_lines(agents_template_text))
 
 
 def _validate_hash_managed_markers(text: str) -> tuple[list[tuple[int, int]], list[str]]:
     """Validate `# AICO:BEGIN` / `# AICO:END` blocks in line-comment files such as `.gitattributes`."""
-    lines = text.splitlines()
+    lines = [body for body, _ in _split_lines_strict(text)]
     blocks: list[tuple[int, int]] = []
     errors: list[str] = []
     open_begin: int | None = None
@@ -547,14 +705,35 @@ def _validate_hash_managed_markers(text: str) -> tuple[list[tuple[int, int]], li
     return blocks, errors
 
 
-def _extract_hash_managed_block(template_text: str) -> str:
-    norm = template_text.replace("\r\n", "\n").replace("\r", "\n")
-    blocks, errs = _validate_hash_managed_markers(norm)
+def _extract_hash_managed_block_lines(template_text: str) -> list[str]:
+    lines = _split_lines_strict(template_text)
+    blocks, errs = _validate_hash_managed_markers(template_text)
     if errs or len(blocks) != 1:
         raise InstallError("template/.gitattributes に # AICO:BEGIN〜# AICO:END ブロックがありません")
     begin_idx, end_idx = blocks[0]
-    lines = norm.splitlines()
-    return "\n".join(lines[begin_idx : end_idx + 1])
+    return [lines[i][0] for i in range(begin_idx, end_idx + 1)]
+
+
+def _extract_hash_managed_block(template_text: str) -> str:
+    return "\n".join(_extract_hash_managed_block_lines(template_text))
+
+
+def _append_managed_block(existing_text: str, block_lines: list[str]) -> str:
+    """Append a managed block while preserving existing text, line endings, and trailing blank lines."""
+    lines = _split_lines_strict(existing_text)
+    insert_eol = _detect_insert_eol(lines)
+    rendered_block = insert_eol.join(block_lines) + insert_eol
+
+    if all(body.strip() == "" for body, _ in lines):
+        return rendered_block
+
+    last_body, last_eol = lines[-1]
+    if last_eol == "":
+        return existing_text + insert_eol + insert_eol + rendered_block
+    if last_body == "":
+        return existing_text + rendered_block
+    sep_eol = "\r" if last_eol == "\r" and insert_eol == "\n" else insert_eol
+    return existing_text + sep_eol + rendered_block
 
 
 def _rewrite_wrapper_root(content: str, management_root: str, *, is_bat: bool) -> str:
@@ -602,8 +781,8 @@ def _perform_install(
     ga_src_err = _validate_utf8_no_bom(gitattributes_src, source_root)
     if ga_src_err:
         raise InstallError(ga_src_err)
-    ga_tpl_text = gitattributes_src.read_text(encoding="utf-8")
-    ga_block = _extract_hash_managed_block(ga_tpl_text)
+    ga_tpl_text = gitattributes_src.read_bytes().decode("utf-8")
+    ga_block_lines = _extract_hash_managed_block_lines(ga_tpl_text)
 
     if tools_src.is_symlink() or not tools_src.is_dir():
         raise InstallError(f"配布元の tools/ がディレクトリではないかシンボリックリンクです: {tools_src}")
@@ -643,18 +822,23 @@ def _perform_install(
             )
 
     agents_dst = repo_root / "AGENTS.md"
+    if agents_dst.is_symlink() or (agents_dst.exists() and not agents_dst.is_file()):
+        raise InstallError(
+            f"導入先の AGENTS.md がシンボリックリンクまたは通常ファイル以外です: {agents_dst} -> "
+            "シンボリックリンクやディレクトリを解消し、通常の UTF-8（BOM なし）ファイルとして配置してから再実行してください"
+        )
     agents_exists = agents_dst.is_file()
     if agents_exists:
         try:
-            existing_agents_text = agents_dst.read_text(encoding="utf-8")
-        except UnicodeDecodeError as exc:
+            existing_agents_text = agents_dst.read_bytes().decode("utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
             raise InstallError(
                 f"AGENTS.md: UTF-8 として読み込めません: {exc} -> "
                 "UTF-8（BOM なし）・LF で保存し直してから再実行してください"
             ) from exc
         # A BOM would keep the marker on the first line from matching
-        marker_text = existing_agents_text.removeprefix("\ufeff").replace("\r\n", "\n")
-        if re.search(r"^[ \t]*<!-- AICO:BEGIN -->[ \t]*$", marker_text, flags=re.MULTILINE):
+        marker_text = existing_agents_text.removeprefix("\ufeff")
+        if any(MANAGED_BEGIN_RE.match(body) for body, _ in _split_lines_strict(marker_text)):
             raise InstallError(
                 "AGENTS.md にすでに <!-- AICO:BEGIN --> が含まれています。既存導入済みの場合は tools/aico update を使用してください"
             )
@@ -662,17 +846,29 @@ def _perform_install(
         existing_agents_text = ""
 
     claude_dst = repo_root / "CLAUDE.md"
+    if claude_dst.is_symlink() or (claude_dst.exists() and not claude_dst.is_file()):
+        raise InstallError(
+            f"導入先の CLAUDE.md がシンボリックリンクまたは通常ファイル以外です: {claude_dst} -> "
+            "シンボリックリンクやディレクトリを解消し、通常の UTF-8（BOM なし）ファイルにするか不要なら削除してから再実行してください"
+        )
     if claude_dst.is_file():
         claude_err = _validate_utf8_no_bom(claude_dst, repo_root)
         if claude_err:
             raise InstallError(
-                f"{claude_err} -> 必要な記述を AGENTS.md（マーカー外）へ移し、"
-                "CLAUDE.md を退避・削除してから再実行してください"
+                f"{claude_err} -> UTF-8（BOM なし）で保存し直してから再実行してください"
             )
-        if claude_dst.read_text(encoding="utf-8").strip() != CLAUDE_MD_EXPECTED.strip():
+        claude_text = claude_dst.read_bytes().decode("utf-8")
+        claude_blocks, claude_marker_errs = _validate_html_markers(
+            claude_text, check_override_trailing=False
+        )
+        if claude_marker_errs:
             raise InstallError(
-                "既存の CLAUDE.md に '@AGENTS.md' 以外の独自記述が含まれています。"
-                "独自内容を AGENTS.md（マーカー外）へ移し、CLAUDE.md を退避・削除してから再実行してください。"
+                f"CLAUDE.md の AIco マーカーが破損しています: {'; '.join(claude_marker_errs)} -> "
+                "CLAUDE.md の AIco マーカーを修復するか、不要なマーカー行を削除してから再実行してください"
+            )
+        if any(b[0] == "managed" for b in claude_blocks):
+            raise InstallError(
+                "CLAUDE.md にすでに <!-- AICO:BEGIN --> が含まれています。既存導入済みの場合は tools/aico update を使用してください"
             )
 
     ga_dst = repo_root / ".gitattributes"
@@ -685,7 +881,7 @@ def _perform_install(
         ga_dst_err = _validate_utf8_no_bom(ga_dst, repo_root)
         if ga_dst_err:
             raise InstallError(ga_dst_err)
-        existing_ga_text = ga_dst.read_text(encoding="utf-8")
+        existing_ga_text = ga_dst.read_bytes().decode("utf-8")
         ga_blocks, ga_marker_errs = _validate_hash_managed_markers(existing_ga_text)
         if ga_marker_errs:
             raise InstallError(f".gitattributes の AIco マーカーが破損しています: {'; '.join(ga_marker_errs)}")
@@ -782,30 +978,30 @@ def _perform_install(
             changed.append(_logical_rel(dst_w, repo_root))
 
     # 4. AGENTS.md (append managed block if exists, else create new; do NOT create CLAUDE.md)
-    agents_tpl_text = agents_src.read_text(encoding="utf-8")
+    agents_tpl_text = agents_src.read_bytes().decode("utf-8")
     if agents_exists:
-        block = _extract_managed_block(agents_tpl_text)
-        base = existing_agents_text.replace("\r\n", "\n").rstrip("\n")
-        new_agents = (base + "\n\n" + block + "\n") if base else (block + "\n")
+        agents_block_lines = _extract_managed_block_lines(agents_tpl_text)
+        new_agents = _append_managed_block(existing_agents_text, agents_block_lines)
         agents_mode = "appended"
+        if _write_text_atomic(agents_dst, new_agents, dry_run=dry_run, preserve_eol=True):
+            changed.append("AGENTS.md")
     else:
         new_agents = agents_tpl_text
         agents_mode = "created"
-
-    if _write_text_atomic(agents_dst, new_agents, dry_run=dry_run):
-        changed.append("AGENTS.md")
+        if _write_text_atomic(agents_dst, new_agents, dry_run=dry_run, eol="\n"):
+            changed.append("AGENTS.md")
 
     # 5. Root .gitattributes (append managed block if exists, else create new)
     if ga_exists:
-        ga_base = existing_ga_text.replace("\r\n", "\n").replace("\r", "\n").rstrip("\n")
-        new_ga = (ga_base + "\n\n" + ga_block + "\n") if ga_base else (ga_block + "\n")
+        new_ga = _append_managed_block(existing_ga_text, ga_block_lines)
         gitattributes_mode = "appended"
+        if _write_text_atomic(ga_dst, new_ga, dry_run=dry_run, preserve_eol=True):
+            changed.append(".gitattributes")
     else:
         new_ga = ga_tpl_text
         gitattributes_mode = "created"
-
-    if _write_text_atomic(ga_dst, new_ga, dry_run=dry_run, eol="\n"):
-        changed.append(".gitattributes")
+        if _write_text_atomic(ga_dst, new_ga, dry_run=dry_run, eol="\n"):
+            changed.append(".gitattributes")
 
     meta = {
         "aico_version": tpl_manifest.get("aico_version", AICO_VERSION),

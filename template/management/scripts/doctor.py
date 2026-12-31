@@ -21,7 +21,6 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from _lib.agents_sync import (
     BYTECODE_CACHE_EXTS,
-    CLAUDE_MD_EXPECTED,
     FORBIDDEN_SCRIPT_EXTS,
     diagnose_sync,
     resolve_all_optional_skills_originals,
@@ -82,9 +81,6 @@ _ENCODING_REMEDIATION = "UTF-8（BOM なし）・LF で保存し直すか、Git 
 _FRONTMATTER_REMEDIATION = (
     "ファイル先頭の '---' で囲んだ YAML frontmatter を修正してください"
     "（値は 1 行の文字列・null・文字列の配列で書く）"
-)
-_CLAUDE_MD_REMEDIATION = (
-    "必要な記述を AGENTS.md のマーカー外へ移し、CLAUDE.md を削除してから tools/aico sync_agents を実行してください"
 )
 _EXCEPT_UNREADABLE = "読み込めないファイルを除き、"
 
@@ -409,16 +405,24 @@ def _sync_error_remediation(error: str, mgmt_rel: str) -> str:
         return f"{_ENCODING_REMEDIATION}、または AIco 配布スキルを tools/aico update で復元してください"
     if "同期先ルートが通常ディレクトリではありません" in error:
         return "該当パスのシンボリックリンクまたはファイルを退避・削除してから tools/aico sync_agents を実行してください"
-    if error.startswith("CLAUDE.md: "):
-        return _CLAUDE_MD_REMEDIATION
-    if error.startswith("CLAUDE.md "):
-        return "独自内容を AGENTS.md マーカー外へ退避してから tools/aico sync_agents を実行してください"
+    if error.startswith("CLAUDE.md:") or error.startswith("CLAUDE.md "):
+        if "シンボリックリンク" in error:
+            return "CLAUDE.md のシンボリックリンクを解除し、通常ファイルへ置き換えるか削除してから tools/aico sync_agents を実行してください"
+        if "ディレクトリ" in error or "通常ファイル" in error:
+            return "CLAUDE.md の非ファイルを退避・削除してから tools/aico sync_agents を実行してください"
+        if "BOM" in error or "UTF-8" in error or "読み込めません" in error:
+            return "CLAUDE.md を UTF-8（BOM なし）で保存し直すか削除してから tools/aico sync_agents を実行してください"
+        return "CLAUDE.md のマーカーまたは内容を確認し、tools/aico sync_agents を実行してください"
     return "aico-manifest.json やテンプレートを確認してください"
 
 
 def _sync_warn_remediation(warning: str, mgmt_rel: str) -> str:
     if warning.startswith("CLAUDE.md "):
-        return "CLAUDE.md の内容を確認し、不要であれば削除してください"
+        if "シンボリックリンク" in warning or "ディレクトリ" in warning or "通常ファイル" in warning:
+            return "CLAUDE.md のシンボリックリンクや非ファイルを解消し、通常ファイルへ置き換えるか不要であれば削除してください"
+        if "BOM" in warning or "UTF-8" in warning or "読み込めません" in warning:
+            return "CLAUDE.md を UTF-8（BOM なし）で保存し直すか、不要であれば削除してください"
+        return "CLAUDE.md の状態を確認し、不要であれば削除してください"
     if "H1 見出し" in warning:
         return "オーバーレイ本文の見出しを H2（## ）以下へ変更し、tools/aico sync_agents を実行してください"
     if "空または空白のみ" in warning:
@@ -619,31 +623,51 @@ def main() -> int:
         _add_item(checks, cat, "ERROR", "リポジトリルートに AGENTS.md が存在しません", "AGENTS.md を配置してください")
 
     tools = ctx.manifest.get("tools", [])
+    claude_enabled = isinstance(tools, list) and "claude" in tools
     claude_md = ctx.repo_root / "CLAUDE.md"
-    if isinstance(tools, list) and "claude" in tools:
-        if not claude_md.is_file():
+    claude_text: str | None = None
+    if claude_md.is_symlink():
+        if claude_enabled:
             cat3_issue = True
             _add_item(
                 checks,
                 cat,
                 "ERROR",
-                "tools に claude が有効ですが CLAUDE.md が存在しません",
-                "tools/aico sync_agents を実行してください",
+                "CLAUDE.md がシンボリックリンクです（通常ファイルである必要があります）",
+                "CLAUDE.md のシンボリックリンクを解除し、通常ファイルへ置き換えるか削除してから tools/aico sync_agents を実行してください",
             )
-        else:
-            try:
-                if read_text_utf8(claude_md, reject_bom=True) != CLAUDE_MD_EXPECTED:
-                    cat3_issue = True
-                    _add_item(
-                        checks,
-                        cat,
-                        "ERROR",
-                        "CLAUDE.md の内容が '@AGENTS.md' 1行のみと一致しません",
-                        "独自記述を AGENTS.md マーカー外へ移設し tools/aico sync_agents を実行してください",
-                    )
-            except UnreadableFileError as exc:
+    elif claude_md.exists() and not claude_md.is_file():
+        if claude_enabled:
+            cat3_issue = True
+            _add_item(
+                checks,
+                cat,
+                "ERROR",
+                "CLAUDE.md が通常ファイルではありません（ディレクトリ等が存在します）",
+                "CLAUDE.md の非ファイルを退避・削除してから tools/aico sync_agents を実行してください",
+            )
+    elif claude_md.is_file():
+        try:
+            claude_text = read_text_utf8(claude_md, reject_bom=True, preserve_eol=True)
+        except UnreadableFileError as exc:
+            if claude_enabled:
                 cat3_issue = True
-                _add_item(checks, cat, "ERROR", f"CLAUDE.md: {exc.reason}", _CLAUDE_MD_REMEDIATION)
+                _add_item(
+                    checks,
+                    cat,
+                    "ERROR",
+                    f"CLAUDE.md: {exc.reason}",
+                    "CLAUDE.md を UTF-8（BOM なし）で保存し直すか削除してから tools/aico sync_agents を実行してください",
+                )
+    elif claude_enabled:
+        cat3_issue = True
+        _add_item(
+            checks,
+            cat,
+            "ERROR",
+            "tools に claude が有効ですが CLAUDE.md が存在しません",
+            "tools/aico sync_agents を実行してください",
+        )
 
     root_archived = ctx.management_root / "archived"
     if root_archived.exists():
@@ -940,8 +964,10 @@ def main() -> int:
             cat5_issue = True
             _add_item(checks, cat, "ERROR", f"AGENTS.md: {exc.reason}", _ENCODING_REMEDIATION)
         else:
-            m_blocks, m_errs = validate_markers(agents_text.removeprefix("\ufeff"))
-            if (m_blocks, m_errs) != validate_markers(agents_text):
+            m_blocks, m_errs = validate_markers(
+                agents_text.removeprefix("\ufeff"), check_override_trailing=False
+            )
+            if (m_blocks, m_errs) != validate_markers(agents_text, check_override_trailing=False):
                 # A BOM matters only when it hides a marker on the first line
                 cat5_issue = True
                 _add_item(checks, cat, "ERROR", f"AGENTS.md: {BOM_ISSUE}", _ENCODING_REMEDIATION)
@@ -951,6 +977,18 @@ def main() -> int:
             if not any(b.kind == "managed" for b in m_blocks):
                 cat5_issue = True
                 _add_item(checks, cat, "ERROR", "AGENTS.md に AICO:BEGIN〜AICO:END ブロックがありません")
+
+    if claude_text is not None:
+        _, claude_m_errs = validate_markers(claude_text, check_override_trailing=False)
+        for e in claude_m_errs:
+            cat5_issue = True
+            _add_item(
+                checks,
+                cat,
+                "ERROR",
+                f"CLAUDE.md: {e}",
+                "CLAUDE.md の AICO:BEGIN / AICO:END マーカーを修復するか、不要であればマーカー行を除去してから tools/aico sync_agents を実行してください",
+            )
 
     if ga_text is not None:
         _, ga_m_errs = validate_hash_managed_markers(ga_text)
