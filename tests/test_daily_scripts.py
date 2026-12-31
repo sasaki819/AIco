@@ -17,6 +17,7 @@ from typing import Any
 
 from tests.helpers import (
     INSTALLER_DIR,
+    SCRIPTS_LIB_ROOT,
     TEMPLATE_DIR,
     create_symlink_or_skip,
     find_git_bash,
@@ -706,7 +707,7 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             repo = setup_installed_repo(Path(td) / "syncproj", integration_branch="main")
 
-            # Add custom skill and custom agent
+            # Add custom skill (ignored by AIco) and custom agent, plus drift on an aico-* skill
             custom_skill = repo / ".agents" / "skills" / "my-custom" / "SKILL.md"
             custom_skill.parent.mkdir(parents=True)
             custom_skill.write_text(
@@ -716,17 +717,19 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
             )
             custom_agent = repo / ".claude" / "agents" / "my-reviewer.md"
             custom_agent.write_text("# Custom Agent\n", encoding="utf-8", newline="\n")
+            (repo / ".claude" / "skills" / "aico-review" / "SKILL.md").unlink()
 
-            # --check detects drift without modifying files
+            # --check detects drift on aico-* without modifying files, and ignores my-custom
             p_chk = run_script(repo, "sync_agents.py", "--check", "--json")
             self.assertEqual(p_chk.returncode, 1)
             self.assertFalse((repo / ".claude" / "skills" / "my-custom" / "SKILL.md").exists())
 
-            # Apply sync -> mirrors custom skill and keeps custom agent
+            # Apply sync -> restores aico-* skill, keeps custom agent, and does not mirror my-custom
             p_sync1 = run_script(repo, "sync_agents.py", "--json")
             self.assertEqual(p_sync1.returncode, 0, p_sync1.stdout + p_sync1.stderr)
-            self.assertTrue((repo / ".claude" / "skills" / "my-custom" / "SKILL.md").is_file())
-            self.assertTrue((repo / ".github" / "skills" / "my-custom" / "SKILL.md").is_file())
+            self.assertTrue((repo / ".claude" / "skills" / "aico-review" / "SKILL.md").is_file())
+            self.assertFalse((repo / ".claude" / "skills" / "my-custom").exists())
+            self.assertFalse((repo / ".github" / "skills" / "my-custom").exists())
             self.assertTrue(custom_agent.is_file())
             ag_low_empty = (repo / ".agents" / "agents" / "worker-low.md").read_text(encoding="utf-8")
             self.assertNotIn("\nmodel:", ag_low_empty)
@@ -744,7 +747,7 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
             self.assertEqual(p_strict1.returncode, 1)
             self.assertEqual(parse_json_output(p_strict1)["status"], "warn")
 
-            # Populate worker_models -> sync -> doctor --strict passes!
+            # Populate worker_models + add GEMINI.md and non-aico bad.py -> sync -> doctor --strict passes!
             m_path = repo / "management" / "aico-manifest.json"
             m = json.loads(m_path.read_text(encoding="utf-8"))
             for t in m["tools"]:
@@ -752,6 +755,8 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
                     m["worker_models"][t][lvl]["model"] = f"{t}-{lvl}"
                     m["worker_models"][t][lvl]["effort"] = lvl
             m_path.write_text(json.dumps(m, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+            (repo / "GEMINI.md").write_text("# Coexisting\n", encoding="utf-8", newline="\n")
+            (repo / ".agents" / "skills" / "my-custom" / "bad.py").write_text("print(1)\n", encoding="utf-8", newline="\n")
             run_script(repo, "sync_agents.py")
 
             p_strict_ok = run_script(repo, "doctor.py", "--strict", "--json")
@@ -759,10 +764,9 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
             if shutil.which("uv") is not None:
                 self.assertEqual(p_strict_ok.returncode, 0, json.dumps(doc_ok, ensure_ascii=False, indent=2))
 
-            # Introduce faults across categories and verify doctor detects them
-            (repo / "GEMINI.md").write_text("# forbidden\n", encoding="utf-8", newline="\n")
+            # Introduce faults across categories (within AIco-managed scope) and verify doctor detects them
             (repo / "management" / "archived").mkdir()
-            (repo / ".agents" / "skills" / "my-custom" / "bad.py").write_text("print(1)\n", encoding="utf-8", newline="\n")
+            (repo / ".agents" / "skills" / "aico-review" / "bad.py").write_text("print(1)\n", encoding="utf-8", newline="\n")
             (repo / "management" / "01.manual" / "01.getting-started.md").write_text(
                 "# Title\n\n[broken](./does-not-exist.md)\n", encoding="utf-8", newline="\n"
             )
@@ -771,9 +775,10 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
             bad_d = parse_json_output(p_bad_doc)
             all_err = "\n".join(bad_d["errors"])
             all_warn = "\n".join(bad_d["warnings"])
-            self.assertIn("GEMINI.md", all_warn)
+            self.assertNotIn("GEMINI.md", all_warn)
             self.assertIn("archived/", all_err)
-            self.assertIn("bad.py", all_err)
+            self.assertIn("aico-review/bad.py", all_err)
+            self.assertNotIn("my-custom/bad.py", all_err)
             self.assertIn("リンク先が存在しません", all_err)
 
     def test_wrapper_japanese_space_path_nontty_and_no_uv_fallback(self) -> None:
@@ -2265,11 +2270,13 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             repo = setup_installed_repo(Path(td) / "syncslim", integration_branch="main")
 
-            # Introduce both deletion (disable aico-archive in manifest) and addition (custom skill)
+            # Introduce both deletion (disable aico-archive in manifest) and addition (missing aico-review copy);
+            # non-aico custom skill must remain unsynced
             m_path = repo / "management" / "aico-manifest.json"
             m = json.loads(m_path.read_text(encoding="utf-8"))
             m["optional_skills"]["aico-archive"] = False
             m_path.write_text(json.dumps(m, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+            (repo / ".claude" / "skills" / "aico-review" / "SKILL.md").unlink()
 
             custom_skill = repo / ".agents" / "skills" / "my-custom" / "SKILL.md"
             custom_skill.parent.mkdir(parents=True)
@@ -3045,8 +3052,8 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
             m["integration_branch"] = "missing-branch"
             m_path.write_text(json.dumps(m, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
 
-            # Cat 3: forbidden GEMINI.md + CRLF in tools/aico + tools/aico Git eol attribute mismatch
-            (repo / "GEMINI.md").write_text("# Duplicate\n", encoding="utf-8", newline="\n")
+            # Cat 3: coexisting GEMINI.md (no WARN) + CRLF in tools/aico + tools/aico Git eol attribute mismatch
+            (repo / "GEMINI.md").write_text("# Coexisting\n", encoding="utf-8", newline="\n")
             aico_sh = repo / "tools" / "aico"
             aico_sh.write_bytes(aico_sh.read_bytes().replace(b"\n", b"\r\n"))
             ga_path = repo / ".gitattributes"
@@ -3100,7 +3107,7 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
             errs = "\n".join(d["errors"])
             warns = "\n".join(d["warnings"])
             self.assertIn("[マニフェスト・ワーカー設定] integration_branch 'missing-branch'", errs)
-            self.assertIn("[コンテキスト・配置構造] 重複禁止コンテキストファイルが存在します: GEMINI.md", warns)
+            self.assertNotIn("GEMINI.md", warns)
             self.assertIn("[コンテキスト・配置構造] tools/aico に CR/CRLF 改行 が混入", errs)
             self.assertIn("tools/aico の Git eol 属性", warns)
             self.assertIn("[スキル・ワーカー同期] 同期ドリフト:", errs)
@@ -3191,6 +3198,604 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
             self.assertTrue(nongit_warns, d_nongit["warnings"])
             for nw in nongit_warns:
                 self.assertEqual(d_nongit["data"]["remediations"][nw], "tools/aico rebuild_indexes を実行してください")
+
+    def test_non_aico_skills_and_context_files_non_interference_and_tool_disable(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._setup_clean_doctor_repo(
+                Path(td) / "non_interfere", integration_branch="develop", tools="claude,copilot"
+            )
+
+            # Non-aico custom skill containing PNG binary, Shift_JIS, scripts/, .py, complex YAML, broken override text
+            own = repo / ".agents" / "skills" / "my-custom"
+            (own / "scripts").mkdir(parents=True)
+            (own / "SKILL.md").write_text(
+                "---\nname: wrong-name\nmetadata:\n  nested: x\n---\n\n<!-- AICO:OVERRIDE:BEGIN -->\nunclosed\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            (own / "icon.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+            (own / "sjis.txt").write_bytes("日本語\n".encode("cp932"))
+            (own / "scripts" / "helper.sh").write_text("echo 1\n", encoding="utf-8", newline="\n")
+            (own / "bad.py").write_text("print(1)\n", encoding="utf-8", newline="\n")
+
+            # Existing non-aico skills + stray aico-* artifacts in target skill dirs
+            for dst_root in (repo / ".claude" / "skills", repo / ".github" / "skills"):
+                (dst_root / "existing-custom").mkdir(parents=True)
+                (dst_root / "existing-custom" / "SKILL.md").write_text("keep\n", encoding="utf-8", newline="\n")
+                (dst_root / "aico-orphan").mkdir(parents=True)
+                (dst_root / "aico-orphan" / "SKILL.md").write_text("old\n", encoding="utf-8", newline="\n")
+                (dst_root / "aico-file").write_text("old\n", encoding="utf-8", newline="\n")
+
+            # Coexisting GEMINI.md and .github/copilot-instructions.md
+            (repo / "GEMINI.md").write_text("# Gemini\n", encoding="utf-8", newline="\n")
+            (repo / ".github" / "copilot-instructions.md").write_text("# Copilot\n", encoding="utf-8", newline="\n")
+
+            p_sync = run_script(repo, "sync_agents.py", "--json")
+            self.assertEqual(p_sync.returncode, 0, p_sync.stdout + p_sync.stderr)
+            for dst_root in (repo / ".claude" / "skills", repo / ".github" / "skills"):
+                self.assertFalse((dst_root / "my-custom").exists())
+                self.assertTrue((dst_root / "existing-custom" / "SKILL.md").is_file())
+                self.assertFalse((dst_root / "aico-orphan").exists())
+                self.assertFalse((dst_root / "aico-file").exists())
+            self.assertEqual(run_script(repo, "sync_agents.py", "--check").returncode, 0)
+
+            p_doc = run_script(repo, "doctor.py", "--strict", "--json", clear_ci_env=True)
+            d_doc = parse_json_output(p_doc)
+            self.assertEqual(d_doc["errors"], [], d_doc)
+            if shutil.which("uv") is not None:
+                self.assertEqual((p_doc.returncode, d_doc["status"], d_doc["warnings"]), (0, "ok", []))
+
+            # Disabling claude removes .claude/skills/aico-* while preserving existing-custom and .claude/skills/
+            m_path = repo / "management" / "aico-manifest.json"
+            m = json.loads(m_path.read_text(encoding="utf-8"))
+            m["tools"] = ["copilot"]
+            m_path.write_text(json.dumps(m, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+            self.assertEqual(run_script(repo, "sync_agents.py").returncode, 0)
+            self.assertFalse(any(p.name.startswith("aico-") for p in (repo / ".claude" / "skills").iterdir()))
+            self.assertTrue((repo / ".claude" / "skills" / "existing-custom" / "SKILL.md").is_file())
+
+            # Unreadable auxiliary file under aico-* reports Cat 4 error with _sync_error_remediation guidance
+            bad_aux = repo / ".agents" / "skills" / "aico-review" / "references" / "bad.md"
+            bad_aux.parent.mkdir(parents=True, exist_ok=True)
+            bad_aux.write_bytes(b"\x82\xa0bad\n")
+            p_aux = run_script(repo, "doctor.py", "--all-checks", "--json", clear_ci_env=True)
+            self.assertEqual(p_aux.returncode, 1)
+            d_aux = parse_json_output(p_aux)
+            aux_checks = [
+                c for c in d_aux["data"]["checks"] if c["level"] == "ERROR" and "aico-review/references/bad.md" in c["message"]
+            ]
+            self.assertEqual(len(aux_checks), 1, d_aux["data"]["checks"])
+            self.assertEqual(aux_checks[0]["category"], "スキル・ワーカー同期")
+            self.assertIn("tools/aico update", aux_checks[0]["remediation"])
+
+    def test_doctor_and_archive_ignore_arbitrary_management_areas(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._setup_clean_doctor_repo(Path(td) / "arbitrary_mgmt", integration_branch="develop")
+
+            d_id = parse_json_output(
+                run_script(repo, "create_discussion.py", "--slug", "d1", "--title", "D1", "--json", clear_ci_env=True)
+            )["id"]
+            t_res = parse_json_output(
+                run_script(
+                    repo,
+                    "create_ticket.py",
+                    "--slug",
+                    "t1",
+                    "--title",
+                    "T1",
+                    "--discussion",
+                    d_id,
+                    "--json",
+                    clear_ci_env=True,
+                )
+            )
+            t_id, t_rel = t_res["id"], t_res["path"]
+            t_dir = (repo / t_rel).parent
+            d_file = repo / "management" / "02.discussions" / f"{d_id}.md"
+            d_file.write_text(
+                d_file.read_text(encoding="utf-8") + f"\n- [t1](../04.tickets/{t_id}/index.md)\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+
+            # Add Ticket artifacts/, Runbook attachment, and custom/*.md (non-UTF-8, no H1, broken/relative links)
+            art_bad = t_dir / "artifacts" / "bad_cp932.md"
+            art_ref = t_dir / "artifacts" / "notes.md"
+            art_bad.parent.mkdir(parents=True)
+            art_bad.write_bytes("日本語バイナリ相当\n".encode("cp932"))
+            art_ref_text = f"No H1 here\n\n[disc](../../../02.discussions/{d_id}.md) [missing](./nope.md)\n"
+            art_ref.write_text(art_ref_text, encoding="utf-8", newline="\n")
+
+            run_script(repo, "create_runbook.py", "--slug", "ops", "--title", "Ops", clear_ci_env=True)
+            rb_rec = parse_json_output(
+                run_script(
+                    repo, "create_runbook_record.py", "--runbook", "ops", "--slug", "run1", "--title", "Run1", "--json", clear_ci_env=True
+                )
+            )
+            rb_att = (repo / rb_rec["path"]).parent / "evidence.md"
+            rb_att.write_bytes("非UTF8添付\n".encode("cp932"))
+
+            custom_ref = repo / "management" / "custom" / "notes.md"
+            custom_bad = repo / "management" / "custom" / "cp932.md"
+            custom_ref.parent.mkdir(parents=True, exist_ok=True)
+            custom_ref_text = f"Custom without H1\n\n[ticket](../04.tickets/{t_id}/index.md) [broken](./missing.md)\n"
+            custom_ref.write_text(custom_ref_text, encoding="utf-8", newline="\n")
+            custom_bad.write_bytes(b"\xff\xfecustom\n")
+
+            self.assertEqual(run_script(repo, "rebuild_indexes.py", clear_ci_env=True).returncode, 0)
+            p_doc1 = run_script(repo, "doctor.py", "--strict", "--json", clear_ci_env=True)
+            d_doc1 = parse_json_output(p_doc1)
+            self.assertEqual(d_doc1["errors"], [], d_doc1)
+            if shutil.which("uv") is not None:
+                self.assertEqual((p_doc1.returncode, d_doc1["status"], d_doc1["warnings"]), (0, "ok", []))
+
+            # Archive ticket -> succeeds without crashing or modifying arbitrary-area .md files
+            t_idx = repo / t_rel
+            t_idx.write_text(t_idx.read_text(encoding="utf-8").replace("- [ ]", "- [x]"), encoding="utf-8", newline="\n")
+            for args in (
+                ("--set", "status=in-progress", "--set", "phase=planning", "--set", "phase_status=working"),
+                ("--set", "phase=implementation"),
+                ("--set", "phase=closing"),
+                ("--set", "status=done", "--set", "phase_status=done"),
+            ):
+                self.assertEqual(
+                    run_script(repo, "update_frontmatter.py", "--file", t_rel, *args, clear_ci_env=True).returncode,
+                    0,
+                )
+            p_arch = run_script(repo, "archive_record.py", "--target", t_id, "--json", clear_ci_env=True)
+            self.assertEqual(p_arch.returncode, 0, p_arch.stdout + p_arch.stderr)
+
+            arch_dir = repo / "management" / "04.tickets" / "archived" / t_id
+            self.assertEqual((arch_dir / "artifacts" / "bad_cp932.md").read_bytes(), "日本語バイナリ相当\n".encode("cp932"))
+            self.assertEqual((arch_dir / "artifacts" / "notes.md").read_text(encoding="utf-8"), art_ref_text)
+            self.assertEqual(custom_ref.read_text(encoding="utf-8"), custom_ref_text)
+            self.assertEqual(rb_att.read_bytes(), "非UTF8添付\n".encode("cp932"))
+            self.assertIn(f"04.tickets/archived/{t_id}/index.md", (repo / "management" / "02.discussions" / f"{d_id}.md").read_text(encoding="utf-8"))
+
+            p_doc2 = run_script(repo, "doctor.py", "--strict", "--json", clear_ci_env=True)
+            d_doc2 = parse_json_output(p_doc2)
+            self.assertEqual(d_doc2["errors"], [], d_doc2)
+            if shutil.which("uv") is not None:
+                self.assertEqual((p_doc2.returncode, d_doc2["status"], d_doc2["warnings"]), (0, "ok", []))
+
+            # Managed record non-UTF-8 still fails closed in archive_record.py
+            (repo / "management" / "02.discussions" / f"{d_id}.md").write_bytes(b"\x82\xa0broken\n")
+            run_script(repo, "update_frontmatter.py", "--file", rb_rec["path"], "--set", "status=done", clear_ci_env=True)
+            p_arch_fail = run_script(repo, "archive_record.py", "--target", f"ops/{rb_rec['id']}", "--json", clear_ci_env=True)
+            self.assertEqual(p_arch_fail.returncode, 1)
+
+    def test_doctor_symlink_boundaries_on_managed_paths_and_skills_with_skip(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = self._setup_clean_doctor_repo(base / "sym_bounds", integration_branch="develop")
+            d_path = repo / parse_json_output(
+                run_script(repo, "create_discussion.py", "--slug", "d1", "--title", "D1", "--json", clear_ci_env=True)
+            )["path"]
+            t_res = parse_json_output(
+                run_script(repo, "create_ticket.py", "--slug", "t1", "--title", "T1", "--json", clear_ci_env=True)
+            )
+            t_dir = (repo / t_res["path"]).parent
+            self.assertEqual(run_script(repo, "rebuild_indexes.py", clear_ci_env=True).returncode, 0)
+
+            # Arbitrary-area symlink pointing to a managed record is ignored by doctor --strict
+            art_dir = t_dir / "artifacts"
+            art_dir.mkdir(parents=True)
+            create_symlink_or_skip(self, art_dir / "link.md", d_path)
+            p_ok = run_script(repo, "doctor.py", "--strict", "--json", clear_ci_env=True)
+            d_ok = parse_json_output(p_ok)
+            self.assertEqual(d_ok["errors"], [], d_ok)
+            if shutil.which("uv") is not None:
+                self.assertEqual((p_ok.returncode, d_ok["status"], d_ok["warnings"]), (0, "ok", []))
+
+            # Symlinks at managed logical paths (broken, external, internal) must be flagged as ERROR in Cat 6
+            outside_md = base / "outside.md"
+            outside_md.write_text("# Outside\n", encoding="utf-8", newline="\n")
+            broken_disc = repo / "management" / "02.discussions" / "20261201-000000-discussion-broken.md"
+            ext_note = t_dir / "notes" / "001-ext.md"
+            ext_note.parent.mkdir(parents=True, exist_ok=True)
+            int_manual = repo / "management" / "01.manual" / "linked.md"
+            create_symlink_or_skip(self, broken_disc, repo / "management" / "02.discussions" / "missing.md")
+            create_symlink_or_skip(self, ext_note, outside_md)
+            create_symlink_or_skip(self, int_manual, repo / "management" / "01.manual" / "index.md")
+
+            p_err = run_script(repo, "doctor.py", "--all-checks", "--json", clear_ci_env=True)
+            self.assertEqual(p_err.returncode, 1)
+            d_err = parse_json_output(p_err)
+            cat6_errs = [
+                c["message"]
+                for c in d_err["data"]["checks"]
+                if c["category"] == "記録・frontmatter・状態・相互参照" and c["level"] == "ERROR"
+            ]
+            for rel in (
+                "management/02.discussions/20261201-000000-discussion-broken.md",
+                f"management/04.tickets/{t_res['id']}/notes/001-ext.md",
+                "management/01.manual/linked.md",
+            ):
+                self.assertTrue(
+                    any(m.startswith(f"{rel}: ") and "シンボリックリンクは許可されていません" in m for m in cat6_errs),
+                    (rel, cat6_errs),
+                )
+
+    def test_doctor_cat3_aico_skill_scripts_and_ext_symlinks_with_skip(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = self._setup_clean_doctor_repo(base / "cat3_sym", integration_branch="develop")
+            ext_dir = base / "ext_scripts"
+            ext_dir.mkdir()
+            ext_py = base / "ext_bad.py"
+            ext_py.write_text("print(1)\n", encoding="utf-8", newline="\n")
+            ext_md = base / "ext_ref.md"
+            ext_md.write_text("# ref\n", encoding="utf-8", newline="\n")
+
+            create_symlink_or_skip(self, repo / ".agents" / "skills" / "aico-review" / "scripts", ext_dir)
+            create_symlink_or_skip(self, repo / ".agents" / "skills" / "aico-discuss" / "bad.py", ext_py)
+            refs_dir = repo / ".agents" / "skills" / "aico-review" / "references"
+            refs_dir.mkdir(parents=True, exist_ok=True)
+            create_symlink_or_skip(self, refs_dir / "link.md", ext_md)
+
+            p_err = run_script(repo, "doctor.py", "--all-checks", "--json", clear_ci_env=True)
+            self.assertEqual(p_err.returncode, 1)
+            d_err = parse_json_output(p_err)
+            cat3_errs = [
+                c["message"]
+                for c in d_err["data"]["checks"]
+                if c["category"] == "コンテキスト・配置構造" and c["level"] == "ERROR"
+            ]
+            self.assertTrue(
+                any(
+                    "scripts/ ディレクトリが混入しています" in m and ".agents/skills/aico-review/scripts" in m
+                    for m in cat3_errs
+                ),
+                cat3_errs,
+            )
+            self.assertTrue(
+                any(
+                    "スクリプトファイルが混入しています" in m and ".agents/skills/aico-discuss/bad.py" in m
+                    for m in cat3_errs
+                ),
+                cat3_errs,
+            )
+            # Symlinked auxiliary markdown under references/ is outside Cat 3/4 symlink error scope
+            all_problem_msgs = [c["message"] for c in d_err["data"]["checks"] if c["level"] != "OK"]
+            self.assertFalse(any("references/link.md" in m for m in all_problem_msgs), all_problem_msgs)
+
+    def test_doctor_managed_symlinks_pointing_to_arbitrary_and_external_targets_with_skip(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = self._setup_clean_doctor_repo(base / "mgmt_sym_targets", integration_branch="develop")
+            run_script(repo, "create_discussion.py", "--slug", "d1", "--title", "D1", clear_ci_env=True)
+            t_res = parse_json_output(
+                run_script(repo, "create_ticket.py", "--slug", "t1", "--title", "T1", "--json", clear_ci_env=True)
+            )
+            t_dir = (repo / t_res["path"]).parent
+            self.assertEqual(run_script(repo, "rebuild_indexes.py", clear_ci_env=True).returncode, 0)
+
+            art_dir = t_dir / "artifacts"
+            art_dir.mkdir(parents=True)
+            art_sample = art_dir / "sample.md"
+            art_sample.write_text("---\nid: wrong-id\ntitle: '# invalid'\n---\n", encoding="utf-8", newline="\n")
+            art_finding = art_dir / "finding.md"
+            art_finding.write_text("---\nid: wrong-finding\nstatus: bad\n---\n", encoding="utf-8", newline="\n")
+
+            outside_idx = base / "outside_idx.md"
+            outside_idx.write_text("---\nid: ext\nstatus: unknown\n---\n", encoding="utf-8", newline="\n")
+
+            # 1. Symlink at review/findings/ pointing to artifacts/ must only report symlink violation
+            finding_link = t_dir / "review" / "findings" / "implementation-round1-001-link.md"
+            finding_link.parent.mkdir(parents=True, exist_ok=True)
+            create_symlink_or_skip(self, finding_link, art_finding)
+
+            p_f = run_script(repo, "doctor.py", "--all-checks", "--json", clear_ci_env=True)
+            self.assertEqual(p_f.returncode, 1)
+            d_f = parse_json_output(p_f)
+            cat6_f_errs = [
+                c["message"]
+                for c in d_f["data"]["checks"]
+                if c["category"] == "記録・frontmatter・状態・相互参照" and c["level"] == "ERROR"
+            ]
+            finding_rel = f"management/04.tickets/{t_res['id']}/review/findings/implementation-round1-001-link.md"
+            self.assertEqual(len(cat6_f_errs), 1, cat6_f_errs)
+            self.assertTrue(
+                cat6_f_errs[0].startswith(f"{finding_rel}: ")
+                and "シンボリックリンクは許可されていません" in cat6_f_errs[0],
+                cat6_f_errs,
+            )
+            self.assertFalse(any("artifacts/" in c["message"] for c in d_f["data"]["checks"] if c["level"] != "OK"))
+            self.assertFalse(
+                any("一覧の鮮度ドリフト" in c["message"] for c in d_f["data"]["checks"]),
+                d_f["data"]["checks"],
+            )
+
+            # 2. Add symlinks at primary records pointing to artifacts/ and outside repo
+            disc_link = repo / "management" / "02.discussions" / "20261201-000000-discussion-sym.md"
+            ext_ticket_dir = repo / "management" / "04.tickets" / "20261201-000000-ticket-ext"
+            ext_ticket_dir.mkdir(parents=True)
+            ext_ticket_link = ext_ticket_dir / "index.md"
+            create_symlink_or_skip(self, disc_link, art_sample)
+            create_symlink_or_skip(self, ext_ticket_link, outside_idx)
+
+            p_all = run_script(repo, "doctor.py", "--all-checks", "--json", clear_ci_env=True)
+            self.assertEqual(p_all.returncode, 1)
+            d_all = parse_json_output(p_all)
+            cat6_errs = [
+                c["message"]
+                for c in d_all["data"]["checks"]
+                if c["category"] == "記録・frontmatter・状態・相互参照" and c["level"] == "ERROR"
+            ]
+            expected_rels = (
+                "management/02.discussions/20261201-000000-discussion-sym.md",
+                "management/04.tickets/20261201-000000-ticket-ext/index.md",
+                finding_rel,
+            )
+            self.assertEqual(len(cat6_errs), len(expected_rels), cat6_errs)
+            for rel in expected_rels:
+                self.assertTrue(
+                    any(m.startswith(f"{rel}: ") and "シンボリックリンクは許可されていません" in m for m in cat6_errs),
+                    (rel, cat6_errs),
+                )
+            self.assertFalse(
+                any(
+                    "artifacts/" in c["message"] or "outside_idx" in c["message"]
+                    for c in d_all["data"]["checks"]
+                    if c["level"] != "OK"
+                ),
+                d_all["data"]["checks"],
+            )
+            cat6_oks = [
+                c["message"]
+                for c in d_all["data"]["checks"]
+                if c["category"] == "記録・frontmatter・状態・相互参照" and c["level"] == "OK"
+            ]
+            self.assertIn("相互参照検査は読み込めない記録があるためスキップしました", cat6_oks)
+            self.assertFalse(
+                any("一覧の鮮度ドリフト" in c["message"] for c in d_all["data"]["checks"]),
+                d_all["data"]["checks"],
+            )
+
+    def test_doctor_and_freshness_ignore_symlinked_review_dir_with_skip(self) -> None:
+        if str(SCRIPTS_LIB_ROOT) not in sys.path:
+            sys.path.insert(0, str(SCRIPTS_LIB_ROOT))
+        from _lib import indexes, manifest
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = self._setup_clean_doctor_repo(base / "rev_dir_sym", integration_branch="develop")
+            t1_res = parse_json_output(
+                run_script(repo, "create_ticket.py", "--slug", "t1", "--title", "T1", "--json", clear_ci_env=True)
+            )
+            t2_res = parse_json_output(
+                run_script(repo, "create_ticket.py", "--slug", "t2", "--title", "T2", "--json", clear_ci_env=True)
+            )
+            self.assertEqual(
+                run_script(
+                    repo, "create_runbook.py", "--slug", "ops", "--title", "Ops", clear_ci_env=True
+                ).returncode,
+                0,
+            )
+            rec_res = parse_json_output(
+                run_script(
+                    repo,
+                    "create_runbook_record.py",
+                    "--runbook",
+                    "ops",
+                    "--slug",
+                    "daily",
+                    "--title",
+                    "Daily",
+                    "--json",
+                    clear_ci_env=True,
+                )
+            )
+            self.assertEqual(run_script(repo, "rebuild_indexes.py", clear_ci_env=True).returncode, 0)
+
+            t1_dir = (repo / t1_res["path"]).parent
+            t2_dir = (repo / t2_res["path"]).parent
+            rec_dir = (repo / rec_res["path"]).parent
+
+            # Arbitrary-area directory containing invalid index.md (no findings marker) and invalid finding
+            rev_target = t1_dir / "artifacts" / "rev_dir"
+            (rev_target / "findings").mkdir(parents=True, exist_ok=True)
+            (rev_target / "index.md").write_text("# Arbitrary\nno marker here\n", encoding="utf-8", newline="\n")
+            (rev_target / "findings" / "implementation-round1-001-bad.md").write_text(
+                "---\nid: wrong\nstatus: bad\n---\n", encoding="utf-8", newline="\n"
+            )
+
+            # Case 1: Normal ticket t1 and Runbook record with review/ symlinked to artifacts/rev_dir
+            for container in (t1_dir, rec_dir):
+                rev_path = container / "review"
+                if rev_path.exists():
+                    shutil.rmtree(rev_path)
+                create_symlink_or_skip(self, rev_path, rev_target)
+
+            p_case1 = run_script(repo, "doctor.py", "--all-checks", "--json", clear_ci_env=True)
+            self.assertEqual(p_case1.returncode, 1)
+            d_case1 = parse_json_output(p_case1)
+            cat5_errs1 = [
+                c["message"]
+                for c in d_case1["data"]["checks"]
+                if c["category"] == "マーカー整合" and c["level"] == "ERROR"
+            ]
+            self.assertEqual(cat5_errs1, [], cat5_errs1)
+            cat6_errs1 = [
+                c["message"]
+                for c in d_case1["data"]["checks"]
+                if c["category"] == "記録・frontmatter・状態・相互参照" and c["level"] == "ERROR"
+            ]
+            expected_rev_rels1 = (
+                f"management/04.tickets/{t1_res['id']}/review",
+                f"management/05.runbooks/ops/records/{rec_res['id']}/review",
+            )
+            self.assertEqual(len(cat6_errs1), len(expected_rev_rels1), cat6_errs1)
+            for rel in expected_rev_rels1:
+                self.assertTrue(
+                    any(m.startswith(f"{rel}: ") and "シンボリックリンクは許可されていません" in m for m in cat6_errs1),
+                    (rel, cat6_errs1),
+                )
+            cat7_probs1 = [
+                c["message"]
+                for c in d_case1["data"]["checks"]
+                if c["category"] == "一覧鮮度・リンク・Markdown構造" and c["level"] != "OK"
+            ]
+            self.assertEqual(cat7_probs1, [], cat7_probs1)
+            self.assertFalse(
+                any("artifacts/" in c["message"] for c in d_case1["data"]["checks"] if c["level"] != "OK"),
+                d_case1["data"]["checks"],
+            )
+
+            # Direct check_index_freshness in both integration and pr modes must skip symlinked review/
+            ctx = manifest.resolve_context(SCRIPTS_LIB_ROOT / "doctor.py", str(repo))
+            stale_int = indexes.check_index_freshness(ctx, current_branch="develop", mode="integration")
+            self.assertEqual(stale_int, [], stale_int)
+            t1_branch = f"feature/{t1_res['id']}"
+            stale_pr = indexes.check_index_freshness(
+                ctx, current_branch=t1_branch, mode="pr", target_branch=t1_branch
+            )
+            self.assertEqual(stale_pr, [], stale_pr)
+
+            # Case 2: Ticket t2 with BOTH index.md symlinked outside and review/ symlinked to artifacts/rev_dir
+            outside_idx = base / "outside_t2.md"
+            outside_idx.write_text("# Outside\nno frontmatter or markers\n", encoding="utf-8", newline="\n")
+            (t2_dir / "index.md").unlink()
+            create_symlink_or_skip(self, t2_dir / "index.md", outside_idx)
+            if (t2_dir / "review").exists():
+                shutil.rmtree(t2_dir / "review")
+            create_symlink_or_skip(self, t2_dir / "review", rev_target)
+
+            p_case2 = run_script(repo, "doctor.py", "--all-checks", "--json", clear_ci_env=True)
+            self.assertEqual(p_case2.returncode, 1)
+            d_case2 = parse_json_output(p_case2)
+            cat5_errs2 = [
+                c["message"]
+                for c in d_case2["data"]["checks"]
+                if c["category"] == "マーカー整合" and c["level"] == "ERROR"
+            ]
+            self.assertEqual(cat5_errs2, [], cat5_errs2)
+            cat6_errs2 = [
+                c["message"]
+                for c in d_case2["data"]["checks"]
+                if c["category"] == "記録・frontmatter・状態・相互参照" and c["level"] == "ERROR"
+            ]
+            expected_rels2 = (
+                f"management/04.tickets/{t1_res['id']}/review",
+                f"management/04.tickets/{t2_res['id']}/index.md",
+                f"management/04.tickets/{t2_res['id']}/review",
+                f"management/05.runbooks/ops/records/{rec_res['id']}/review",
+            )
+            self.assertEqual(len(cat6_errs2), len(expected_rels2), cat6_errs2)
+            for rel in expected_rels2:
+                self.assertTrue(
+                    any(m.startswith(f"{rel}: ") and "シンボリックリンクは許可されていません" in m for m in cat6_errs2),
+                    (rel, cat6_errs2),
+                )
+            cat6_oks2 = [
+                c["message"]
+                for c in d_case2["data"]["checks"]
+                if c["category"] == "記録・frontmatter・状態・相互参照" and c["level"] == "OK"
+            ]
+            self.assertIn("相互参照検査は読み込めない記録があるためスキップしました", cat6_oks2)
+            cat7_probs2 = [
+                c["message"]
+                for c in d_case2["data"]["checks"]
+                if c["category"] == "一覧鮮度・リンク・Markdown構造" and c["level"] != "OK"
+            ]
+            self.assertEqual(cat7_probs2, [], cat7_probs2)
+            self.assertFalse(
+                any(
+                    "artifacts/" in c["message"] or "outside_t2" in c["message"]
+                    for c in d_case2["data"]["checks"]
+                    if c["level"] != "OK"
+                ),
+                d_case2["data"]["checks"],
+            )
+
+            # Case 3: Ticket t3 with notes/ and review/findings/ symlinked to arbitrary area
+            t3_res = parse_json_output(
+                run_script(repo, "create_ticket.py", "--slug", "t3", "--title", "T3", "--json", clear_ci_env=True)
+            )
+            t3_dir = (repo / t3_res["path"]).parent
+            notes_target = t1_dir / "artifacts" / "notes_dir"
+            notes_target.mkdir(parents=True, exist_ok=True)
+            (notes_target / "001-bad.md").write_text("---\nid: bad\n---\n", encoding="utf-8", newline="\n")
+            if (t3_dir / "notes").exists():
+                shutil.rmtree(t3_dir / "notes")
+            create_symlink_or_skip(self, t3_dir / "notes", notes_target)
+            if (t3_dir / "review" / "findings").exists():
+                shutil.rmtree(t3_dir / "review" / "findings")
+            (t3_dir / "review").mkdir(parents=True, exist_ok=True)
+            create_symlink_or_skip(self, t3_dir / "review" / "findings", rev_target / "findings")
+
+            p_case3 = run_script(repo, "doctor.py", "--all-checks", "--json", clear_ci_env=True)
+            self.assertEqual(p_case3.returncode, 1)
+            d_case3 = parse_json_output(p_case3)
+            cat6_errs3 = [
+                c["message"]
+                for c in d_case3["data"]["checks"]
+                if c["category"] == "記録・frontmatter・状態・相互参照" and c["level"] == "ERROR"
+            ]
+            for rel in (
+                f"management/04.tickets/{t3_res['id']}/notes",
+                f"management/04.tickets/{t3_res['id']}/review/findings",
+            ):
+                self.assertTrue(
+                    any(m.startswith(f"{rel}: ") and "シンボリックリンクは許可されていません" in m for m in cat6_errs3),
+                    (rel, cat6_errs3),
+                )
+            self.assertFalse(
+                any(
+                    "artifacts/" in c["message"] or "outside_t2" in c["message"]
+                    for c in d_case3["data"]["checks"]
+                    if c["level"] != "OK"
+                ),
+                d_case3["data"]["checks"],
+            )
+
+    def test_doctor_sync_target_root_non_directory_error_and_remediation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = self._setup_clean_doctor_repo(
+                base / "root_non_dir", integration_branch="develop", tools="claude,copilot"
+            )
+            self.assertEqual(run_script(repo, "sync_agents.py", clear_ci_env=True).returncode, 0)
+
+            # Regular file at .github/skills
+            gh_skills = repo / ".github" / "skills"
+            shutil.rmtree(gh_skills)
+            gh_skills.write_text("not a dir\n", encoding="utf-8", newline="\n")
+
+            p_file = run_script(repo, "doctor.py", "--all-checks", "--json", clear_ci_env=True)
+            self.assertEqual(p_file.returncode, 1)
+            d_file = parse_json_output(p_file)
+            cat4_file_errs = [
+                c
+                for c in d_file["data"]["checks"]
+                if c["category"] == "スキル・ワーカー同期" and c["level"] == "ERROR"
+            ]
+            gh_err = [c for c in cat4_file_errs if ".github/skills" in c["message"]]
+            self.assertEqual(len(gh_err), 1, cat4_file_errs)
+            self.assertIn("同期先ルートが通常ディレクトリではありません", gh_err[0]["message"])
+            self.assertIn("退避・削除", gh_err[0]["remediation"])
+            self.assertIn("tools/aico sync_agents", gh_err[0]["remediation"])
+
+            # Symlink at .claude/skills (skipped on unprivileged Windows)
+            cl_skills = repo / ".claude" / "skills"
+            shutil.rmtree(cl_skills)
+            ext_skills = base / "ext_claude_skills"
+            ext_skills.mkdir()
+            create_symlink_or_skip(self, cl_skills, ext_skills)
+
+            p_sym = run_script(repo, "doctor.py", "--all-checks", "--json", clear_ci_env=True)
+            self.assertEqual(p_sym.returncode, 1)
+            d_sym = parse_json_output(p_sym)
+            cat4_sym_errs = [
+                c
+                for c in d_sym["data"]["checks"]
+                if c["category"] == "スキル・ワーカー同期" and c["level"] == "ERROR"
+            ]
+            cl_err = [c for c in cat4_sym_errs if ".claude/skills" in c["message"]]
+            self.assertEqual(len(cl_err), 1, cat4_sym_errs)
+            self.assertIn("同期先ルートが通常ディレクトリではありません", cl_err[0]["message"])
+            self.assertIn("退避・削除", cl_err[0]["remediation"])
+            self.assertIn("tools/aico sync_agents", cl_err[0]["remediation"])
 
 
 class _PolicyScriptsTestCase(unittest.TestCase):
@@ -5275,9 +5880,10 @@ class TestDoctorUnreadableFiles(_DoctorTestCase):
             "manual": "management/01.manual/index.md",
             "worker": "management/templates/workers/worker-low.md",
             "skill": ".agents/skills/aico-review/SKILL.md",
+            "discuss_skill": ".agents/skills/aico-discuss/SKILL.md",
             "optional_skill": ".agents/skills/aico-archive/SKILL.md",
             "own_skill": ".agents/skills/own-skill/SKILL.md",
-            "nested_skill": ".agents/skills/own-skill/sub/deep/SKILL.md",
+            "nested_skill": ".agents/skills/aico-review/sub/deep/SKILL.md",
             "stray_skill": ".agents/skills/SKILL.md",
             "agents_md": "AGENTS.md",
             "claude_md": "CLAUDE.md",
@@ -5333,15 +5939,14 @@ class TestDoctorUnreadableFiles(_DoctorTestCase):
 
         records = ("discussion", "adr", "ticket", "runbook", "runbook_record", "archived")
         findings = ("finding", "runbook_finding")
-        marked = ("ticket", "review_index", "dashboard", "ticket_list", "skill", "optional_skill", "own_skill")
+        marked = ("ticket", "review_index", "dashboard", "ticket_list", "skill", "optional_skill")
         managed = (*records, *findings, "note", "plan", "review_index", "dashboard", "ticket_list", "manual")
         cases = (
             *((key, how) for key in (*records, *findings, "note") for how in ("syntax", "encoding")),
             *(("discussion", how) for how in ("missing", "bom")),
             *((key, "encoding") for key in ("plan", "review_index", "dashboard", "ticket_list", "manual")),
-            *((key, how) for key in ("worker", "skill", "own_skill") for how in ("syntax", "encoding", "missing")),
-            *(("own_skill", how) for how in ("bom",)),
-            *((key, "encoding") for key in ("optional_skill", "nested_skill", "stray_skill", "agents_md", "claude_md")),
+            *((key, how) for key in ("worker", "skill") for how in ("syntax", "encoding", "missing")),
+            *((key, "encoding") for key in ("optional_skill", "nested_skill", "agents_md", "claude_md")),
             *((key, "bom") for key in ("agents_md", "claude_md")),
         )
         for key, how in cases:
@@ -5349,21 +5954,21 @@ class TestDoctorUnreadableFiles(_DoctorTestCase):
             original = (repo / rel).read_bytes()
             with self.subTest(key=key, how=how):
                 self._break(repo / rel, how)
-                if key in ("skill", "own_skill") and how != "encoding":
+                if key == "skill" and how != "encoding":
                     proc = run_script(repo, "sync_agents.py", clear_ci_env=True)  # 同期先との差を除いて確かめる
                     self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 before = snapshot_tree(repo)
                 rc, data = self._doctor(repo)
                 self.assertEqual(snapshot_tree(repo), before)
 
-                level = "WARN" if (key, how) == ("own_skill", "syntax") else "ERROR"
+                level = "ERROR"
                 categories = {"agents_md": (self.CAT5,), "claude_md": (self.CAT3, self.CAT4)}.get(
                     key, (self.CAT6,) if key in managed else (self.CAT4,)
                 )
                 if (key, how) == ("worker", "encoding"):
                     categories = (self.CAT4, self.CAT6)
                 self.assertEqual(self._problems(data), sorted((cat, level, rel) for cat in categories), data)
-                self.assertEqual(rc, 1 if level == "ERROR" else 0)
+                self.assertEqual(rc, 1)
 
                 unread = how == "encoding"
                 skip7 = key in (*records, *findings) or (key in managed and key in marked)
@@ -5379,8 +5984,19 @@ class TestDoctorUnreadableFiles(_DoctorTestCase):
                     },
                 )
             (repo / rel).write_bytes(original)
-            if key in ("skill", "own_skill"):
+            if key in ("skill", "nested_skill"):
                 git(repo, "checkout", "--", ".agents", ".claude")
+
+        # Non-aico own_skill and stray_skill are outside AIco scope and must never cause errors/warnings
+        for key, hows in (("own_skill", ("syntax", "encoding", "missing", "bom")), ("stray_skill", ("encoding",))):
+            rel = self._files[key]
+            original = (repo / rel).read_bytes()
+            for how in hows:
+                with self.subTest(ignored_key=key, how=how):
+                    self._break(repo / rel, how)
+                    rc, data = self._doctor(repo, "--strict")
+                    self.assertEqual((rc, self._problems(data)), (0, []), data)
+                (repo / rel).write_bytes(original)
 
     def test_other_problems_are_reported_together(self) -> None:
         """いくつものファイルを読み込めなくても、ほかのファイルの問題を、同じ 1 回の診断で報告すること。"""
@@ -5401,6 +6017,7 @@ class TestDoctorUnreadableFiles(_DoctorTestCase):
             ("review_index", "<!-- AICO:AUTO:END:findings -->\n", ""),
             ("adr", "status: open", "status: unknown"),
             ("adr", "superseded_by: null", "superseded_by: 20000101-000000-adr-missing"),
+            ("discuss_skill", "description: ", "x_description: "),
             ("own_skill", "description: d\n", ""),
             ("manual", "\n## ", "\n[切れたリンク](./missing.md)\n\n## "),
         ):
@@ -5413,7 +6030,7 @@ class TestDoctorUnreadableFiles(_DoctorTestCase):
         self.assertEqual(rc, 1)
         expected = {
             (self.CAT4, files["skill"]),
-            (self.CAT4, files["own_skill"]),
+            (self.CAT4, files["discuss_skill"]),
             (self.CAT5, files["agents_md"]),
             (self.CAT5, files["review_index"]),
             *((self.CAT6, files[key]) for key in ("ticket", "discussion", "plan", "note", "finding", "adr")),
@@ -5510,53 +6127,8 @@ class TestDoctorUnreadableFiles(_DoctorTestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(claude.read_bytes(), claude_raw)
 
-    def test_own_skill_left_unsynced_is_reported(self) -> None:
-        """SKILL.md を読み込めない独自スキルは、同期先の写しを残し、同期していないことを知らせること。"""
-        repo = self._copy("unsynced")
-        rel = self._files["own_skill"]
-        copy, before, after = (
-            repo / ".claude" / "skills" / name / "SKILL.md" for name in ("own-skill", "aico-review", "zz-skill")
-        )
-        copied, before_raw = copy.read_bytes(), before.read_bytes()
-        self._break(repo / rel, "encoding")
-        # ほかのスキルの同期は、名前の順で前にあるものも、後にあるものも続ける
-        before.unlink()
-        added = repo / ".agents" / "skills" / "zz-skill" / "SKILL.md"
-        added.parent.mkdir()
-        added.write_text("---\nname: zz-skill\ndescription: d\n---\n\n# zz\n", encoding="utf-8", newline="\n")
-        others = [f".claude/skills/{name}/SKILL.md" for name in ("aico-review", "zz-skill")]
-        notice = f"同期できません: .claude/skills/own-skill/SKILL.md（{rel}: UTF-8 として読み込めません"
-
-        def sync(*args: str) -> tuple[int, dict[str, Any]]:
-            proc = run_script(repo, "sync_agents.py", "--json", *args, clear_ci_env=True)
-            return proc.returncode, parse_json_output(proc)
-
-        rc, data = sync("--check")
-        self.assertEqual((rc, len(data["errors"]), data["data"]["drift_count"]), (1, 3, 3), data)
-        self.assertEqual(data["errors"][:2], [f"要作成／更新: {other}" for other in others])
-        self.assertTrue(data["errors"][-1].startswith(notice), data)
-        rc, data = sync()
-        self.assertEqual((rc, data["changed_files"]), (0, others), data)
-        (warning,) = data["warnings"]
-        self.assertTrue(warning.startswith(notice), data)
-        self.assertEqual(
-            (copy.read_bytes(), before.read_bytes(), after.read_bytes()), (copied, before_raw, added.read_bytes())
-        )
-        text = run_script(repo, "sync_agents.py", clear_ci_env=True)
-        self.assertNotIn("最新", text.stdout)
-        self.assertIn(notice, text.stderr)
-
-        # 診断は、原因のファイルを 1 回だけ報告する
-        self.assertEqual(self._problems(self._doctor(repo)[1]), [(self.CAT4, "ERROR", rel)])
-        # スキルを同期しない場合は、知らせない
-        self.assertEqual(sync("--check", "--only", "workers")[0], 0)
-        path = repo / "management" / "aico-manifest.json"
-        manifest = json.loads(path.read_text(encoding="utf-8"))
-        path.write_text(json.dumps({**manifest, "tools": ["codex"]}, ensure_ascii=False), encoding="utf-8", newline="\n")
-        self.assertEqual((sync()[1]["warnings"], sync("--check")[0]), ([], 0))
-
     def test_skill_md_that_is_not_synchronized_is_not_reported(self) -> None:
-        """シンボリックリンクと、その先にある SKILL.md は同期の対象ではないため、読み込めなくても報告しないこと。"""
+        """非 aico-* のシンボリックリンク先や aico-* ディレクトリリンクは非干渉とし、aico-* 配下 SKILL.md シンボリックリンクは検知すること。"""
         repo = self._copy("linked")
         skills, shared = repo / ".agents" / "skills", repo / "shared" / "linked-skill"
         broken = shared / "sub" / "SKILL.md"
@@ -5565,11 +6137,24 @@ class TestDoctorUnreadableFiles(_DoctorTestCase):
         body = (repo / self._files["own_skill"]).read_text(encoding="utf-8").replace("own-skill", shared.name)
         (shared / "SKILL.md").write_text(body, encoding="utf-8", newline="\n")
         create_symlink_or_skip(self, skills / shared.name, shared)
+        (skills / "own-skill" / "sub").mkdir(parents=True, exist_ok=True)
         create_symlink_or_skip(self, skills / "own-skill" / "sub" / "SKILL.md", broken)
+        create_symlink_or_skip(self, skills / "aico-linked", shared)
         proc = run_script(repo, "sync_agents.py", "--check", clear_ci_env=True)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         rc, data = self._doctor(repo, "--strict")
         self.assertEqual((rc, self._problems(data)), (0, []), data)
+
+        # Core aico-* SKILL.md replaced with symlink -> detected as Cat 4 ERROR without following/overwriting
+        core_md = repo / self._files["skill"]
+        outside_md = repo.parent / "outside_core_skill.md"
+        outside_md.write_text("# Keep intact\n", encoding="utf-8", newline="\n")
+        core_md.unlink()
+        create_symlink_or_skip(self, core_md, outside_md)
+        rc2, data2 = self._doctor(repo)
+        self.assertEqual(rc2, 1)
+        self.assertEqual(self._problems(data2), [(self.CAT4, "ERROR", self._files["skill"])], data2)
+        self.assertEqual(outside_md.read_text(encoding="utf-8"), "# Keep intact\n")
 
     def test_unreadable_manifest_is_named(self) -> None:
         repo = self._copy("manifest")

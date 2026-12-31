@@ -72,8 +72,6 @@ def main() -> int:
         msg = f"[DRY-RUN] 同期予定: 作成/更新 {len(changed)}件, 削除 {len(deleted)}件"
     elif all_changed:
         msg = f"同期完了: 作成/更新 {len(changed)}件, 削除 {len(deleted)}件"
-    elif plan.unsynced:
-        msg = "変更はありません（同期できないファイルがあります）"
     else:
         msg = "同期状態はすでに最新です（変更なし）"
 

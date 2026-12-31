@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import os
 from pathlib import Path
 from typing import Any
 
@@ -223,6 +224,104 @@ def require_integration_branch(
         f"この操作は統合ブランチ '{expected}' 上で実行する必要があります（現在: {cur or 'detached HEAD'}）。"
         + guidance
     )
+
+
+def _logical_relative_parts(file_path: Path, management_root: Path) -> tuple[str, ...] | None:
+    """Return logical path parts relative to management_root without calling resolve()."""
+    try:
+        return file_path.relative_to(management_root).parts
+    except ValueError:
+        try:
+            return (
+                Path(os.path.abspath(file_path))
+                .relative_to(Path(os.path.abspath(management_root)))
+                .parts
+            )
+        except ValueError:
+            return None
+
+
+def classify_managed_markdown(file_path: Path, management_root: Path) -> str:
+    """Classify a Markdown path under management_root using logical path parts only (no resolve())."""
+    parts = _logical_relative_parts(file_path, management_root)
+    if not parts:
+        return "other"
+
+    sec = parts[0]
+    if sec == "custom":
+        return "other"
+    if len(parts) == 1 and sec == "index.md":
+        return "index"
+    if sec == "01.manual":
+        if len(parts) >= 2 and parts[-1].endswith(".md"):
+            return "manual"
+        return "other"
+    if sec == "templates":
+        if len(parts) >= 2 and parts[-1].endswith(".md"):
+            return "template"
+        return "other"
+    if sec == "02.discussions":
+        if len(parts) == 2 and parts[1] == "index.md":
+            return "index"
+        if (len(parts) == 2 and parts[1].endswith(".md")) or (
+            len(parts) == 3 and parts[1] == "archived" and parts[2].endswith(".md")
+        ):
+            return "discussion"
+        return "other"
+    if sec == "03.adr":
+        if len(parts) == 2 and parts[1] == "index.md":
+            return "index"
+        if (len(parts) == 2 and parts[1].endswith(".md")) or (
+            len(parts) == 3 and parts[1] == "archived" and parts[2].endswith(".md")
+        ):
+            return "adr"
+        return "other"
+    if sec == "04.tickets":
+        if len(parts) == 2 and parts[1] == "index.md":
+            return "index"
+        sub = parts[2:] if len(parts) >= 2 and parts[1] == "archived" else parts[1:]
+        if len(sub) == 2 and sub[1] == "index.md":
+            return "ticket"
+        if len(sub) == 2 and sub[1] == "plan.md":
+            return "ticket_plan"
+        if len(sub) == 3 and sub[1] == "notes" and sub[2].endswith(".md"):
+            return "ticket_note"
+        if len(sub) == 3 and sub[1] == "review" and sub[2] == "index.md":
+            return "review_index"
+        if len(sub) == 4 and sub[1] == "review" and sub[2] == "findings" and sub[3].endswith(".md"):
+            return "review_finding_ticket"
+        return "other"
+    if sec == "05.runbooks":
+        if len(parts) == 2 and parts[1] == "index.md":
+            return "index"
+        sub = parts[2:] if len(parts) >= 2 and parts[1] == "archived" else parts[1:]
+        if len(sub) == 2 and sub[1] == "runbook.md":
+            return "runbook"
+        if len(sub) >= 3 and sub[1] == "records":
+            rec = sub[3:] if len(sub) >= 4 and sub[2] == "archived" else sub[2:]
+            if len(rec) == 2 and rec[1] == "index.md":
+                return "runbook_record"
+            if len(rec) == 3 and rec[1] == "review" and rec[2] == "index.md":
+                return "review_index"
+            if len(rec) == 4 and rec[1] == "review" and rec[2] == "findings" and rec[3].endswith(".md"):
+                return "review_finding_runbook"
+        return "other"
+    return "other"
+
+
+def is_managed_markdown(
+    file_path: Path,
+    management_root: Path,
+    *,
+    include_templates: bool = False,
+) -> bool:
+    """Return True if file_path is an AIco-managed Markdown logical path under management_root."""
+    kind = classify_managed_markdown(file_path, management_root)
+    if kind == "other":
+        return False
+    if kind == "template":
+        return include_templates
+    return True
 
 
 def detect_record_kind(management_root: Path, file_path: Path) -> str:
@@ -612,9 +711,16 @@ def collect_records(
     """Collect all primary records (discussions, adrs, tickets, runbooks, runbook_records).
 
     A record that cannot be read aborts the collection, or is added to `unreadable` if given.
+    Symlinks at managed directory or markdown paths are never followed.
     """
     mgmt = management_root.resolve()
     records: list[RecordInfo] = []
+
+    def is_real_dir(p: Path) -> bool:
+        return not p.is_symlink() and p.is_dir()
+
+    def is_real_file(p: Path) -> bool:
+        return not p.is_symlink() and p.is_file()
 
     def load(md_path: Path, kind: str, archived: bool, runbook_slug: str | None = None) -> None:
         try:
@@ -624,65 +730,78 @@ def collect_records(
                 raise
             unreadable.append(exc)
 
+    def load_runbook_tree(rb_container: Path, *, archived_rb: bool) -> None:
+        rb_md = rb_container / "runbook.md"
+        if not is_real_file(rb_md):
+            return
+        load(rb_md, "runbook", archived_rb, rb_container.name)
+        rec_root = rb_container / "records"
+        if not is_real_dir(rec_root):
+            return
+        for rd in sorted(rec_root.iterdir()):
+            if is_real_dir(rd) and rd.name != "archived":
+                r_idx = rd / "index.md"
+                if is_real_file(r_idx):
+                    load(r_idx, "runbook_record", archived_rb, rb_container.name)
+        rec_arch = rec_root / "archived"
+        if (archived_rb or include_archived) and is_real_dir(rec_arch):
+            for rd in sorted(rec_arch.iterdir()):
+                if is_real_dir(rd):
+                    r_idx = rd / "index.md"
+                    if is_real_file(r_idx):
+                        load(r_idx, "runbook_record", True, rb_container.name)
+
     # Discussions
     disc_dir = mgmt / "02.discussions"
-    if disc_dir.is_dir():
+    if is_real_dir(disc_dir):
         for p in sorted(disc_dir.glob("*.md")):
-            if p.name != "index.md":
+            if p.name != "index.md" and is_real_file(p):
                 load(p, "discussion", False)
-        if include_archived and (disc_dir / "archived").is_dir():
-            for p in sorted((disc_dir / "archived").glob("*.md")):
-                load(p, "discussion", True)
+        disc_arch = disc_dir / "archived"
+        if include_archived and is_real_dir(disc_arch):
+            for p in sorted(disc_arch.glob("*.md")):
+                if is_real_file(p):
+                    load(p, "discussion", True)
 
     # ADRs
     adr_dir = mgmt / "03.adr"
-    if adr_dir.is_dir():
+    if is_real_dir(adr_dir):
         for p in sorted(adr_dir.glob("*.md")):
-            if p.name != "index.md":
+            if p.name != "index.md" and is_real_file(p):
                 load(p, "adr", False)
-        if include_archived and (adr_dir / "archived").is_dir():
-            for p in sorted((adr_dir / "archived").glob("*.md")):
-                load(p, "adr", True)
+        adr_arch = adr_dir / "archived"
+        if include_archived and is_real_dir(adr_arch):
+            for p in sorted(adr_arch.glob("*.md")):
+                if is_real_file(p):
+                    load(p, "adr", True)
 
     # Tickets
     tkt_dir = mgmt / "04.tickets"
-    if tkt_dir.is_dir():
+    if is_real_dir(tkt_dir):
         for d in sorted(tkt_dir.iterdir()):
-            if d.is_dir() and d.name != "archived" and (d / "index.md").is_file():
-                load(d / "index.md", "ticket", False)
-        if include_archived and (tkt_dir / "archived").is_dir():
-            for d in sorted((tkt_dir / "archived").iterdir()):
-                if d.is_dir() and (d / "index.md").is_file():
-                    load(d / "index.md", "ticket", True)
+            if is_real_dir(d) and d.name != "archived":
+                idx = d / "index.md"
+                if is_real_file(idx):
+                    load(idx, "ticket", False)
+        tkt_arch = tkt_dir / "archived"
+        if include_archived and is_real_dir(tkt_arch):
+            for d in sorted(tkt_arch.iterdir()):
+                if is_real_dir(d):
+                    idx = d / "index.md"
+                    if is_real_file(idx):
+                        load(idx, "ticket", True)
 
     # Runbooks & Runbook records
     rb_dir = mgmt / "05.runbooks"
-    if rb_dir.is_dir():
+    if is_real_dir(rb_dir):
         for d in sorted(rb_dir.iterdir()):
-            if d.is_dir() and d.name != "archived" and (d / "runbook.md").is_file():
-                load(d / "runbook.md", "runbook", False, d.name)
-                rec_root = d / "records"
-                if rec_root.is_dir():
-                    for rd in sorted(rec_root.iterdir()):
-                        if rd.is_dir() and rd.name != "archived" and (rd / "index.md").is_file():
-                            load(rd / "index.md", "runbook_record", False, d.name)
-                    if include_archived and (rec_root / "archived").is_dir():
-                        for rd in sorted((rec_root / "archived").iterdir()):
-                            if rd.is_dir() and (rd / "index.md").is_file():
-                                load(rd / "index.md", "runbook_record", True, d.name)
-        if include_archived and (rb_dir / "archived").is_dir():
-            for d in sorted((rb_dir / "archived").iterdir()):
-                if d.is_dir() and (d / "runbook.md").is_file():
-                    load(d / "runbook.md", "runbook", True, d.name)
-                    rec_root = d / "records"
-                    if rec_root.is_dir():
-                        for rd in sorted(rec_root.iterdir()):
-                            if rd.is_dir() and rd.name != "archived" and (rd / "index.md").is_file():
-                                load(rd / "index.md", "runbook_record", True, d.name)
-                        if (rec_root / "archived").is_dir():
-                            for rd in sorted((rec_root / "archived").iterdir()):
-                                if rd.is_dir() and (rd / "index.md").is_file():
-                                    load(rd / "index.md", "runbook_record", True, d.name)
+            if is_real_dir(d) and d.name != "archived":
+                load_runbook_tree(d, archived_rb=False)
+        rb_arch = rb_dir / "archived"
+        if include_archived and is_real_dir(rb_arch):
+            for d in sorted(rb_arch.iterdir()):
+                if is_real_dir(d):
+                    load_runbook_tree(d, archived_rb=True)
 
     return records
 
@@ -755,12 +874,19 @@ def collect_review_findings(
     unreadable: list[UnreadableFileError] | None = None,
 ) -> list[RecordInfo]:
     """Load all review findings under <target_dir>/review/findings/ (unreadable: see collect_records)."""
-    findings_dir = target_dir / "review" / "findings"
-    if not findings_dir.is_dir():
+    if target_dir.is_symlink() or not target_dir.is_dir():
+        return []
+    review_dir = target_dir / "review"
+    if review_dir.is_symlink() or not review_dir.is_dir():
+        return []
+    findings_dir = review_dir / "findings"
+    if findings_dir.is_symlink() or not findings_dir.is_dir():
         return []
     kind = "review_finding_ticket" if is_ticket else "review_finding_runbook"
     items: list[RecordInfo] = []
     for p in sorted(findings_dir.glob("*.md")):
+        if p.is_symlink() or not p.is_file():
+            continue
         try:
             data, body = read_frontmatter(p)
         except UnreadableFileError as exc:

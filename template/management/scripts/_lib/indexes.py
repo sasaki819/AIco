@@ -494,45 +494,36 @@ def rebuild_indexes(
             _rec(p, _update_index_file(p, [("list", listing)], dry_run=dry_run))
 
     if scope in ("all", "reviews"):
+        def _sync_review_index(rec: RecordInfo) -> None:
+            rev_dir = rec.container_path / "review"
+            rev_idx = rev_dir / "index.md"
+            if rev_dir.is_symlink() or not rev_dir.is_dir():
+                return
+            if rev_idx.is_symlink() or not rev_idx.is_file():
+                return
+            _rec(
+                rev_idx,
+                _update_index_file(
+                    rev_idx,
+                    [
+                        (
+                            "findings",
+                            render_review_findings(
+                                rec.container_path, is_ticket=(rec.kind == "ticket")
+                            ),
+                        )
+                    ],
+                    dry_run=dry_run,
+                ),
+            )
+
         if target:
             rec = resolve_target(ctx, target, allowed_kinds=("ticket", "runbook_record"))
-            rev_idx = rec.container_path / "review" / "index.md"
-            if rev_idx.is_file():
-                _rec(
-                    rev_idx,
-                    _update_index_file(
-                        rev_idx,
-                        [
-                            (
-                                "findings",
-                                render_review_findings(
-                                    rec.container_path, is_ticket=(rec.kind == "ticket")
-                                ),
-                            )
-                        ],
-                        dry_run=dry_run,
-                    ),
-                )
+            _sync_review_index(rec)
         else:
             for rec in records:
                 if rec.kind in ("ticket", "runbook_record"):
-                    rev_idx = rec.container_path / "review" / "index.md"
-                    if rev_idx.is_file():
-                        _rec(
-                            rev_idx,
-                            _update_index_file(
-                                rev_idx,
-                                [
-                                    (
-                                        "findings",
-                                        render_review_findings(
-                                            rec.container_path, is_ticket=(rec.kind == "ticket")
-                                        ),
-                                    )
-                                ],
-                                dry_run=dry_run,
-                            ),
-                        )
+                    _sync_review_index(rec)
 
     return changed
 
@@ -584,8 +575,9 @@ def check_index_freshness(
         r for r in records if r.kind == "ticket" and r.data.get("branch") == resolved_target
     ]
     for t in matching:
-        rev_idx = t.container_path / "review" / "index.md"
-        if rev_idx.is_file():
+        rev_dir = t.container_path / "review"
+        rev_idx = rev_dir / "index.md"
+        if not rev_dir.is_symlink() and rev_dir.is_dir() and not rev_idx.is_symlink() and rev_idx.is_file():
             stale.extend(
                 rebuild_indexes(
                     ctx,

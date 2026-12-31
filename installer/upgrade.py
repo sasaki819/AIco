@@ -30,6 +30,8 @@ from urllib.request import url2pathname
 sys.dont_write_bytecode = True
 
 AICO_VERSION = "0.5.1"
+LAST_CUSTOM_SKILL_SYNC_VERSION = (0, 5, 1)
+CUSTOM_SKILL_SYNC_TARGETS = (".claude/skills", ".github/skills")
 DEFAULT_SOURCE_REPO = "https://github.com/sasaki819/AIco.git"
 # Kept in step with _lib/manifest.py, which this standalone script cannot import
 INTEGRATION_POLICIES = ("local-update", "pr-only")
@@ -67,7 +69,9 @@ ENCODING_FIX = "UTF-8（BOM なし）・LF で保存し直すか、Git の履歴
 
 
 class UpgradeError(Exception):
-    pass
+    def __init__(self, *args: object, warnings: list[str] | None = None) -> None:
+        super().__init__(*args)
+        self.warnings: list[str] = list(warnings) if warnings else []
 
 
 def _configure_stdio() -> None:
@@ -1157,6 +1161,52 @@ def _eval_migration_hook(mig_name: str, hook_name: str, fn: Any, mctx: dict[str,
     return res
 
 
+def _collect_custom_skill_copy_warnings(repo_root: Path) -> list[str]:
+    """Detect pre-existing non-aico skill directory copies across .agents/skills and target skill roots."""
+    src_root = repo_root / ".agents" / "skills"
+    if not src_root.is_dir() or src_root.is_symlink():
+        return []
+    try:
+        src_skills = {
+            entry.name
+            for entry in src_root.iterdir()
+            if not entry.name.startswith("aico-") and entry.is_dir() and not entry.is_symlink()
+        }
+    except OSError:
+        return []
+    if not src_skills:
+        return []
+
+    copies_by_skill: dict[str, list[str]] = {}
+    for target_rel in CUSTOM_SKILL_SYNC_TARGETS:
+        target_root = repo_root / target_rel
+        if not target_root.is_dir() or target_root.is_symlink():
+            continue
+        try:
+            target_entries = sorted(target_root.iterdir(), key=lambda p: p.name)
+        except OSError:
+            continue
+        for entry in target_entries:
+            if (
+                entry.name in src_skills
+                and not entry.name.startswith("aico-")
+                and entry.is_dir()
+                and not entry.is_symlink()
+            ):
+                copies_by_skill.setdefault(entry.name, []).append(f"{target_rel}/{entry.name}")
+
+    warnings: list[str] = []
+    for skill_name in sorted(copies_by_skill):
+        copies = ", ".join(copies_by_skill[skill_name])
+        warnings.append(
+            f"独自スキル '{skill_name}' の既存コピーが残存しています（{copies}）。"
+            "今後のアップデートでは非 aico-* スキルは自動同期されません。"
+            "既存コピーは自動削除していないため、手動管理・不要コピーの削除・"
+            ".agents/skills へのシンボリックリンク化など、各自の管理方針を決めて対応してください。"
+        )
+    return warnings
+
+
 def _run_upgrade(
     *,
     repo_root: Path,
@@ -1324,6 +1374,9 @@ def _run_upgrade(
         if ga_marker_errs:
             raise UpgradeError(f".gitattributes の AIco マーカーが破損しています: {'; '.join(ga_marker_errs)}")
 
+    if cur_t <= LAST_CUSTOM_SKILL_SYNC_VERSION < tgt_t:
+        warnings.extend(_collect_custom_skill_copy_warnings(repo_root))
+
     # Step 2: Safely replace AIco-owned areas
     # 2a. AGENTS.md marker-only replacement
     agents_dst = repo_root / "AGENTS.md"
@@ -1462,7 +1515,8 @@ def _run_upgrade(
             cur_opt = updated_manifest["optional_skills"]
             if not isinstance(cur_opt, dict):
                 raise UpgradeError(
-                    f"導入先の optional_skills はオブジェクト（dict）である必要があります: {type(cur_opt).__name__}"
+                    f"導入先の optional_skills はオブジェクト（dict）である必要があります: {type(cur_opt).__name__}",
+                    warnings=warnings,
                 )
             merged_opt: dict[str, Any] = {}
             for k, default_v in tpl_opt_cfg.items():
@@ -1491,13 +1545,18 @@ def _run_upgrade(
             check=False,
         )
         if sync_proc.returncode != 0:
-            raise UpgradeError(f"ステップ4 (sync_agents.py) に失敗しました: {sync_proc.stdout}{sync_proc.stderr}")
+            raise UpgradeError(
+                f"ステップ4 (sync_agents.py) に失敗しました: {sync_proc.stdout}{sync_proc.stderr}",
+                warnings=warnings,
+            )
         try:
             sp = json.loads(sync_proc.stdout)
             for cf in sp.get("changed_files", []):
                 if cf not in changed:
                     changed.append(cf)
-            warnings.extend(sp.get("warnings", []))
+            for w in sp.get("warnings", []):
+                if w not in warnings:
+                    warnings.append(w)
         except json.JSONDecodeError:
             pass
 
@@ -1512,7 +1571,10 @@ def _run_upgrade(
             check=False,
         )
         if idx_proc.returncode != 0:
-            raise UpgradeError(f"ステップ4 (rebuild_indexes.py) に失敗しました: {idx_proc.stdout}{idx_proc.stderr}")
+            raise UpgradeError(
+                f"ステップ4 (rebuild_indexes.py) に失敗しました: {idx_proc.stdout}{idx_proc.stderr}",
+                warnings=warnings,
+            )
         try:
             ip = json.loads(idx_proc.stdout)
             for cf in ip.get("changed_files", []):
@@ -1553,7 +1615,7 @@ def _run_upgrade(
                 f"{e} -> {remediations[e]}" if e in remediations else e for e in (doc_payload or {}).get("errors", [])
             ]
             detail = "\n- ".join(doc_errs) if doc_errs else (doc_proc.stdout + doc_proc.stderr).strip()
-            raise UpgradeError(f"ステップ5 (doctor.py) でエラーを検出しました:\n- {detail}")
+            raise UpgradeError(f"ステップ5 (doctor.py) でエラーを検出しました:\n- {detail}", warnings=warnings)
 
         if doc_payload is not None:
             doctor_summary = doc_data.get("summary")
@@ -1682,11 +1744,17 @@ def main() -> int:
         )
 
     except UpgradeError as exc:
+        err_lines = [f"ERROR: {exc}"]
+        if exc.warnings:
+            err_lines.append(f"警告（{len(exc.warnings)}件）:")
+            for w in exc.warnings:
+                err_lines.append(f"  - {w}")
         return _emit(
             as_json=args.as_json,
             pretty=args.pretty,
             status="error",
-            text=f"ERROR: {exc}",
+            text="\n".join(err_lines),
+            warnings=exc.warnings or None,
             errors=[str(exc)],
             exit_code=EXIT_ERROR,
         )

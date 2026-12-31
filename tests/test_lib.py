@@ -407,6 +407,51 @@ class TestMarkdownLinks(unittest.TestCase):
             self.assertIn("../04.tickets/archived/t1/index.md", by_internal[False].new_content)
             self.assertIn("../../../02.discussions/d1.md", by_internal[True].new_content)
 
+    def test_plan_link_rewrites_ignores_arbitrary_areas_and_symlinks_but_rejects_unreadable_managed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            mgmt = base / "repo" / "management"
+            disc = mgmt / "02.discussions" / "d1.md"
+            tkt_dir = mgmt / "04.tickets" / "t1"
+            tkt_idx = tkt_dir / "index.md"
+            tkt_art = tkt_dir / "artifacts" / "evidence.md"
+            tkt_art_bad = tkt_dir / "artifacts" / "non_utf8.md"
+            custom_ref = mgmt / "custom" / "note.md"
+            custom_bad = mgmt / "custom" / "bad.md"
+            rb_att = mgmt / "05.runbooks" / "rb1" / "records" / "r1" / "attachment.md"
+            for p in (disc, tkt_idx, tkt_art, tkt_art_bad, custom_ref, custom_bad, rb_att):
+                p.parent.mkdir(parents=True, exist_ok=True)
+
+            disc.write_text("# D1\n\nSee [tkt](../04.tickets/t1/index.md)\n", encoding="utf-8", newline="\n")
+            tkt_idx.write_text("# T1\n\nSee [disc](../../02.discussions/d1.md)\n", encoding="utf-8", newline="\n")
+            tkt_art.write_text("# Ev\n\nSee [disc](../../../02.discussions/d1.md)\n", encoding="utf-8", newline="\n")
+            tkt_art_bad.write_bytes(b"\x82\xa0non-utf8\n")
+            custom_ref.write_text("# Custom\n\nSee [tkt](../04.tickets/t1/index.md)\n", encoding="utf-8", newline="\n")
+            custom_bad.write_bytes(b"\xff\xfeinvalid\n")
+            rb_att.write_bytes(b"\x82\xa0rb-non-utf8\n")
+
+            new_tkt_dir = mgmt / "04.tickets" / "archived" / "t1"
+            plans = markdown_links.plan_link_rewrites_for_move(mgmt, tkt_dir, new_tkt_dir)
+            rewritten_paths = {p.file_path for p in plans}
+            self.assertEqual(rewritten_paths, {disc, new_tkt_dir / "index.md"})
+            self.assertEqual(tkt_art.read_text(encoding="utf-8"), "# Ev\n\nSee [disc](../../../02.discussions/d1.md)\n")
+            self.assertEqual(custom_ref.read_text(encoding="utf-8"), "# Custom\n\nSee [tkt](../04.tickets/t1/index.md)\n")
+
+            # Managed record with non-UTF-8 must still fail closed
+            disc_bad = mgmt / "02.discussions" / "d_bad.md"
+            disc_bad.write_bytes(b"\x82\xa0bad\n")
+            with self.assertRaises(fs.UnreadableFileError):
+                markdown_links.plan_link_rewrites_for_move(mgmt, tkt_dir, new_tkt_dir)
+            disc_bad.unlink()
+
+            # Symlink at managed path or in arbitrary area pointing to managed file is ignored (no duplicate plan)
+            art_link = tkt_dir / "artifacts" / "link_to_disc.md"
+            managed_link = mgmt / "02.discussions" / "d_link.md"
+            create_symlink_or_skip(self, art_link, disc)
+            create_symlink_or_skip(self, managed_link, disc)
+            plans_with_links = markdown_links.plan_link_rewrites_for_move(mgmt, tkt_dir, new_tkt_dir)
+            self.assertEqual({p.file_path for p in plans_with_links}, {disc, new_tkt_dir / "index.md"})
+
 
 class TestValidation(unittest.TestCase):
     def test_3axis_validation(self) -> None:
@@ -496,6 +541,100 @@ class TestValidation(unittest.TestCase):
             )[0],
             "none",
         )
+
+    def test_classify_and_is_managed_markdown_logical_boundary(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            mgmt = base / "repo" / "management"
+            mgmt.mkdir(parents=True)
+
+            managed_cases = [
+                ("index.md", "index", True, True),
+                ("01.manual/01.getting-started.md", "manual", True, True),
+                ("01.manual/sub/guide.md", "manual", True, True),
+                ("templates/tickets/index.md", "template", False, True),
+                ("templates/optional-skills/aico-archive.md", "template", False, True),
+                ("02.discussions/index.md", "index", True, True),
+                ("02.discussions/d1.md", "discussion", True, True),
+                ("02.discussions/archived/d1.md", "discussion", True, True),
+                ("03.adr/index.md", "index", True, True),
+                ("03.adr/a1.md", "adr", True, True),
+                ("03.adr/archived/a1.md", "adr", True, True),
+                ("04.tickets/index.md", "index", True, True),
+                ("04.tickets/t1/index.md", "ticket", True, True),
+                ("04.tickets/t1/plan.md", "ticket_plan", True, True),
+                ("04.tickets/t1/notes/001.md", "ticket_note", True, True),
+                ("04.tickets/t1/review/index.md", "review_index", True, True),
+                ("04.tickets/t1/review/findings/001.md", "review_finding_ticket", True, True),
+                ("04.tickets/archived/t1/index.md", "ticket", True, True),
+                ("04.tickets/archived/t1/plan.md", "ticket_plan", True, True),
+                ("04.tickets/archived/t1/notes/001.md", "ticket_note", True, True),
+                ("04.tickets/archived/t1/review/index.md", "review_index", True, True),
+                ("04.tickets/archived/t1/review/findings/001.md", "review_finding_ticket", True, True),
+                ("05.runbooks/index.md", "index", True, True),
+                ("05.runbooks/rb1/runbook.md", "runbook", True, True),
+                ("05.runbooks/rb1/records/r1/index.md", "runbook_record", True, True),
+                ("05.runbooks/rb1/records/r1/review/index.md", "review_index", True, True),
+                ("05.runbooks/rb1/records/r1/review/findings/001.md", "review_finding_runbook", True, True),
+                ("05.runbooks/archived/rb1/runbook.md", "runbook", True, True),
+                ("05.runbooks/archived/rb1/records/archived/r1/index.md", "runbook_record", True, True),
+                ("05.runbooks/archived/rb1/records/archived/r1/review/index.md", "review_index", True, True),
+                (
+                    "05.runbooks/archived/rb1/records/archived/r1/review/findings/001.md",
+                    "review_finding_runbook",
+                    True,
+                    True,
+                ),
+            ]
+            for rel, expected_kind, inc_false, inc_true in managed_cases:
+                p = mgmt / rel
+                self.assertEqual(validation.classify_managed_markdown(p, mgmt), expected_kind, rel)
+                self.assertEqual(validation.is_managed_markdown(p, mgmt, include_templates=False), inc_false, rel)
+                self.assertEqual(validation.is_managed_markdown(p, mgmt, include_templates=True), inc_true, rel)
+
+            unmanaged_rels = [
+                "custom/note.md",
+                "custom/skills/aico-review.md",
+                "custom/04.tickets/t1/index.md",
+                "04.tickets/t1/artifacts/report.md",
+                "04.tickets/archived/t1/artifacts/sub/report.md",
+                "04.tickets/t1/extra.md",
+                "04.tickets/t1/review/extra.md",
+                "05.runbooks/rb1/notes.md",
+                "05.runbooks/rb1/records/r1/evidence.md",
+                "05.runbooks/rb1/records/r1/attachments/log.md",
+                "02.discussions/sub/d1.md",
+                "03.adr/sub/a1.md",
+                "extra/doc.md",
+                "01.manual/readme.txt",
+            ]
+            for rel in unmanaged_rels:
+                p = mgmt / rel
+                self.assertEqual(validation.classify_managed_markdown(p, mgmt), "other", rel)
+                self.assertFalse(validation.is_managed_markdown(p, mgmt, include_templates=False), rel)
+                self.assertFalse(validation.is_managed_markdown(p, mgmt, include_templates=True), rel)
+
+            # Outside management_root -> "other"
+            outside = base / "outside.md"
+            self.assertEqual(validation.classify_managed_markdown(outside, mgmt), "other")
+
+            # Symlink inside arbitrary area pointing to managed record must remain "other" (no resolve())
+            managed_target = mgmt / "02.discussions" / "d1.md"
+            managed_target.parent.mkdir(parents=True)
+            managed_target.write_text("# D1\n", encoding="utf-8", newline="\n")
+            art_dir = mgmt / "04.tickets" / "t1" / "artifacts"
+            art_dir.mkdir(parents=True)
+            art_link = art_dir / "link.md"
+            create_symlink_or_skip(self, art_link, managed_target)
+            self.assertEqual(validation.classify_managed_markdown(art_link, mgmt), "other")
+            self.assertFalse(validation.is_managed_markdown(art_link, mgmt, include_templates=True))
+
+            # Symlink at managed logical path pointing outside must keep its managed kind
+            managed_link = mgmt / "02.discussions" / "ext.md"
+            outside.write_text("# Out\n", encoding="utf-8", newline="\n")
+            create_symlink_or_skip(self, managed_link, outside)
+            self.assertEqual(validation.classify_managed_markdown(managed_link, mgmt), "discussion")
+            self.assertTrue(validation.is_managed_markdown(managed_link, mgmt, include_templates=False))
 
 
 class TestAgentsSyncRenderers(unittest.TestCase):
@@ -963,6 +1102,248 @@ class TestAgentsSyncRenderers(unittest.TestCase):
             self.assertIn("aico-feedback/broken.md", joined)
             self.assertIn("リポジトリ外", joined)
             self.assertIn("破損シンボリックリンク", joined)
+
+    def test_iter_skill_files_limited_to_aico_real_dirs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            src_skills = base / "repo" / ".agents" / "skills"
+            (src_skills / "aico-core" / "references").mkdir(parents=True)
+            (src_skills / "aico-core" / "__pycache__").mkdir(parents=True)
+            (src_skills / "aico-core" / "SKILL.md").write_text("# core\n", encoding="utf-8", newline="\n")
+            (src_skills / "aico-core" / "references" / "ref.md").write_text("# ref\n", encoding="utf-8", newline="\n")
+            (src_skills / "aico-core" / "__pycache__" / "x.pyc").write_bytes(b"pyc")
+            (src_skills / "aico-core" / "x.pyc").write_bytes(b"pyc")
+
+            # Non-aico custom skills (binary PNG, Shift_JIS, scripts/, complex YAML, broken SKILL.md) & stray SKILL.md
+            own = src_skills / "my-custom"
+            (own / "scripts").mkdir(parents=True)
+            (own / "SKILL.md").write_bytes(b"\x82\xa0broken\n")
+            (own / "icon.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+            (own / "sjis.txt").write_bytes("日本語\n".encode("cp932"))
+            (own / "scripts" / "run.sh").write_text("echo 1\n", encoding="utf-8", newline="\n")
+            (src_skills / "SKILL.md").write_text("# stray\n", encoding="utf-8", newline="\n")
+
+            ext_dir = base / "ext_aico"
+            ext_dir.mkdir()
+            (ext_dir / "SKILL.md").write_text("# ext\n", encoding="utf-8", newline="\n")
+            create_symlink_or_skip(self, src_skills / "aico-linked", ext_dir)
+            create_symlink_or_skip(self, src_skills / "aico-core" / "link.md", ext_dir / "SKILL.md")
+
+            rels = [p.relative_to(src_skills).as_posix() for p in agents_sync.iter_skill_files(src_skills)]
+            self.assertEqual(rels, ["aico-core/SKILL.md", "aico-core/references/ref.md"])
+
+    def test_sync_skill_non_interference_unreadable_and_target_root_guards(self) -> None:
+        from _lib.manifest import AicoContext
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = base / "repo"
+            mgmt = repo / "management"
+            opt_dir = mgmt / "templates" / "optional-skills"
+            opt_dir.mkdir(parents=True)
+            for name in agents_sync.OPTIONAL_SKILLS:
+                (opt_dir / f"{name}.md").write_text(
+                    f"---\nname: {name}\ndescription: {name}\n---\n\n# {name}\n",
+                    encoding="utf-8",
+                    newline="\n",
+                )
+
+            src_skills = repo / ".agents" / "skills"
+            # Core skill + unreadable disabled optional leftover + unreadable orphan inside enabled optional
+            (src_skills / "aico-review").mkdir(parents=True)
+            (src_skills / "aico-review" / "SKILL.md").write_text(
+                "---\nname: aico-review\ndescription: review\n---\n\n# aico-review\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            (src_skills / "aico-archive").mkdir(parents=True)
+            (src_skills / "aico-archive" / "SKILL.md").write_bytes(b"\xff\xfeunreadable-disabled")
+            (src_skills / "aico-feedback").mkdir(parents=True)
+            (src_skills / "aico-feedback" / "SKILL.md").write_text(
+                "---\nname: aico-feedback\ndescription: fb\n---\n\n# aico-feedback\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            (src_skills / "aico-feedback" / "orphan_bad.md").write_bytes(b"\x82\xa0orphan")
+
+            # Non-aico custom skills in source AND target
+            (src_skills / "my-custom" / "scripts").mkdir(parents=True)
+            (src_skills / "my-custom" / "SKILL.md").write_bytes(b"\x82\xa0bad\n")
+            (src_skills / "my-custom" / "icon.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+            (src_skills / "my-custom" / "scripts" / "tool.py").write_text("print(1)\n", encoding="utf-8", newline="\n")
+            (repo / ".claude" / "skills" / "dst-custom").mkdir(parents=True)
+            (repo / ".claude" / "skills" / "dst-custom" / "SKILL.md").write_text("keep\n", encoding="utf-8", newline="\n")
+            (repo / ".claude" / "skills" / "aico-orphan").mkdir(parents=True)
+            (repo / ".claude" / "skills" / "aico-orphan" / "SKILL.md").write_text("old\n", encoding="utf-8", newline="\n")
+            (repo / ".claude" / "skills" / "aico-file").write_text("old\n", encoding="utf-8", newline="\n")
+            create_symlink_or_skip(self, repo / ".claude" / "skills" / "aico-broken", repo / "missing")
+
+            opt_cfg = {name: (name != "aico-archive") for name in agents_sync.OPTIONAL_SKILLS}
+            ctx = AicoContext(
+                repo_root=repo,
+                management_root=mgmt,
+                manifest_path=mgmt / "aico-manifest.json",
+                manifest={"tools": ["claude", "copilot"], "optional_skills": opt_cfg},
+            )
+
+            plan = agents_sync.plan_sync(ctx, only="skills", collect_errors=True)
+            self.assertEqual(plan.errors, [], plan.errors)
+            self.assertEqual(plan.skill_md_errors, [], plan.skill_md_errors)
+            agents_sync.apply_sync(ctx, only="skills", plan=plan)
+
+            self.assertFalse((src_skills / "aico-archive").exists())
+            self.assertFalse((src_skills / "aico-feedback" / "orphan_bad.md").exists())
+            self.assertFalse((repo / ".claude" / "skills" / "aico-orphan").exists())
+            self.assertFalse((repo / ".claude" / "skills" / "aico-file").exists())
+            self.assertFalse((repo / ".claude" / "skills" / "aico-broken").is_symlink())
+            self.assertFalse((repo / ".claude" / "skills" / "my-custom").exists())
+            self.assertFalse((repo / ".github" / "skills" / "my-custom").exists())
+            self.assertTrue((repo / ".claude" / "skills" / "dst-custom" / "SKILL.md").is_file())
+            self.assertTrue((repo / ".claude" / "skills" / "aico-review" / "SKILL.md").is_file())
+
+            # Target root as regular file -> fail-closed when enabled, preserved when disabled
+            gh_skills = repo / ".github" / "skills"
+            shutil.rmtree(gh_skills)
+            gh_skills.write_text("user-file\n", encoding="utf-8", newline="\n")
+            plan_file = agents_sync.plan_sync(ctx, only="skills", collect_errors=True)
+            self.assertTrue(any(".github/skills" in e for e in plan_file.errors), plan_file.errors)
+            with self.assertRaises(AicoError):
+                agents_sync.plan_sync(ctx, only="skills", collect_errors=False)
+            self.assertEqual(gh_skills.read_text(encoding="utf-8"), "user-file\n")
+
+            ctx_no_gh = dataclasses.replace(ctx, manifest={"tools": ["claude"], "optional_skills": opt_cfg})
+            plan_no_gh = agents_sync.plan_sync(ctx_no_gh, only="skills", collect_errors=False)
+            self.assertEqual(plan_no_gh.errors, [])
+            agents_sync.apply_sync(ctx_no_gh, only="skills", plan=plan_no_gh)
+            self.assertEqual(gh_skills.read_text(encoding="utf-8"), "user-file\n")
+
+            # Target root as symlink -> fail-closed when enabled, preserved when disabled
+            ext_skills = base / "ext_skills"
+            ext_skills.mkdir()
+            (ext_skills / "keep.txt").write_text("keep\n", encoding="utf-8", newline="\n")
+            gh_skills.unlink()
+            create_symlink_or_skip(self, gh_skills, ext_skills)
+            plan_sym = agents_sync.plan_sync(ctx, only="skills", collect_errors=True)
+            self.assertTrue(any(".github/skills" in e for e in plan_sym.errors), plan_sym.errors)
+            with self.assertRaises(AicoError):
+                agents_sync.plan_sync(ctx, only="skills", collect_errors=False)
+            self.assertTrue(gh_skills.is_symlink())
+            self.assertTrue((ext_skills / "keep.txt").is_file())
+
+            agents_sync.apply_sync(ctx_no_gh, only="skills")
+            self.assertTrue(gh_skills.is_symlink())
+            self.assertTrue((ext_skills / "keep.txt").is_file())
+
+    def test_sync_skill_tool_disable_cleans_only_aico_and_preserves_custom_and_empty_roots(self) -> None:
+        from _lib.manifest import AicoContext
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = base / "repo"
+            mgmt = repo / "management"
+            opt_dir = mgmt / "templates" / "optional-skills"
+            opt_dir.mkdir(parents=True)
+            for name in agents_sync.OPTIONAL_SKILLS:
+                (opt_dir / f"{name}.md").write_text(
+                    f"---\nname: {name}\ndescription: {name}\n---\n\n# {name}\n",
+                    encoding="utf-8",
+                    newline="\n",
+                )
+            (repo / ".agents" / "skills" / "aico-review").mkdir(parents=True)
+            (repo / ".agents" / "skills" / "aico-review" / "SKILL.md").write_text(
+                "---\nname: aico-review\ndescription: review\n---\n\n# aico-review\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+
+            # Case 1: claude has custom skill + aico-* -> only aico-* removed, .claude/skills/ kept
+            (repo / ".claude" / "skills" / "my-own").mkdir(parents=True)
+            (repo / ".claude" / "skills" / "my-own" / "SKILL.md").write_text("# own\n", encoding="utf-8", newline="\n")
+            (repo / ".claude" / "skills" / "aico-review").mkdir(parents=True)
+            (repo / ".claude" / "skills" / "aico-review" / "SKILL.md").write_text("old\n", encoding="utf-8", newline="\n")
+
+            # Case 2: copilot has only empty .github/skills (no aico-*) -> empty dir untouched
+            (repo / ".github" / "skills").mkdir(parents=True)
+
+            ctx = AicoContext(
+                repo_root=repo,
+                management_root=mgmt,
+                manifest_path=mgmt / "aico-manifest.json",
+                manifest={"tools": ["codex"], "optional_skills": {n: False for n in agents_sync.OPTIONAL_SKILLS}},
+            )
+            agents_sync.apply_sync(ctx, only="skills")
+            self.assertFalse((repo / ".claude" / "skills" / "aico-review").exists())
+            self.assertTrue((repo / ".claude" / "skills" / "my-own" / "SKILL.md").is_file())
+            self.assertTrue((repo / ".github" / "skills").is_dir())
+
+            # Case 3: claude has ONLY aico-* -> removing aico-* empties .claude/skills and cleans it up
+            shutil.rmtree(repo / ".claude" / "skills" / "my-own")
+            (repo / ".claude" / "skills" / "aico-review").mkdir(parents=True)
+            (repo / ".claude" / "skills" / "aico-review" / "SKILL.md").write_text("old\n", encoding="utf-8", newline="\n")
+            agents_sync.apply_sync(ctx, only="skills")
+            self.assertFalse((repo / ".claude" / "skills").exists())
+
+    def test_core_skill_md_symlink_guard_and_nested_skill_md_error_routing(self) -> None:
+        from _lib.manifest import AicoContext
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = base / "repo"
+            mgmt = repo / "management"
+            opt_dir = mgmt / "templates" / "optional-skills"
+            opt_dir.mkdir(parents=True)
+            for name in agents_sync.OPTIONAL_SKILLS:
+                (opt_dir / f"{name}.md").write_text(
+                    f"---\nname: {name}\ndescription: {name}\n---\n\n# {name}\n",
+                    encoding="utf-8",
+                    newline="\n",
+                )
+
+            core_dir = repo / ".agents" / "skills" / "aico-core"
+            (core_dir / "references").mkdir(parents=True)
+            (core_dir / "sub" / "deep").mkdir(parents=True)
+            (core_dir / "SKILL.md").write_text(
+                "---\nname: aico-core\ndescription: core\n---\n\n# aico-core\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            (core_dir / "references" / "bad.md").write_bytes(b"\x82\xa0bad-ref\n")
+            (core_dir / "sub" / "deep" / "SKILL.md").write_bytes(b"\x82\xa0bad-nested\n")
+
+            top_bad = repo / ".agents" / "skills" / "aico-topbad"
+            top_bad.mkdir(parents=True)
+            (top_bad / "SKILL.md").write_bytes(b"\x82\xa0bad-top\n")
+
+            ctx = AicoContext(
+                repo_root=repo,
+                management_root=mgmt,
+                manifest_path=mgmt / "aico-manifest.json",
+                manifest={"tools": ["claude"], "optional_skills": {n: False for n in agents_sync.OPTIONAL_SKILLS}},
+            )
+            plan = agents_sync.plan_sync(ctx, only="skills", collect_errors=True)
+            # Only top-level aico-*/SKILL.md goes to skill_md_errors; aux & nested SKILL.md go to plan.errors without duplication
+            self.assertEqual([p for p, _ in plan.skill_md_errors], [".agents/skills/aico-topbad/SKILL.md"])
+            self.assertEqual(len(plan.errors), 2, plan.errors)
+            self.assertTrue(any(".agents/skills/aico-core/references/bad.md" in e for e in plan.errors), plan.errors)
+            self.assertTrue(any(".agents/skills/aico-core/sub/deep/SKILL.md" in e for e in plan.errors), plan.errors)
+
+            # Core SKILL.md symlink: detected, not followed, not overwritten by apply_sync
+            target_outside = base / "outside_skill.md"
+            target_outside.write_text("# Keep untouched\n", encoding="utf-8", newline="\n")
+            (core_dir / "SKILL.md").unlink()
+            create_symlink_or_skip(self, core_dir / "SKILL.md", target_outside)
+            (mgmt / "custom" / "skills").mkdir(parents=True)
+            (mgmt / "custom" / "skills" / "aico-core.md").write_text(
+                "<!-- AICO:OVERRIDE:BEGIN -->\noverride\n<!-- AICO:OVERRIDE:END -->\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            plan_sym = agents_sync.plan_sync(ctx, only="skills", collect_errors=True)
+            self.assertIn(".agents/skills/aico-core/SKILL.md", [p for p, _ in plan_sym.skill_md_errors])
+            self.assertNotIn(core_dir / "SKILL.md", [p for p, _ in plan_sym.writes])
+            agents_sync.apply_sync(ctx, only="skills", plan=plan_sym)
+            self.assertTrue((core_dir / "SKILL.md").is_symlink())
+            self.assertEqual(target_outside.read_text(encoding="utf-8"), "# Keep untouched\n")
 
 
 class TestCliEmitResult(unittest.TestCase):
