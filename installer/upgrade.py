@@ -46,6 +46,8 @@ AUTO_BEGIN_RE = re.compile(r"^[ \t]*<!-- AICO:AUTO:BEGIN:([^>\s]+) -->[ \t]*$")
 AUTO_END_RE = re.compile(r"^[ \t]*<!-- AICO:AUTO:END:([^>\s]+) -->[ \t]*$")
 OVERRIDE_BEGIN_RE = re.compile(r"^[ \t]*<!-- AICO:OVERRIDE:BEGIN -->[ \t]*$")
 OVERRIDE_END_RE = re.compile(r"^[ \t]*<!-- AICO:OVERRIDE:END -->[ \t]*$")
+SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+STRICT_EOL_RE = re.compile(r"\r\n|\n|\r")
 SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -521,7 +523,10 @@ def _write_text_atomic(
     dry_run: bool,
     executable: bool = False,
     eol: str = "\n",
+    preserve_eol: bool = False,
 ) -> bool:
+    if preserve_eol:
+        return _write_bytes_atomic(path, text.encode("utf-8"), dry_run=dry_run, executable=executable)
     normalized = text.replace("\r\n", "\n").replace("\r", "\n")
     if eol != "\n":
         normalized = normalized.replace("\n", eol)
@@ -600,30 +605,89 @@ def _find_target_manifest(repo_root: Path, mgmt_root_arg: str | None) -> Path:
     raise UpgradeError("導入先の aico-manifest.json が見つかりません")
 
 
-def _extract_managed_block(text: str) -> str:
-    norm = text.replace("\r\n", "\n")
-    begins = list(re.finditer(r"^[ \t]*<!-- AICO:BEGIN -->[ \t]*$", norm, flags=re.MULTILINE))
-    ends = list(re.finditer(r"^[ \t]*<!-- AICO:END -->[ \t]*$", norm, flags=re.MULTILINE))
-    if len(begins) != 1 or len(ends) != 1 or begins[0].start() >= ends[0].start():
+def _split_lines_strict(text: str) -> list[tuple[str, str]]:
+    """Split text strictly on CRLF, LF, or CR, returning (line_body, eol) pairs."""
+    if not text:
+        return []
+    lines: list[tuple[str, str]] = []
+    pos = 0
+    for m in STRICT_EOL_RE.finditer(text):
+        lines.append((text[pos : m.start()], m.group(0)))
+        pos = m.end()
+    if pos < len(text):
+        lines.append((text[pos:], ""))
+    return lines
+
+
+def _detect_insert_eol(lines: list[tuple[str, str]]) -> str:
+    """Return '\\r\\n' only when outer lines use CRLF exclusively; otherwise '\\n'."""
+    eols = {eol for _, eol in lines if eol}
+    return "\r\n" if eols == {"\r\n"} else "\n"
+
+
+def _append_managed_block(existing_text: str, block_lines: list[str]) -> str:
+    """Append a managed block while preserving existing text, line endings, and trailing blank lines."""
+    lines = _split_lines_strict(existing_text)
+    insert_eol = _detect_insert_eol(lines)
+    rendered_block = insert_eol.join(block_lines) + insert_eol
+
+    if all(body.strip() == "" for body, _ in lines):
+        return rendered_block
+
+    last_body, last_eol = lines[-1]
+    if last_eol == "":
+        return existing_text + insert_eol + insert_eol + rendered_block
+    if last_body == "":
+        return existing_text + rendered_block
+    sep_eol = "\r" if last_eol == "\r" and insert_eol == "\n" else insert_eol
+    return existing_text + sep_eol + rendered_block
+
+
+def _extract_managed_block_lines(text: str) -> list[str]:
+    lines = _split_lines_strict(text)
+    blocks, errors = _validate_html_markers(text, check_override_trailing=False)
+    managed_blocks = [b for b in blocks if b[0] == "managed"]
+    if errors or len(managed_blocks) != 1:
         raise UpgradeError("template/AGENTS.md に AICO:BEGIN〜AICO:END ブロックがありません")
-    return norm[begins[0].start() : ends[0].end()]
+    _, _, begin_idx, end_idx = managed_blocks[0]
+    return [lines[i][0] for i in range(begin_idx, end_idx + 1)]
 
 
-def _replace_managed_block(existing_text: str, new_block: str) -> str:
-    norm = existing_text.replace("\r\n", "\n")
-    if re.match(r"\ufeff[ \t]*<!-- AICO:BEGIN -->[ \t]*$", norm, flags=re.MULTILINE):
-        # A BOM matters only when it hides the marker on the first line
+def _extract_managed_block(text: str) -> str:
+    return "\n".join(_extract_managed_block_lines(text))
+
+
+def _replace_managed_block(existing_text: str, new_block: list[str] | str) -> str:
+    block_lines = (
+        [body for body, _ in _split_lines_strict(new_block)]
+        if isinstance(new_block, str)
+        else list(new_block)
+    )
+    lines = _split_lines_strict(existing_text)
+    # A BOM matters only when it hides the marker on the first line
+    if lines and lines[0][0].startswith("\ufeff") and MANAGED_BEGIN_RE.match(lines[0][0].removeprefix("\ufeff")):
         raise UpgradeError(f"AGENTS.md: UTF-8 BOM が含まれています -> {ENCODING_FIX}")
-    begins = list(re.finditer(r"^[ \t]*<!-- AICO:BEGIN -->[ \t]*$", norm, flags=re.MULTILINE))
-    ends = list(re.finditer(r"^[ \t]*<!-- AICO:END -->[ \t]*$", norm, flags=re.MULTILINE))
-    if len(begins) != 1 or len(ends) != 1 or begins[0].start() >= ends[0].start():
+
+    blocks, marker_errs = _validate_html_markers(existing_text, check_override_trailing=False)
+    managed_blocks = [b for b in blocks if b[0] == "managed"]
+    if marker_errs or len(managed_blocks) != 1:
         raise UpgradeError("AGENTS.md の AICO:BEGIN / AICO:END マーカーが不正または欠損しています")
-    return norm[: begins[0].start()] + new_block + norm[ends[0].end() :]
+
+    _, _, begin_idx, end_idx = managed_blocks[0]
+    before_lines = lines[:begin_idx]
+    after_lines = lines[end_idx + 1 :]
+    before = "".join(body + eol for body, eol in before_lines)
+    after = "".join(body + eol for body, eol in after_lines)
+    outside_lines = before_lines + after_lines
+    insert_eol = _detect_insert_eol(outside_lines if any(eol for _, eol in outside_lines) else lines)
+    end_eol = insert_eol if lines[end_idx][1] else ""
+    replaced_block = insert_eol.join(block_lines) + end_eol
+    return before + replaced_block + after
 
 
 def _validate_hash_managed_markers(text: str) -> tuple[list[tuple[int, int]], list[str]]:
     """Validate `# AICO:BEGIN` / `# AICO:END` blocks in line-comment files such as `.gitattributes`."""
-    lines = text.splitlines()
+    lines = [body for body, _ in _split_lines_strict(text)]
     blocks: list[tuple[int, int]] = []
     errors: list[str] = []
     open_begin: int | None = None
@@ -652,34 +716,46 @@ def _validate_hash_managed_markers(text: str) -> tuple[list[tuple[int, int]], li
     return blocks, errors
 
 
-def _extract_hash_managed_block(template_text: str) -> str:
-    norm = template_text.replace("\r\n", "\n").replace("\r", "\n")
-    blocks, errs = _validate_hash_managed_markers(norm)
+def _extract_hash_managed_block_lines(template_text: str) -> list[str]:
+    lines = _split_lines_strict(template_text)
+    blocks, errs = _validate_hash_managed_markers(template_text)
     if errs or len(blocks) != 1:
         raise UpgradeError("template/.gitattributes に # AICO:BEGIN〜# AICO:END ブロックがありません")
     begin_idx, end_idx = blocks[0]
-    lines = norm.splitlines()
-    return "\n".join(lines[begin_idx : end_idx + 1])
+    return [lines[i][0] for i in range(begin_idx, end_idx + 1)]
 
 
-def _upsert_hash_managed_block(existing_text: str | None, new_block: str, tpl_text: str) -> str:
+def _extract_hash_managed_block(template_text: str) -> str:
+    return "\n".join(_extract_hash_managed_block_lines(template_text))
+
+
+def _upsert_hash_managed_block(existing_text: str | None, new_block: list[str] | str, tpl_text: str) -> str:
     if existing_text is None:
         norm_tpl = tpl_text.replace("\r\n", "\n").replace("\r", "\n")
         return norm_tpl if norm_tpl.endswith("\n") else (norm_tpl + "\n")
 
-    norm = existing_text.replace("\r\n", "\n").replace("\r", "\n")
-    blocks, errs = _validate_hash_managed_markers(norm)
+    block_lines = (
+        [body for body, _ in _split_lines_strict(new_block)]
+        if isinstance(new_block, str)
+        else list(new_block)
+    )
+    lines = _split_lines_strict(existing_text)
+    blocks, errs = _validate_hash_managed_markers(existing_text)
     if errs:
         raise UpgradeError(f".gitattributes の AIco マーカーが破損しています: {'; '.join(errs)}")
     if not blocks:
-        base = norm.rstrip("\n")
-        return (base + "\n\n" + new_block + "\n") if base else (new_block + "\n")
+        return _append_managed_block(existing_text, block_lines)
 
     begin_idx, end_idx = blocks[0]
-    lines = norm.splitlines(keepends=True)
-    before = "".join(lines[:begin_idx])
-    after = "".join(lines[end_idx + 1 :])
-    return before + new_block + "\n" + after
+    before_lines = lines[:begin_idx]
+    after_lines = lines[end_idx + 1 :]
+    before = "".join(body + eol for body, eol in before_lines)
+    after = "".join(body + eol for body, eol in after_lines)
+    outside_lines = before_lines + after_lines
+    insert_eol = _detect_insert_eol(outside_lines if any(eol for _, eol in outside_lines) else lines)
+    end_eol = insert_eol if lines[end_idx][1] else ""
+    replaced_block = insert_eol.join(block_lines) + end_eol
+    return before + replaced_block + after
 
 
 def _rewrite_wrapper_root(content: str, management_root: str, *, is_bat: bool) -> str:
@@ -855,13 +931,13 @@ def _format_marker_tag(kind: str, label: str | None) -> str:
     return f"AICO:AUTO:BEGIN:{label}"
 
 
-def _strip_override_block_for_upgrade(text: str, rel_path: str) -> str:
-    """Validate AIco markers in a SKILL.md and return base text without AICO:OVERRIDE block.
-
-    Raises UpgradeError (fail-closed) if any marker is malformed or trailing non-blank text
-    appears after <!-- AICO:OVERRIDE:END -->.
-    """
-    lines = text.splitlines()
+def _validate_html_markers(
+    text: str,
+    *,
+    check_override_trailing: bool = True,
+) -> tuple[list[tuple[str, str | None, int, int]], list[str]]:
+    """Parse and validate AIco HTML comment markers."""
+    lines = [body for body, _ in _split_lines_strict(text)]
     blocks: list[tuple[str, str | None, int, int]] = []
     errors: list[str] = []
 
@@ -921,6 +997,10 @@ def _strip_override_block_for_upgrade(text: str, rel_path: str) -> str:
         m_begin = AUTO_BEGIN_RE.match(line)
         if m_begin:
             label = m_begin.group(1)
+            if not SLUG_RE.match(label):
+                errors.append(
+                    f"L{lineno}: AICO:AUTO マーカーの <id> 書式が不正です: {label!r}"
+                )
             if open_block is not None:
                 errors.append(f"L{lineno}: マーカーが入れ子になっています（AICO:AUTO:BEGIN:{label}）")
             elif label in seen_auto_labels:
@@ -952,14 +1032,30 @@ def _strip_override_block_for_upgrade(text: str, rel_path: str) -> str:
         tag = _format_marker_tag(open_block[0], open_block[1])
         errors.append(f"L{open_block[2] + 1}: {tag} に対応する終了マーカーが欠落しています")
 
-    override_blocks = [b for b in blocks if b[0] == "override"]
-    if override_blocks:
-        last_end = override_blocks[-1][3]
-        for trail_idx in range(last_end + 1, len(lines)):
-            if lines[trail_idx].strip() != "":
-                errors.append(f"L{trail_idx + 1}: AICO:OVERRIDE:END の後ろに空行以外のテキストが存在します")
-                break
+    if check_override_trailing:
+        override_blocks = [b for b in blocks if b[0] == "override"]
+        if override_blocks:
+            last_end = override_blocks[-1][3]
+            for trail_idx in range(last_end + 1, len(lines)):
+                if lines[trail_idx].strip() != "":
+                    errors.append(
+                        f"L{trail_idx + 1}: AICO:OVERRIDE:END の後ろに空行以外のテキストが存在します"
+                    )
+                    break
 
+    return blocks, errors
+
+
+def _strip_override_block_for_upgrade(text: str, rel_path: str) -> str:
+    """Validate AIco markers in a SKILL.md and return base text without AICO:OVERRIDE block.
+
+    Raises UpgradeError (fail-closed) if any marker is malformed or trailing non-blank text
+    appears after <!-- AICO:OVERRIDE:END -->.
+    """
+    lines = [body for body, _ in _split_lines_strict(text)]
+    blocks, errors = _validate_html_markers(text, check_override_trailing=True)
+
+    override_blocks = [b for b in blocks if b[0] == "override"]
     if errors:
         raise UpgradeError(f"{rel_path}: AICO:OVERRIDE マーカーが破損しています: " + "; ".join(errors))
 
@@ -1244,6 +1340,16 @@ def _run_upgrade(
                     f"導入先の optional_skills['{k}'] は真偽値（bool）である必要があります: {v!r}"
                 )
 
+    if "tools" in cur_manifest:
+        cur_tools_raw = cur_manifest["tools"]
+        if not isinstance(cur_tools_raw, list) or any(not isinstance(t, str) for t in cur_tools_raw):
+            raise UpgradeError(
+                f"導入先の tools は文字列の配列（list[str]）である必要があります: {cur_tools_raw!r}"
+            )
+        cur_tools: list[str] = cur_tools_raw
+    else:
+        cur_tools = []
+
     policy = _resolve_integration_policy(cur_manifest, "導入先")
     _resolve_integration_policy(tpl_manifest, "配布元")
 
@@ -1356,8 +1462,8 @@ def _run_upgrade(
     ga_src_err = _validate_utf8_file(ga_src, source_root, reject_bom=True)
     if ga_src_err:
         raise UpgradeError(ga_src_err)
-    ga_tpl_text = ga_src.read_text(encoding="utf-8")
-    ga_block = _extract_hash_managed_block(ga_tpl_text)
+    ga_tpl_text = ga_src.read_bytes().decode("utf-8")
+    ga_block_lines = _extract_hash_managed_block_lines(ga_tpl_text)
 
     ga_dst = repo_root / ".gitattributes"
     if ga_dst.is_symlink() or (ga_dst.exists() and not ga_dst.is_file()):
@@ -1369,37 +1475,72 @@ def _run_upgrade(
         ga_dst_err = _validate_utf8_file(ga_dst, repo_root, reject_bom=True)
         if ga_dst_err:
             raise UpgradeError(ga_dst_err)
-        existing_ga_text = ga_dst.read_text(encoding="utf-8")
+        existing_ga_text = ga_dst.read_bytes().decode("utf-8")
         _, ga_marker_errs = _validate_hash_managed_markers(existing_ga_text)
         if ga_marker_errs:
             raise UpgradeError(f".gitattributes の AIco マーカーが破損しています: {'; '.join(ga_marker_errs)}")
+
+    # Pre-validate AGENTS.md and CLAUDE.md BEFORE writing any files (fail-closed)
+    agents_dst = repo_root / "AGENTS.md"
+    if agents_dst.is_symlink() or (agents_dst.exists() and not agents_dst.is_file()):
+        raise UpgradeError(
+            f"導入先の AGENTS.md がシンボリックリンクまたは通常ファイル以外です: {agents_dst} -> "
+            f"シンボリックリンクやディレクトリを解消し、{ENCODING_FIX}"
+        )
+    if not agents_dst.is_file():
+        raise UpgradeError("リポジトリルートに AGENTS.md が存在しません")
+    agents_err = _validate_utf8_file(agents_dst, repo_root, reject_bom=False)
+    if agents_err:
+        raise UpgradeError(f"{agents_err} -> {ENCODING_FIX}")
+    existing_agents_text = agents_dst.read_bytes().decode("utf-8")
+    new_block_lines = _extract_managed_block_lines(
+        (template_dir / "AGENTS.md").read_bytes().decode("utf-8")
+    )
+    new_agents = _replace_managed_block(existing_agents_text, new_block_lines)
+
+    claude_dst = repo_root / "CLAUDE.md"
+    claude_enabled = "claude" in cur_tools
+    if claude_enabled:
+        if claude_dst.is_symlink() or (claude_dst.exists() and not claude_dst.is_file()):
+            raise UpgradeError(
+                f"導入先の CLAUDE.md がシンボリックリンクまたは通常ファイル以外です: {claude_dst} -> "
+                "シンボリックリンクやディレクトリを解消し、通常の UTF-8（BOM なし）ファイルにするか不要なら削除してコミットしてから "
+                "tools/aico update を実行してください"
+            )
+        if claude_dst.is_file():
+            claude_err = _validate_utf8_file(claude_dst, repo_root, reject_bom=True)
+            if claude_err:
+                raise UpgradeError(
+                    f"{claude_err} -> UTF-8（BOM なし）で保存し直してコミットしてから "
+                    "tools/aico update を実行してください"
+                )
+            claude_text = claude_dst.read_bytes().decode("utf-8")
+            _, claude_marker_errs = _validate_html_markers(claude_text, check_override_trailing=False)
+            if claude_marker_errs:
+                raise UpgradeError(
+                    f"CLAUDE.md の AIco マーカーが破損しています: {'; '.join(claude_marker_errs)} -> "
+                    "CLAUDE.md の AIco マーカーを修復するか、不要なマーカー行を削除してコミットしてから "
+                    "tools/aico update を実行してください"
+                )
+    else:
+        # When claude is disabled, protect symlink/non-file/non-UTF-8/BOM (WARN later) and only stop on malformed markers
+        if not claude_dst.is_symlink() and claude_dst.is_file():
+            if _validate_utf8_file(claude_dst, repo_root, reject_bom=True) is None:
+                claude_text = claude_dst.read_bytes().decode("utf-8")
+                _, claude_marker_errs = _validate_html_markers(claude_text, check_override_trailing=False)
+                if claude_marker_errs:
+                    raise UpgradeError(
+                        f"CLAUDE.md の AIco マーカーが破損しています: {'; '.join(claude_marker_errs)} -> "
+                        "CLAUDE.md の AIco マーカーを修復するか、不要なマーカー行を削除してコミットしてから "
+                        "tools/aico update を実行してください"
+                    )
 
     if cur_t <= LAST_CUSTOM_SKILL_SYNC_VERSION < tgt_t:
         warnings.extend(_collect_custom_skill_copy_warnings(repo_root))
 
     # Step 2: Safely replace AIco-owned areas
     # 2a. AGENTS.md marker-only replacement
-    agents_dst = repo_root / "AGENTS.md"
-    if not agents_dst.is_file():
-        raise UpgradeError("リポジトリルートに AGENTS.md が存在しません")
-    agents_err = _validate_utf8_file(agents_dst, repo_root, reject_bom=False)
-    if agents_err:
-        raise UpgradeError(f"{agents_err} -> {ENCODING_FIX}")
-    # sync_agents.py refuses to replace the same CLAUDE.md, but only in step 4, after the other files are replaced
-    claude_dst = repo_root / "CLAUDE.md"
-    cur_tools = cur_manifest.get("tools")
-    if isinstance(cur_tools, list) and "claude" in cur_tools and claude_dst.is_file():
-        claude_err = _validate_utf8_file(claude_dst, repo_root, reject_bom=True)
-        if not claude_err and claude_dst.read_text(encoding="utf-8").strip() != "@AGENTS.md":
-            claude_err = "CLAUDE.md: '@AGENTS.md' 以外の独自記述が含まれています"
-        if claude_err:
-            raise UpgradeError(
-                f"{claude_err} -> 必要な記述を AGENTS.md のマーカー外へ移し、CLAUDE.md を削除してコミットしてから "
-                "tools/aico update を実行してください"
-            )
-    new_block = _extract_managed_block((template_dir / "AGENTS.md").read_text(encoding="utf-8"))
-    new_agents = _replace_managed_block(agents_dst.read_text(encoding="utf-8"), new_block)
-    if _write_text_atomic(agents_dst, new_agents, dry_run=dry_run):
+    if _write_text_atomic(agents_dst, new_agents, dry_run=dry_run, preserve_eol=True):
         changed.append("AGENTS.md")
 
     # 2b. .agents/skills/aico-* mirror (core skills only; SKILL.md compares base without AICO:OVERRIDE in UTF-8/LF bytes)
@@ -1469,8 +1610,14 @@ def _run_upgrade(
         changed.append(_logical_rel(legacy_sh, repo_root))
 
     # 2e. Root .gitattributes (# AICO:BEGIN〜# AICO:END managed block upsert)
-    new_ga = _upsert_hash_managed_block(existing_ga_text, ga_block, ga_tpl_text)
-    if _write_text_atomic(ga_dst, new_ga, dry_run=dry_run, eol="\n"):
+    new_ga = _upsert_hash_managed_block(existing_ga_text, ga_block_lines, ga_tpl_text)
+    if _write_text_atomic(
+        ga_dst,
+        new_ga,
+        dry_run=dry_run,
+        eol="\n",
+        preserve_eol=(existing_ga_text is not None),
+    ):
         changed.append(".gitattributes")
 
     # Step 3: Execute sequential migrations

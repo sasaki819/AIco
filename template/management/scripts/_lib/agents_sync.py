@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import tomllib
 from collections.abc import Iterable, Iterator
@@ -17,14 +18,23 @@ from .fs import UnreadableFileError, check_utf8_lf, read_text_utf8, write_text_a
 from .manifest import ALLOWED_TOOLS, OPTIONAL_SKILLS, WORKER_LEVELS, AicoContext, resolve_optional_skills
 from .markdown_links import FENCE_RE, HEADING_RE
 from .markers import (
+    append_managed_block_preserve_eol,
     find_forbidden_marker_lines,
+    remove_managed_block_preserve_eol,
     remove_override_block,
+    replace_managed_block_preserve_eol,
+    split_lines_strict,
     trim_override_body,
     upsert_override_block,
     validate_markers,
 )
 
-CLAUDE_MD_EXPECTED = "@AGENTS.md\n"
+CLAUDE_MD_INNER = "@AGENTS.md"
+CLAUDE_MD_BEGIN = "<!-- AICO:BEGIN -->"
+CLAUDE_MD_END = "<!-- AICO:END -->"
+CLAUDE_MD_BLOCK = f"{CLAUDE_MD_BEGIN}\n{CLAUDE_MD_INNER}\n{CLAUDE_MD_END}\n"
+_HANDWRITTEN_AGENTS_REF_RE = re.compile(r"^[ ]{0,3}@(?:\./)?AGENTS\.md[ \t]*$")
+_INDENTED_CODE_LINE_RE = re.compile(r"^(?:[ ]{4}|\t)")
 FORBIDDEN_SCRIPT_EXTS = frozenset({".py", ".sh", ".bat", ".ps1"})
 BYTECODE_CACHE_EXTS = frozenset({".pyc", ".pyo", ".pyd"})
 ANTIGRAVITY_WORKER_TOOLS: tuple[str, ...] = (
@@ -43,10 +53,13 @@ class SyncPlan:
     deletes: list[Path] = field(default_factory=list)
     delete_dirs: list[Path] = field(default_factory=list)
     cleanup_dirs: list[Path] = field(default_factory=list)
+    notices: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     # Unreadable or marker-corrupted SKILL.md of aico-* skills: (repo-relative path, problems)
     skill_md_errors: list[tuple[str, list[str]]] = field(default_factory=list)
+    # Type/encoding/BOM/marker errors on CLAUDE.md (kept separate for doctor.py Cat 3/5 separation)
+    claude_md_errors: list[str] = field(default_factory=list)
 
 
 def _logical_rel(path: Path, base: Path) -> str:
@@ -300,7 +313,7 @@ def _find_h1_lines_outside_fences(text: str) -> list[int]:
     h1_lines: list[int] = []
     fence_char: str | None = None
     fence_len = 0
-    for idx, line in enumerate(text.splitlines()):
+    for idx, (line, _) in enumerate(split_lines_strict(text)):
         m_fence = FENCE_RE.match(line)
         if fence_char is None:
             if m_fence:
@@ -323,10 +336,70 @@ def _find_h1_lines_outside_fences(text: str) -> list[int]:
     return h1_lines
 
 
-def _is_aico_managed_claude_md(path: Path) -> bool:
-    if not path.is_file():
-        return False
-    return read_text_utf8(path, reject_bom=True).strip() == "@AGENTS.md"
+def _strip_html_comments_in_line(line: str, in_comment: bool) -> tuple[str, bool]:
+    """Strip HTML comments (<!-- ... -->) across a line, carrying multi-line state."""
+    out: list[str] = []
+    pos = 0
+    n = len(line)
+    while pos < n:
+        if in_comment:
+            end = line.find("-->", pos)
+            if end == -1:
+                return "".join(out), True
+            pos = end + 3
+            in_comment = False
+        else:
+            start = line.find("<!--", pos)
+            if start == -1:
+                out.append(line[pos:])
+                break
+            out.append(line[pos:start])
+            pos = start + 4
+            in_comment = True
+    return "".join(out), in_comment
+
+
+def _has_handwritten_agents_ref(text: str) -> bool:
+    """Detect standalone handwritten '@AGENTS.md' / '@./AGENTS.md' outside fences, indented code, and HTML comments."""
+    fence_char: str | None = None
+    fence_len = 0
+    in_comment = False
+    for body, _ in split_lines_strict(text):
+        if fence_char is not None:
+            m_fence = FENCE_RE.match(body)
+            if (
+                m_fence
+                and m_fence.group(1)[0] == fence_char
+                and len(m_fence.group(1)) >= fence_len
+                and m_fence.group(2).strip() == ""
+            ):
+                fence_char = None
+                fence_len = 0
+            continue
+
+        if not in_comment:
+            m_fence = FENCE_RE.match(body)
+            if m_fence:
+                fence_char = m_fence.group(1)[0]
+                fence_len = len(m_fence.group(1))
+                continue
+            if _INDENTED_CODE_LINE_RE.match(body):
+                continue
+
+        cleaned, in_comment = _strip_html_comments_in_line(body, in_comment)
+        if _HANDWRITTEN_AGENTS_REF_RE.match(cleaned):
+            return True
+    return False
+
+
+def _format_claude_md_error_with_remediation(error: str) -> str:
+    if "シンボリックリンク" in error:
+        return f"{error} -> CLAUDE.md のシンボリックリンクを解除し、通常ファイルへ置き換えるか削除してから再実行してください"
+    if "ディレクトリ" in error or "通常ファイル" in error:
+        return f"{error} -> CLAUDE.md の非ファイルを退避・削除してから再実行してください"
+    if "BOM" in error or "UTF-8" in error or "読み込めません" in error:
+        return f"{error} -> CLAUDE.md を UTF-8（BOM なし）で保存し直すか削除してから再実行してください"
+    return f"{error} -> CLAUDE.md の AICO:BEGIN / AICO:END マーカーを修復するか、不要であればマーカー行を除去してから再実行してください"
 
 
 def _toml_escape_basic(value: str) -> str:
@@ -1077,36 +1150,72 @@ def plan_sync(ctx: AicoContext, *, only: str = "all", collect_errors: bool = Fal
     # 3. Context file (CLAUDE.md)
     if only in ("all", "context"):
         claude_md = repo / "CLAUDE.md"
-        problem = (
-            "CLAUDE.md に '@AGENTS.md' 以外の独自記述が含まれています。"
-            "独自内容を AGENTS.md のマーカー外へ退避してから再実行してください"
-        )
-        fix = ""
-        kept = "CLAUDE.md に独自記述が含まれているため削除せず保護しました"
-        try:
-            replaceable = not claude_md.is_file() or _is_aico_managed_claude_md(claude_md)
-        except UnreadableFileError as exc:
-            replaceable = False
-            problem = f"CLAUDE.md: {exc.reason}"
-            fix = " -> 必要な記述を AGENTS.md のマーカー外へ移し、CLAUDE.md を削除してから再実行してください"
-            kept = f"CLAUDE.md を削除せず保護しました（{exc.reason}）"
-        if "claude" in enabled:
-            if not replaceable:
-                if not collect_errors:
-                    raise AicoError(problem + fix)
-                plan.errors.append(problem)  # doctor.py adds its own remediation
-            elif not _file_matches_text(claude_md, CLAUDE_MD_EXPECTED):
-                plan.writes.append((claude_md, CLAUDE_MD_EXPECTED))
-        elif claude_md.is_file():
-            if replaceable:
-                _add_delete(plan, claude_md, seen_deletes)
+        if claude_md.is_symlink():
+            reason = "シンボリックリンクは許可されていません（通常ファイルである必要があります）"
+            if "claude" in enabled:
+                plan.claude_md_errors.append(f"CLAUDE.md: {reason}")
             else:
-                plan.warnings.append(kept)
+                plan.warnings.append(f"CLAUDE.md を削除せず保護しました（{reason}）")
+        elif claude_md.exists() and not claude_md.is_file():
+            reason = (
+                "ファイルではなくディレクトリが存在します"
+                if claude_md.is_dir()
+                else "通常ファイルではありません"
+            )
+            if "claude" in enabled:
+                plan.claude_md_errors.append(f"CLAUDE.md: {reason}")
+            else:
+                plan.warnings.append(f"CLAUDE.md を削除せず保護しました（{reason}）")
+        elif claude_md.is_file():
+            try:
+                claude_text = read_text_utf8(claude_md, reject_bom=True, preserve_eol=True)
+            except UnreadableFileError as exc:
+                if "claude" in enabled:
+                    plan.claude_md_errors.append(f"CLAUDE.md: {exc.reason}")
+                else:
+                    plan.warnings.append(f"CLAUDE.md を削除せず保護しました（{exc.reason}）")
+            else:
+                m_blocks, m_errs = validate_markers(claude_text, check_override_trailing=False)
+                if m_errs:
+                    for me in m_errs:
+                        plan.claude_md_errors.append(f"CLAUDE.md: {me}")
+                else:
+                    has_managed = any(b.kind == "managed" for b in m_blocks)
+                    if "claude" in enabled:
+                        if has_managed:
+                            expected = replace_managed_block_preserve_eol(claude_text, CLAUDE_MD_INNER)
+                            if expected != claude_text:
+                                plan.writes.append((claude_md, expected))
+                        elif claude_text.strip() == CLAUDE_MD_INNER:
+                            if claude_text != CLAUDE_MD_BLOCK:
+                                plan.writes.append((claude_md, CLAUDE_MD_BLOCK))
+                        elif _has_handwritten_agents_ref(claude_text):
+                            plan.notices.append(
+                                "CLAUDE.md に手書きの @AGENTS.md 参照が既にあるため、AIco 管理マーカーの自動追記をスキップしました"
+                            )
+                        else:
+                            expected = append_managed_block_preserve_eol(claude_text, CLAUDE_MD_INNER)
+                            if expected != claude_text:
+                                plan.writes.append((claude_md, expected))
+                    else:
+                        if has_managed:
+                            removed = remove_managed_block_preserve_eol(claude_text)
+                            if removed is None:
+                                _add_delete(plan, claude_md, seen_deletes)
+                            elif removed != claude_text:
+                                plan.writes.append((claude_md, removed))
+                        elif claude_text.strip() == CLAUDE_MD_INNER:
+                            _add_delete(plan, claude_md, seen_deletes)
+        else:
+            if "claude" in enabled:
+                plan.writes.append((claude_md, CLAUDE_MD_BLOCK))
 
-    if not collect_errors and (plan.errors or plan.skill_md_errors):
+    if not collect_errors and (plan.errors or plan.skill_md_errors or plan.claude_md_errors):
         all_errs = list(plan.errors)
         for rel_path, md_errs in plan.skill_md_errors:
             all_errs.append(f"{rel_path}: " + "; ".join(md_errs))
+        for ce in plan.claude_md_errors:
+            all_errs.append(_format_claude_md_error_with_remediation(ce))
         raise AicoError("\n".join(all_errs))
 
     return plan
@@ -1202,13 +1311,14 @@ def apply_sync(
         _cleanup_empty_subtrees(plan.cleanup_dirs, stop_roots=stop_roots)
 
     # 2. Apply writes after removals/cleanup to prevent file<->directory collisions
+    claude_md_path = ctx.repo_root / "CLAUDE.md"
     for path, content in plan.writes:
         if not dry_run:
             if path.is_symlink():
                 _remove_symlink(path)
             elif path.is_dir():
                 shutil.rmtree(path)
-        if write_text_atomic(path, content, dry_run=dry_run):
+        if write_text_atomic(path, content, dry_run=dry_run, preserve_eol=(path == claude_md_path)):
             changed.append(_logical_rel(path, ctx.repo_root))
 
     return changed, deleted, plan.warnings
@@ -1235,8 +1345,23 @@ def diagnose_sync(ctx: AicoContext, *, only: str = "all") -> tuple[list[str], li
     """Diagnose synchronization drift and overlay errors without aborting on individual failures.
 
     Returns (drift_items, errors, warnings).
-    Unreadable SKILL.md (Category 4) and AICO:OVERRIDE marker errors (Category 5)
+    Unreadable SKILL.md (Category 4), AICO:OVERRIDE marker errors (Category 5),
+    and CLAUDE.md missing/type/encoding/BOM/marker errors (Category 3/5)
     are excluded so doctor.py reports each cause once.
     """
     plan = plan_sync(ctx, only=only, collect_errors=True)
+    claude_md = ctx.repo_root / "CLAUDE.md"
+    enabled = set(ctx.manifest.get("tools", []))
+    if "claude" in enabled and not claude_md.exists() and not claude_md.is_symlink():
+        plan = SyncPlan(
+            writes=[(p, c) for p, c in plan.writes if p != claude_md],
+            deletes=plan.deletes,
+            delete_dirs=plan.delete_dirs,
+            cleanup_dirs=plan.cleanup_dirs,
+            notices=plan.notices,
+            warnings=plan.warnings,
+            errors=plan.errors,
+            skill_md_errors=plan.skill_md_errors,
+            claude_md_errors=plan.claude_md_errors,
+        )
     return _plan_to_drifts(ctx, plan), plan.errors, plan.warnings

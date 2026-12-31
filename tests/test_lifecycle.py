@@ -171,7 +171,8 @@ class TestInstallAndInit(unittest.TestCase):
         bom, cp932 = b"\xef\xbb\xbf", "# 独自の規約\n".encode("cp932")
         block = (REPO_ROOT / "template" / "AGENTS.md").read_bytes()
         encoding_fix = "UTF-8（BOM なし）・LF で保存し直してから再実行してください"
-        claude_fix = "必要な記述を AGENTS.md（マーカー外）へ移し、CLAUDE.md を退避・削除してから再実行してください"
+        claude_encoding_fix = "UTF-8（BOM なし）で保存し直してから再実行してください"
+        claude_marker_fix = "CLAUDE.md の AIco マーカーを修復するか、不要なマーカー行を削除してから再実行してください"
 
         def install(repo: Path) -> subprocess.CompletedProcess[str]:
             return run_cmd([sys.executable, str(INSTALLER_DIR / "install.py"), "--source", str(REPO_ROOT)], repo)
@@ -180,8 +181,10 @@ class TestInstallAndInit(unittest.TestCase):
             # (label, file, content, cause and fix shown, content after following the fix or None to delete it)
             for label, name, raw, shown, fixed in (
                 ("agents", "AGENTS.md", cp932, ("AGENTS.md: UTF-8 として読み込めません", encoding_fix), "# 独自の規約\n".encode()),
-                ("claude", "CLAUDE.md", b"@AGENTS.md\n" + cp932, ("CLAUDE.md: UTF-8 として読み込めません", claude_fix), None),
-                ("claude-bom", "CLAUDE.md", bom + b"@AGENTS.md\n", ("CLAUDE.md: UTF-8 BOM が含まれています", claude_fix), None),
+                ("claude", "CLAUDE.md", b"@AGENTS.md\n" + cp932, ("CLAUDE.md: UTF-8 として読み込めません", claude_encoding_fix), None),
+                ("claude-bom", "CLAUDE.md", bom + b"@AGENTS.md\n", ("CLAUDE.md: UTF-8 BOM が含まれています", claude_encoding_fix), None),
+                ("claude-broken-marker", "CLAUDE.md", b"<!-- AICO:BEGIN -->\n@AGENTS.md\n", ("CLAUDE.md の AIco マーカーが破損しています", claude_marker_fix), b"# own\n"),
+                ("claude-bad-auto-id", "CLAUDE.md", b"<!-- AICO:AUTO:BEGIN:Bad_Id -->\n<!-- AICO:AUTO:END:Bad_Id -->\n", ("CLAUDE.md の AIco マーカーが破損しています", claude_marker_fix), b"# own\n"),
             ):
                 with self.subTest(label):
                     repo = init_git_repo(Path(td) / label)
@@ -203,23 +206,28 @@ class TestInstallAndInit(unittest.TestCase):
                     proc = install(repo)
                     self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
-            # Line endings and blank lines are no rules of the project, unlike anything else
+            # Custom CLAUDE.md and legacy single-line @AGENTS.md pass install.py untouched; only existing managed block stops
             for label, raw, rc in (
                 ("crlf", b"@AGENTS.md\r\n", 0),
                 ("no-newline", b"@AGENTS.md", 0),
                 ("blank-lines", b"\n@AGENTS.md\n\n", 0),
-                ("own-rules", b"@AGENTS.md\n\n# own\n", 1),
+                ("own-rules", b"@AGENTS.md\n\n# own\n", 0),
+                ("custom-only", b"# Custom Claude Instructions\r\n", 0),
+                ("override-with-trailing", b"<!-- AICO:OVERRIDE:BEGIN -->\nfoo\n<!-- AICO:OVERRIDE:END -->\nbar\n", 0),
+                ("already-managed", b"<!-- AICO:BEGIN -->\n@AGENTS.md\n<!-- AICO:END -->\n", 1),
             ):
                 with self.subTest(label):
                     repo = init_git_repo(Path(td) / label)
                     (repo / "CLAUDE.md").write_bytes(raw)
                     git(repo, "add", "-A")
                     git(repo, "commit", "-m", "docs: CLAUDE.md")
+                    before = snapshot_tree(repo)
                     proc = install(repo)
                     self.assertEqual(proc.returncode, rc, proc.stdout + proc.stderr)
+                    self.assertEqual((repo / "CLAUDE.md").read_bytes(), raw)
                     if rc:
-                        self.assertIn("'@AGENTS.md' 以外の独自記述が含まれています", proc.stderr)
-                        self.assertEqual((repo / "CLAUDE.md").read_bytes(), raw)
+                        self.assertIn("CLAUDE.md にすでに <!-- AICO:BEGIN --> が含まれています", proc.stderr)
+                        self.assertEqual(snapshot_tree(repo), before)
 
             # A BOM does not hide the marker of an installed AGENTS.md, and does no harm without one
             for label, raw, rc in (("marker", bom + block, 1), ("plain", bom + "# 独自の規約\n".encode(), 0)):
@@ -253,16 +261,25 @@ class TestInstallAndInit(unittest.TestCase):
             self.assertEqual(p_dirty.returncode, 1)
             (repo / "dirty.txt").unlink()
 
-            # Guard 3: Custom CLAUDE.md conflict stops with zero writes
-            (repo / "CLAUDE.md").write_text("# Custom Claude Instructions\n", encoding="utf-8", newline="\n")
-            git(repo, "add", "CLAUDE.md")
-            git(repo, "commit", "-m", "add custom CLAUDE.md")
-            snap_c = snapshot_tree(repo)
-            p_cl = run_cmd([sys.executable, str(INSTALLER_DIR / "install.py"), "--source", str(REPO_ROOT)], repo)
-            self.assertEqual(p_cl.returncode, 1)
-            self.assertEqual(snapshot_tree(repo), snap_c)
-            git(repo, "rm", "CLAUDE.md")
-            git(repo, "commit", "-m", "remove custom CLAUDE.md")
+            # Guard 3: Custom CLAUDE.md passes install.py untouched and coexists with markers on init
+            claude_coexist_repo = init_git_repo(base / "custom_claude_coexist", default_branch="main")
+            (claude_coexist_repo / "CLAUDE.md").write_text("# Custom Claude Instructions\n", encoding="utf-8", newline="\n")
+            git(claude_coexist_repo, "add", "CLAUDE.md")
+            git(claude_coexist_repo, "commit", "-m", "add custom CLAUDE.md")
+            p_cl = run_cmd([sys.executable, str(INSTALLER_DIR / "install.py"), "--source", str(REPO_ROOT)], claude_coexist_repo)
+            self.assertEqual(p_cl.returncode, 0, p_cl.stdout + p_cl.stderr)
+            self.assertEqual((claude_coexist_repo / "CLAUDE.md").read_text(encoding="utf-8"), "# Custom Claude Instructions\n")
+            p_cl_init = run_wrapper(
+                claude_coexist_repo, "init", "--integration-branch", "main", "--tools", "claude,codex", "--json"
+            )
+            self.assertEqual(p_cl_init.returncode, 0, p_cl_init.stdout + p_cl_init.stderr)
+            self.assertEqual(
+                (claude_coexist_repo / "CLAUDE.md").read_text(encoding="utf-8"),
+                "# Custom Claude Instructions\n\n<!-- AICO:BEGIN -->\n@AGENTS.md\n<!-- AICO:END -->\n",
+            )
+            p_cl_reinit = run_wrapper(claude_coexist_repo, "init", "--tools", "codex", "--json")
+            self.assertEqual(p_cl_reinit.returncode, 0, p_cl_reinit.stdout + p_cl_reinit.stderr)
+            self.assertEqual((claude_coexist_repo / "CLAUDE.md").read_text(encoding="utf-8"), "# Custom Claude Instructions\n")
 
             # Install with custom --management-root
             custom_root = "docs/aico-mgmt"
@@ -2530,7 +2547,7 @@ def verify(ctx):
                 "# AICO:BEGIN\n/tools/aico text eol=lf\n/tools/aico.bat text eol=crlf\n# AICO:END\n",
             )
 
-            # 2. Existing .gitattributes (CRLF, no markers) preserves outer rules, appends block, normalizes LF
+            # 2. Existing .gitattributes (CRLF, no markers) preserves outer CRLF and inserts CRLF block
             repo_ext = init_git_repo(base / "proj_ga_ext", default_branch="main")
             (repo_ext / ".gitattributes").write_bytes(b"* text=auto\r\n*.png binary\r\n")
             git(repo_ext, "add", ".")
@@ -2540,10 +2557,9 @@ def verify(ctx):
             d_app = parse_json_output(p_app)
             self.assertEqual(d_app["data"]["gitattributes_mode"], "appended")
             app_bytes = (repo_ext / ".gitattributes").read_bytes()
-            self.assertNotIn(b"\r", app_bytes)
             self.assertEqual(
-                app_bytes.decode("utf-8"),
-                "* text=auto\n*.png binary\n\n# AICO:BEGIN\n/tools/aico text eol=lf\n/tools/aico.bat text eol=crlf\n# AICO:END\n",
+                app_bytes,
+                b"* text=auto\r\n*.png binary\r\n\r\n# AICO:BEGIN\r\n/tools/aico text eol=lf\r\n/tools/aico.bat text eol=crlf\r\n# AICO:END\r\n",
             )
 
             # 3. Existing # AICO:BEGIN, broken marker, UTF-8 BOM, directory, missing source -> fail-closed zero writes
@@ -2688,6 +2704,34 @@ def verify(ctx):
                 (repo_mid / ".gitattributes").read_text(encoding="utf-8"),
                 "*.md text eol=lf\n\n# AICO:BEGIN\n/tools/aico text eol=lf\n/tools/aico.bat text eol=crlf\n# AICO:END\n\n*.png binary\n",
             )
+
+            # 3b. Pure CRLF and mixed EOL .gitattributes preserve outer EOLs on replace
+            for eol_label, orig_ga, expected_ga in (
+                (
+                    "crlf",
+                    b"*.md text eol=lf\r\n\r\n# AICO:BEGIN\r\n/tools/aico.sh text eol=lf\r\n# AICO:END\r\n\r\n*.png binary\r\n",
+                    b"*.md text eol=lf\r\n\r\n# AICO:BEGIN\r\n/tools/aico text eol=lf\r\n/tools/aico.bat text eol=crlf\r\n# AICO:END\r\n\r\n*.png binary\r\n",
+                ),
+                (
+                    "mixed_no_eof_eol",
+                    b"*.md text eol=lf\r\n\n# AICO:BEGIN\r\n/tools/aico.sh text eol=lf\r\n# AICO:END\n\n*.png binary",
+                    b"*.md text eol=lf\r\n\n# AICO:BEGIN\n/tools/aico text eol=lf\n/tools/aico.bat text eol=crlf\n# AICO:END\n\n*.png binary",
+                ),
+            ):
+                with self.subTest("eol_replace", eol_label=eol_label):
+                    r_eol = setup_installed_repo(
+                        base / f"upg_ga_{eol_label}", integration_branch="main", tools="claude", source_dir=src_new, commit=False
+                    )
+                    (r_eol / ".gitattributes").write_bytes(orig_ga)
+                    m_pe = r_eol / "management" / "aico-manifest.json"
+                    m_de = json.loads(m_pe.read_text(encoding="utf-8"))
+                    m_de["aico_version"] = "0.5.0"
+                    m_pe.write_text(json.dumps(m_de, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+                    git(r_eol, "add", "-A")
+                    git(r_eol, "commit", "-m", f"chore: {eol_label} .gitattributes")
+                    p_eol = run_script(r_eol, "update.py", "--source", str(src_new), "--json")
+                    self.assertEqual(p_eol.returncode, 0, p_eol.stdout + p_eol.stderr)
+                    self.assertEqual((r_eol / ".gitattributes").read_bytes(), expected_ga)
 
             # 4. Fail-closed on broken markers or UTF-8 BOM without modifying AGENTS.md
             for bad_name, bad_bytes in (
@@ -3803,14 +3847,19 @@ class TestIntegrationPolicyLifecycle(unittest.TestCase):
             claude = repo / "CLAUDE.md"
             original = claude.read_bytes()
             bom, rules = b"\xef\xbb\xbf", "独自の規約\n"
-            fix = (
-                " -> 必要な記述を AGENTS.md のマーカー外へ移し、CLAUDE.md を削除してコミットしてから "
+            enc_fix = (
+                " -> UTF-8（BOM なし）で保存し直してコミットしてから "
                 "tools/aico update を実行してください"
             )
-            for name, raw, cause in (
-                ("encoding", original + rules.encode("cp932"), "CLAUDE.md: UTF-8 として読み込めません"),
-                ("own rules", original + rules.encode(), "CLAUDE.md: '@AGENTS.md' 以外の独自記述が含まれています"),
-                ("bom", bom + original, "CLAUDE.md: UTF-8 BOM が含まれています"),
+            marker_fix = (
+                " -> CLAUDE.md の AIco マーカーを修復するか、不要なマーカー行を削除してコミットしてから "
+                "tools/aico update を実行してください"
+            )
+            for name, raw, cause, fix in (
+                ("encoding", original + rules.encode("cp932"), "CLAUDE.md: UTF-8 として読み込めません", enc_fix),
+                ("bom", bom + original, "CLAUDE.md: UTF-8 BOM が含まれています", enc_fix),
+                ("broken-marker", b"<!-- AICO:BEGIN -->\n@AGENTS.md\n", "CLAUDE.md の AIco マーカーが破損しています", marker_fix),
+                ("bad-auto-id", b"<!-- AICO:AUTO:BEGIN:Bad_Id -->\n<!-- AICO:AUTO:END:Bad_Id -->\n", "CLAUDE.md の AIco マーカーが破損しています", marker_fix),
             ):
                 claude.write_bytes(raw)
                 self._commit(repo, f"docs: {name}")
@@ -3819,21 +3868,85 @@ class TestIntegrationPolicyLifecycle(unittest.TestCase):
                         output = self._assert_rejected(repo, lambda: self._upgrade(repo, src, *extra), cause)
                         self.assertIn(fix, output)
 
-            # Without claude in tools the file is not replaced, so it does not stop the update
+            # Without claude in tools, BOM/non-UTF-8 are protected without stopping update, while malformed markers still stop
             unused = base / "unused"
             shutil.copytree(repo, unused, symlinks=True)
+            (unused / "CLAUDE.md").write_bytes(bom + original)
             self._write_json(unused / self.MANIFEST, {**self._manifest(unused), "tools": ["codex"]})
-            self._assert_rc(run_script(unused, "sync_agents.py", clear_ci_env=True))
-            self._commit(unused, "chore: codex only")
+            self._commit(unused, "chore: codex only with BOM CLAUDE.md")
             self._assert_rc(self._upgrade(unused, src))
             self.assertEqual((unused / "CLAUDE.md").read_bytes(), bom + original)
 
-            # Line endings and blank lines are no rules of the project
-            for raw in (b"@AGENTS.md\r\n", b"@AGENTS.md", b"\n@AGENTS.md\n\n"):
-                with self.subTest(raw=raw):
-                    claude.write_bytes(raw)
-                    self._commit(repo, "docs: CLAUDE.md")
-                    self._assert_rc(self._upgrade(repo, src, "--dry-run"))
+            unused_non_utf8 = base / "unused_non_utf8"
+            shutil.copytree(unused, unused_non_utf8, symlinks=True)
+            (unused_non_utf8 / "CLAUDE.md").write_bytes(rules.encode("cp932"))
+            self._write_json(unused_non_utf8 / self.MANIFEST, {**self._manifest(unused_non_utf8), "aico_version": "0.5.1"})
+            self._commit(unused_non_utf8, "chore: non-utf8 CLAUDE.md with codex only")
+            self._assert_rc(self._upgrade(unused_non_utf8, src))
+            self.assertEqual((unused_non_utf8 / "CLAUDE.md").read_bytes(), rules.encode("cp932"))
+
+            unused_broken = base / "unused_broken"
+            shutil.copytree(unused_non_utf8, unused_broken, symlinks=True)
+            (unused_broken / "CLAUDE.md").write_bytes(b"<!-- AICO:BEGIN -->\n@AGENTS.md\n")
+            self._write_json(unused_broken / self.MANIFEST, {**self._manifest(unused_broken), "aico_version": "0.5.1"})
+            self._commit(unused_broken, "chore: broken marker CLAUDE.md with codex only")
+            self._assert_rejected(
+                unused_broken,
+                lambda: self._upgrade(unused_broken, src),
+                "CLAUDE.md の AIco マーカーが破損しています",
+            )
+
+            # With claude enabled, custom rules, CRLF, no-newline, and legacy 1-line pass upgrade pre-validation;
+            # sync_agents migrates legacy 1-line and appends markers to custom-only while preserving CRLF
+            for label, raw, expected_after in (
+                (
+                    "own-rules-marked",
+                    b"# Custom rules\r\n\r\n" + original.replace(b"\n", b"\r\n"),
+                    b"# Custom rules\r\n\r\n" + original.replace(b"\n", b"\r\n"),
+                ),
+                (
+                    "custom-no-marker-crlf",
+                    b"# Custom rules\r\n",
+                    b"# Custom rules\r\n\r\n" + original.replace(b"\n", b"\r\n"),
+                ),
+                (
+                    "override-block-non-self-corrupting",
+                    b"# Custom rules\n<!-- AICO:OVERRIDE:BEGIN -->\nfoo\n<!-- AICO:OVERRIDE:END -->\n",
+                    b"# Custom rules\n<!-- AICO:OVERRIDE:BEGIN -->\nfoo\n<!-- AICO:OVERRIDE:END -->\n\n" + original,
+                ),
+                (
+                    "override-trailing-non-self-corrupting",
+                    b"<!-- AICO:OVERRIDE:BEGIN -->\nfoo\n<!-- AICO:OVERRIDE:END -->\nbar\n",
+                    b"<!-- AICO:OVERRIDE:BEGIN -->\nfoo\n<!-- AICO:OVERRIDE:END -->\nbar\n\n" + original,
+                ),
+                ("crlf-legacy", b"@AGENTS.md\r\n", original),
+                ("no-newline-legacy", b"@AGENTS.md", original),
+                ("blank-lines-legacy", b"\n@AGENTS.md\n\n", original),
+            ):
+                with self.subTest("allowed", label=label):
+                    cand = base / f"allowed_{label}"
+                    shutil.copytree(repo, cand, symlinks=True)
+                    (cand / "CLAUDE.md").write_bytes(raw)
+                    self._commit(cand, f"docs: {label}")
+                    self._assert_rc(self._upgrade(cand, src, "--dry-run"))
+                    self.assertEqual((cand / "CLAUDE.md").read_bytes(), raw)
+                    self._assert_rc(self._upgrade(cand, src))
+                    self.assertEqual((cand / "CLAUDE.md").read_bytes(), expected_after)
+                    self._assert_no_doctor_errors(cand)
+
+            # Bad AICO:AUTO <id> in existing core SKILL.md also stops upgrade BEFORE writing
+            r_bad_skill = base / "bad_skill_auto_id"
+            shutil.copytree(repo, r_bad_skill, symlinks=True)
+            skill_md = r_bad_skill / ".agents" / "skills" / "aico-review" / "SKILL.md"
+            skill_md.write_bytes(skill_md.read_bytes() + b"\n<!-- AICO:AUTO:BEGIN:Bad_Id -->\n<!-- AICO:AUTO:END:Bad_Id -->\n")
+            self._commit(r_bad_skill, "chore: bad auto id in skill")
+            before_bad_skill = snapshot_tree(r_bad_skill)
+            self._assert_rejected(
+                r_bad_skill,
+                lambda: self._upgrade(r_bad_skill, src),
+                "AICO:AUTO マーカーの <id> 書式が不正です",
+            )
+            self.assertEqual(snapshot_tree(r_bad_skill), before_bad_skill)
 
             claude.unlink()
             self._commit(repo, "docs: remove CLAUDE.md")
@@ -3841,6 +3954,192 @@ class TestIntegrationPolicyLifecycle(unittest.TestCase):
             self.assertEqual(self._manifest(repo)["aico_version"], next_ver)
             self.assertEqual(claude.read_bytes(), original)
             self._assert_no_doctor_errors(repo)
+
+    def test_install_context_file_eol_preservation_and_dir_guards(self) -> None:
+        ga_block_crlf = b"# AICO:BEGIN\r\n/tools/aico text eol=lf\r\n/tools/aico.bat text eol=crlf\r\n# AICO:END\r\n"
+        ga_block_lf = b"# AICO:BEGIN\n/tools/aico text eol=lf\n/tools/aico.bat text eol=crlf\n# AICO:END\n"
+        agents_block_lf = (REPO_ROOT / "template" / "AGENTS.md").read_bytes()
+        agents_block_crlf = agents_block_lf.replace(b"\n", b"\r\n")
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            # EOL preservation on install.py for AGENTS.md and .gitattributes
+            eol_cases = [
+                (
+                    "pure_crlf",
+                    b"# Agents\r\nrule=1\r\n",
+                    b"# Agents\r\nrule=1\r\n\r\n" + agents_block_crlf,
+                    b"* text=auto\r\n",
+                    b"* text=auto\r\n\r\n" + ga_block_crlf,
+                ),
+                (
+                    "mixed_eol",
+                    b"# Agents\r\nrule=1\n",
+                    b"# Agents\r\nrule=1\n\n" + agents_block_lf,
+                    b"* text=auto\r\n*.png binary\n",
+                    b"* text=auto\r\n*.png binary\n\n" + ga_block_lf,
+                ),
+                (
+                    "no_trailing_eol",
+                    b"# Agents\r\nrule=1",
+                    b"# Agents\r\nrule=1\r\n\r\n" + agents_block_crlf,
+                    b"* text=auto",
+                    b"* text=auto\n\n" + ga_block_lf,
+                ),
+                (
+                    "lone_cr",
+                    b"# Agents\rrule=1",
+                    b"# Agents\rrule=1\n\n" + agents_block_lf,
+                    b"* text=auto\r*.png binary\r",
+                    b"* text=auto\r*.png binary\r\r" + ga_block_lf,
+                ),
+            ]
+            for label, ag_in, ag_out, ga_in, ga_out in eol_cases:
+                with self.subTest(label):
+                    repo = init_git_repo(base / f"inst_eol_{label}")
+                    (repo / "AGENTS.md").write_bytes(ag_in)
+                    (repo / ".gitattributes").write_bytes(ga_in)
+                    git(repo, "add", "-A")
+                    git(repo, "commit", "-m", f"docs: {label}")
+                    proc = run_cmd([sys.executable, str(INSTALLER_DIR / "install.py"), "--source", str(REPO_ROOT)], repo)
+                    self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                    self.assertEqual((repo / "AGENTS.md").read_bytes(), ag_out)
+                    self.assertEqual((repo / ".gitattributes").read_bytes(), ga_out)
+
+            # Directory guards on AGENTS.md and CLAUDE.md
+            for fname in ("AGENTS.md", "CLAUDE.md"):
+                with self.subTest(dir_guard=fname):
+                    repo = init_git_repo(base / f"dir_{fname}")
+                    (repo / fname).mkdir()
+                    (repo / fname / "keep.txt").write_text("k\n", encoding="utf-8", newline="\n")
+                    before = snapshot_tree(repo)
+                    proc = run_cmd(
+                        [sys.executable, str(INSTALLER_DIR / "install.py"), "--source", str(REPO_ROOT), "--allow-dirty"],
+                        repo,
+                    )
+                    self.assertEqual(proc.returncode, 1)
+                    self.assertEqual(snapshot_tree(repo), before)
+
+    def test_install_context_file_symlink_guards_with_skip(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            outside = base / "outside.md"
+            outside.write_text("# outside\n", encoding="utf-8", newline="\n")
+            for fname in ("AGENTS.md", "CLAUDE.md"):
+                with self.subTest(fname=fname):
+                    repo = init_git_repo(base / f"inst_sym_{fname}")
+                    create_symlink_or_skip(self, repo / fname, outside)
+                    before = snapshot_tree(repo)
+                    proc = run_cmd(
+                        [sys.executable, str(INSTALLER_DIR / "install.py"), "--source", str(REPO_ROOT), "--allow-dirty"],
+                        repo,
+                    )
+                    self.assertEqual(proc.returncode, 1)
+                    self.assertIn("シンボリックリンク", proc.stderr)
+                    self.assertEqual(snapshot_tree(repo), before)
+
+    def test_upgrade_tools_validation_agents_eol_and_claude_dir_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            src, next_ver = self._next_version_source(base)
+            tpl_block_lf = (src / "template" / "AGENTS.md").read_bytes()
+            tpl_block_crlf = tpl_block_lf.replace(b"\n", b"\r\n")
+
+            # 1. Invalid tools type in manifest stops before writing; missing tools key defaults to []
+            for bad_tools in ("claude", 123, ["claude", 99]):
+                with self.subTest(bad_tools=bad_tools):
+                    r_bad = setup_installed_repo(base / f"bad_tools_{type(bad_tools).__name__}_{repr(bad_tools)}", tools="codex")
+                    m = self._manifest(r_bad)
+                    m["tools"] = bad_tools
+                    self._write_json(r_bad / self.MANIFEST, m)
+                    self._commit(r_bad, "chore: bad tools")
+                    before = snapshot_tree(r_bad)
+                    self._assert_rejected(r_bad, lambda: self._upgrade(r_bad, src), "導入先の tools は文字列の配列")
+                    self.assertEqual(snapshot_tree(r_bad), before)
+
+            r_notools = setup_installed_repo(base / "missing_tools_key", tools="codex")
+            m_nt = self._manifest(r_notools)
+            del m_nt["tools"]
+            self._write_json(r_notools / self.MANIFEST, m_nt)
+            # With missing tools key (treated as [] by upgrade.py pre-validation), BOM CLAUDE.md passes --dry-run
+            (r_notools / "CLAUDE.md").write_bytes(b"\xef\xbb\xbf# own\n")
+            self._commit(r_notools, "chore: omit tools key")
+            self._assert_rc(self._upgrade(r_notools, src, "--dry-run"))
+
+            # 2. CLAUDE.md directory guard when claude enabled -> stops before writing
+            r_dir = setup_installed_repo(base / "upg_claude_dir", tools="claude")
+            (r_dir / "CLAUDE.md").unlink()
+            (r_dir / "CLAUDE.md").mkdir()
+            (r_dir / "CLAUDE.md" / "keep.txt").write_text("k\n", encoding="utf-8", newline="\n")
+            self._commit(r_dir, "chore: dir CLAUDE.md")
+            before_dir = snapshot_tree(r_dir)
+            self._assert_rejected(r_dir, lambda: self._upgrade(r_dir, src), "シンボリックリンクまたは通常ファイル以外")
+            self.assertEqual(snapshot_tree(r_dir), before_dir)
+
+            # 3. AGENTS.md and .gitattributes outer EOL preservation on upgrade replace (including marker-only pure CRLF)
+            old_block_crlf = b"<!-- AICO:BEGIN -->\r\nold\r\n<!-- AICO:END -->\r\n"
+            old_block_lf = b"<!-- AICO:BEGIN -->\nold\n<!-- AICO:END -->\n"
+            old_block_no_eol = b"<!-- AICO:BEGIN -->\r\nold\r\n<!-- AICO:END -->"
+            eol_cases = [
+                ("pure_crlf", b"# Header\r\n\r\n" + old_block_crlf + b"\r\n# Tail\r\n", b"# Header\r\n\r\n" + tpl_block_crlf + b"\r\n# Tail\r\n"),
+                ("marker_only_pure_crlf", old_block_crlf, tpl_block_crlf),
+                ("marker_only_pure_crlf_no_eof_eol", old_block_no_eol, tpl_block_crlf.rstrip(b"\r\n")),
+                ("mixed", b"# Header\r\n\n" + old_block_lf + b"\r\n# Tail\n", b"# Header\r\n\n" + tpl_block_lf + b"\r\n# Tail\n"),
+                ("no_eof_eol", b"# Header\r\n\r\n" + old_block_no_eol, b"# Header\r\n\r\n" + tpl_block_crlf.rstrip(b"\r\n")),
+                ("lone_cr", b"# Header\r\r" + old_block_lf + b"\r# Tail\r", b"# Header\r\r" + tpl_block_lf + b"\r# Tail\r"),
+            ]
+            for label, ag_in, ag_out in eol_cases:
+                with self.subTest(agents_eol=label):
+                    r_ag = setup_installed_repo(base / f"ag_eol_{label}", tools="codex")
+                    (r_ag / "AGENTS.md").write_bytes(ag_in)
+                    self._commit(r_ag, f"docs: agents {label}")
+                    self._assert_rc(self._upgrade(r_ag, src))
+                    ag_actual = (r_ag / "AGENTS.md").read_bytes()
+                    self.assertEqual(ag_actual, ag_out)
+                    if "pure_crlf" in label:
+                        self.assertNotIn(b"\n", ag_actual.replace(b"\r\n", b""))
+                        self.assertNotIn(b"\r", ag_actual.replace(b"\r\n", b""))
+
+            ga_tpl_crlf = (src / "template" / ".gitattributes").read_bytes().replace(b"\n", b"\r\n")
+            for ga_label, ga_in, ga_out in (
+                ("marker_only_pure_crlf", b"# AICO:BEGIN\r\nold\r\n# AICO:END\r\n", ga_tpl_crlf),
+                ("marker_only_pure_crlf_no_eof_eol", b"# AICO:BEGIN\r\nold\r\n# AICO:END", ga_tpl_crlf.rstrip(b"\r\n")),
+            ):
+                with self.subTest(gitattributes_eol=ga_label):
+                    r_ga = setup_installed_repo(base / f"ga_eol_{ga_label}", tools="codex")
+                    (r_ga / ".gitattributes").write_bytes(ga_in)
+                    self._commit(r_ga, f"chore: ga {ga_label}")
+                    self._assert_rc(self._upgrade(r_ga, src))
+                    ga_actual = (r_ga / ".gitattributes").read_bytes()
+                    self.assertEqual(ga_actual, ga_out)
+                    self.assertNotIn(b"\n", ga_actual.replace(b"\r\n", b""))
+                    self.assertNotIn(b"\r", ga_actual.replace(b"\r\n", b""))
+
+    def test_upgrade_claude_md_symlink_guards_with_skip(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            src, _ = self._next_version_source(base)
+            outside = base / "outside_claude.md"
+            outside.write_text("# outside\n", encoding="utf-8", newline="\n")
+
+            # claude enabled -> symlink CLAUDE.md stops upgrade before writing
+            r_on = setup_installed_repo(base / "sym_on", tools="claude")
+            git(r_on, "config", "core.symlinks", "true")
+            (r_on / "CLAUDE.md").unlink()
+            create_symlink_or_skip(self, r_on / "CLAUDE.md", outside)
+            self._commit(r_on, "chore: symlink CLAUDE.md")
+            before_on = snapshot_tree(r_on)
+            self._assert_rejected(r_on, lambda: self._upgrade(r_on, src), "シンボリックリンクまたは通常ファイル以外")
+            self.assertEqual(snapshot_tree(r_on), before_on)
+
+            # claude disabled -> symlink CLAUDE.md is protected without stopping upgrade
+            r_off = setup_installed_repo(base / "sym_off", tools="codex")
+            git(r_off, "config", "core.symlinks", "true")
+            create_symlink_or_skip(self, r_off / "CLAUDE.md", outside)
+            self._commit(r_off, "chore: symlink CLAUDE.md with codex only")
+            self._assert_rc(self._upgrade(r_off, src))
+            self.assertTrue((r_off / "CLAUDE.md").is_symlink())
+            self.assertEqual(outside.read_text(encoding="utf-8"), "# outside\n")
 
     def test_broken_optional_skill_originals_are_repaired_as_guided(self) -> None:
         with tempfile.TemporaryDirectory() as td:

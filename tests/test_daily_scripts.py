@@ -1486,11 +1486,11 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
             self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest_before)
             shutil.move(str(tpl_backup_dir), str(tpl_wm_dir))
 
-            # Finding 002-B: CLAUDE.md custom conflict prevents init.py from mutating manifest or writing pr_template
-            # First disable claude so CLAUDE.md can be created with custom user content
+            # Finding 002-B: Broken CLAUDE.md prevents init.py from mutating manifest or writing pr_template,
+            # while valid custom CLAUDE.md passes and receives the managed marker block at EOF
             self.assertEqual(run_script(repo, "init.py", "--tools", "codex").returncode, 0)
             claude_md = repo / "CLAUDE.md"
-            claude_md.write_text("# Custom CLAUDE instructions without markers\n", encoding="utf-8", newline="\n")
+            claude_md.write_text("<!-- AICO:BEGIN -->\n@AGENTS.md\n", encoding="utf-8", newline="\n")
             manifest_before_claude = manifest_path.read_text(encoding="utf-8")
             pr_tpl = repo / ".github" / "pull_request_template.md"
             self.assertFalse(pr_tpl.exists())
@@ -1506,6 +1506,23 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
             self.assertEqual(p_fail_claude.returncode, 1)
             self.assertEqual(manifest_path.read_text(encoding="utf-8"), manifest_before_claude)
             self.assertFalse(pr_tpl.exists())
+
+            claude_md.write_text("# Custom CLAUDE instructions without markers\n", encoding="utf-8", newline="\n")
+            p_ok_claude = run_script(
+                repo,
+                "init.py",
+                "--tools",
+                "claude,codex",
+                "--pr-template",
+                ".github/pull_request_template.md",
+                "--json",
+            )
+            self.assertEqual(p_ok_claude.returncode, 0, p_ok_claude.stdout + p_ok_claude.stderr)
+            self.assertEqual(
+                claude_md.read_text(encoding="utf-8"),
+                "# Custom CLAUDE instructions without markers\n\n<!-- AICO:BEGIN -->\n@AGENTS.md\n<!-- AICO:END -->\n",
+            )
+            self.assertTrue(pr_tpl.is_file())
 
     def test_skill_overlay_injection_removal_dry_run_check_and_doctor(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -1804,6 +1821,7 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
             self.assertEqual(len(claude_warns), 1, doc_claude)
             claude_rem = doc_claude["data"]["remediations"][claude_warns[0]]
             self.assertIn("custom/skills/", claude_rem)
+            self.assertNotIn("CLAUDE.md の状態を確認し、不要であれば削除してください", claude_rem)
             self.assertNotIn("CLAUDE.md の内容を確認し、不要であれば削除してください", claude_rem)
             claude_ov.unlink()
 
@@ -2329,14 +2347,14 @@ class TestDailyScriptsEndToEnd(unittest.TestCase):
                 len(d_sync["changed_files"]),
             )
 
-            # --check after sync -> drift_count == 0, drifts absent
+            # --check after sync -> drift_count == 0, drifts absent, notices present
             p_chk0 = run_script(repo, "sync_agents.py", "--check", "--json")
             self.assertEqual(p_chk0.returncode, 0, p_chk0.stdout + p_chk0.stderr)
             d_chk0 = parse_json_output(p_chk0)
             self.assertEqual(d_chk0["status"], "ok")
             self.assertEqual(d_chk0["errors"], [])
             self.assertNotIn("drifts", d_chk0["data"])
-            self.assertEqual(d_chk0["data"], {"only": "all", "check": True, "drift_count": 0})
+            self.assertEqual(d_chk0["data"], {"only": "all", "check": True, "drift_count": 0, "notices": []})
 
     def test_update_changed_files_slim_json_schema(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -5962,7 +5980,7 @@ class TestDoctorUnreadableFiles(_DoctorTestCase):
                 self.assertEqual(snapshot_tree(repo), before)
 
                 level = "ERROR"
-                categories = {"agents_md": (self.CAT5,), "claude_md": (self.CAT3, self.CAT4)}.get(
+                categories = {"agents_md": (self.CAT5,), "claude_md": (self.CAT3,)}.get(
                     key, (self.CAT6,) if key in managed else (self.CAT4,)
                 )
                 if (key, how) == ("worker", "encoding"):
@@ -6087,7 +6105,7 @@ class TestDoctorUnreadableFiles(_DoctorTestCase):
         )
         agents.write_bytes(agents_raw)
 
-        rebuild = "必要な記述を AGENTS.md のマーカー外へ移し、CLAUDE.md を削除してから"
+        rebuild = "CLAUDE.md を UTF-8（BOM なし）で保存し直すか削除してから"
         stopped = [f"CLAUDE.md: {issue} -> {rebuild}再実行してください"]
         for own_rules in (b"", b"# own rules\n"):
             with self.subTest(own_rules=own_rules):
@@ -6103,6 +6121,17 @@ class TestDoctorUnreadableFiles(_DoctorTestCase):
                 self.assertEqual(claude.read_bytes(), claude_raw)
                 self.assertEqual(problems(), {})
 
+        # BOM 除去（UTF-8 BOM なしで保存し直し）でも修復でき、独自本文が保持されること
+        claude.write_bytes(bom + b"# own rules\n\n" + claude_raw)
+        self.assertEqual(
+            problems(), {f"CLAUDE.md: {issue}": f"{rebuild} tools/aico sync_agents を実行してください"}
+        )
+        claude.write_bytes(b"# own rules\n\n" + claude_raw)
+        self.assertEqual(run_script(repo, "sync_agents.py", clear_ci_env=True).returncode, 0)
+        self.assertEqual(claude.read_bytes(), b"# own rules\n\n" + claude_raw)
+        self.assertEqual(problems(), {})
+        claude.write_bytes(claude_raw)
+
         # claude を使わない設定では、消さずに残し、理由を示す
         proc = run_script(repo, "init.py", "--tools", "codex", clear_ci_env=True)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -6113,7 +6142,9 @@ class TestDoctorUnreadableFiles(_DoctorTestCase):
         shown = {message: fix for message, fix in problems().items() if "CLAUDE.md" in message}
         self.assertEqual(
             shown,
-            {f"CLAUDE.md を削除せず保護しました（{issue}）": "CLAUDE.md の内容を確認し、不要であれば削除してください"},
+            {
+                f"CLAUDE.md を削除せず保護しました（{issue}）": "CLAUDE.md を UTF-8（BOM なし）で保存し直すか、不要であれば削除してください"
+            },
         )
 
         # claude を使う設定へ戻すときは、書き込む前に停止し、案内どおりにすると進められる
@@ -7934,6 +7965,386 @@ class TestPolicyProcedures(_PolicyScriptsTestCase):
                 self.assertEqual(self._integrate_with_conflicts(copy, branch, how), [])
                 self.assertEqual(self._refs(copy / tkt["path"], "adrs"), [adr["id"]])
                 self.assertEqual(self._refs(copy / tkt["path"], "children"), [child["id"]])
+
+
+class TestClaudeMdCoexistenceAndDoctorCategories(_DoctorTestCase):
+    """CLAUDE.md のマーカー共存・移行・手書きスキップ・claude 無効化 3 分岐・Cat 3/4/5 分担テスト。"""
+
+    EXPECTED_BLOCK_LF = b"<!-- AICO:BEGIN -->\n@AGENTS.md\n<!-- AICO:END -->\n"
+    EXPECTED_BLOCK_CRLF = b"<!-- AICO:BEGIN -->\r\n@AGENTS.md\r\n<!-- AICO:END -->\r\n"
+
+    @classmethod
+    def _clean_repo(cls, root: Path, *, tools: str = "claude") -> Path:
+        repo = setup_installed_repo(root, integration_branch="develop", tools=tools)
+        path = repo / "management" / "aico-manifest.json"
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        for t in ("claude", "codex", "antigravity", "copilot"):
+            for lvl in ("high", "middle", "low"):
+                manifest["worker_models"][t][lvl]["model"] = f"{t}-{lvl}"
+                if t != "antigravity":
+                    manifest["worker_models"][t][lvl]["effort"] = "medium"
+        path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+        for script in ("sync_agents.py", "rebuild_indexes.py"):
+            proc = run_script(repo, script, clear_ci_env=True)
+            if proc.returncode != 0:
+                raise AssertionError(f"{script} failed:\n{proc.stdout}\n{proc.stderr}")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-m", "chore: baseline")
+        return repo
+
+    def _cat_problems(self, repo: Path) -> list[tuple[str, str, str]]:
+        _, data = self._doctor(repo)
+        return sorted(
+            (c["category"], c["level"], c["message"])
+            for c in data["data"]["checks"]
+            if c["level"] != "OK"
+        )
+
+    def test_claude_md_creation_legacy_migration_and_custom_append_preserve_eol(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = self._clean_repo(base / "repo", tools="claude")
+            claude = repo / "CLAUDE.md"
+
+            # 1. Missing CLAUDE.md -> sync_agents creates 3-line LF UTF-8 without BOM
+            claude.unlink()
+            p_chk = run_script(repo, "sync_agents.py", "--check", "--json", clear_ci_env=True)
+            self.assertEqual(p_chk.returncode, 1)
+            self.assertIn("要作成／更新: CLAUDE.md", parse_json_output(p_chk)["errors"])
+            p_sync = run_script(repo, "sync_agents.py", "--json", clear_ci_env=True)
+            self.assertEqual(p_sync.returncode, 0, p_sync.stdout + p_sync.stderr)
+            self.assertEqual(claude.read_bytes(), self.EXPECTED_BLOCK_LF)
+            self.assertEqual(self._doctor(repo, "--strict")[0], 0)
+
+            # 2. Legacy 1-line @AGENTS.md -> auto-migrates to 3-line marker block
+            for legacy in (b"@AGENTS.md", b"@AGENTS.md\r\n", b"\n@AGENTS.md\n\n"):
+                with self.subTest("legacy", legacy=legacy):
+                    claude.write_bytes(legacy)
+                    self.assertEqual(run_script(repo, "sync_agents.py", "--check", clear_ci_env=True).returncode, 1)
+                    self.assertEqual(run_script(repo, "sync_agents.py", clear_ci_env=True).returncode, 0)
+                    self.assertEqual(claude.read_bytes(), self.EXPECTED_BLOCK_LF)
+                    self.assertEqual(run_script(repo, "sync_agents.py", "--check", clear_ci_env=True).returncode, 0)
+
+            # 3. Custom CLAUDE.md appends marker block at EOF preserving LF / CRLF / whitespace-only line / no EOF EOL
+            append_cases = [
+                ("lf", b"# Project Rules\n", b"# Project Rules\n\n" + self.EXPECTED_BLOCK_LF),
+                ("crlf", b"# Project Rules\r\nLine 2\r\n", b"# Project Rules\r\nLine 2\r\n\r\n" + self.EXPECTED_BLOCK_CRLF),
+                ("crlf_trailing_blank", b"# Project Rules\r\n\r\n", b"# Project Rules\r\n\r\n" + self.EXPECTED_BLOCK_CRLF),
+                ("whitespace_line_kept", b"# Project Rules\n   \n", b"# Project Rules\n   \n\n" + self.EXPECTED_BLOCK_LF),
+                ("no_eof_eol_crlf", b"# Project Rules\r\nLine 2", b"# Project Rules\r\nLine 2\r\n\r\n" + self.EXPECTED_BLOCK_CRLF),
+                ("lone_cr_only_eol", b"# Project Rules\r", b"# Project Rules\r\r" + self.EXPECTED_BLOCK_LF),
+            ]
+            for label, src_bytes, expected_bytes in append_cases:
+                with self.subTest("append", label=label):
+                    claude.write_bytes(src_bytes)
+                    self.assertEqual(run_script(repo, "sync_agents.py", "--check", clear_ci_env=True).returncode, 1)
+                    p_app = run_script(repo, "sync_agents.py", "--json", clear_ci_env=True)
+                    self.assertEqual(p_app.returncode, 0, p_app.stdout + p_app.stderr)
+                    self.assertEqual(claude.read_bytes(), expected_bytes)
+                    self.assertEqual(run_script(repo, "sync_agents.py", "--check", clear_ci_env=True).returncode, 0)
+                    self.assertEqual(self._doctor(repo, "--strict")[0], 0)
+
+            # Lone CR roundtrip: append -> disable claude removes marker cleanly back to original bytes
+            claude.write_bytes(b"# Project Rules\r")
+            self.assertEqual(run_script(repo, "sync_agents.py", clear_ci_env=True).returncode, 0)
+            self.assertEqual(claude.read_bytes(), b"# Project Rules\r\r" + self.EXPECTED_BLOCK_LF)
+            self.assertEqual(run_script(repo, "init.py", "--tools", "codex", clear_ci_env=True).returncode, 0)
+            self.assertEqual(claude.read_bytes(), b"# Project Rules\r")
+            self.assertEqual(run_script(repo, "init.py", "--tools", "claude", clear_ci_env=True).returncode, 0)
+
+            # 4. Managed block sync updates inner content while preserving CRLF outside & inside
+            claude.write_bytes(
+                b"# Header\r\n\r\n<!-- AICO:BEGIN -->\r\noutdated\r\n<!-- AICO:END -->\r\n\r\n# Footer\r\n"
+            )
+            self.assertEqual(run_script(repo, "sync_agents.py", clear_ci_env=True).returncode, 0)
+            self.assertEqual(
+                claude.read_bytes(),
+                b"# Header\r\n\r\n" + self.EXPECTED_BLOCK_CRLF + b"\r\n# Footer\r\n",
+            )
+            self.assertEqual(self._doctor(repo, "--strict")[0], 0)
+
+            # 5. CLAUDE.md containing AICO:OVERRIDE block does not self-corrupt on append, re-sync, or disable
+            for ov_label, ov_src in (
+                ("override_at_eof", b"# Custom\n<!-- AICO:OVERRIDE:BEGIN -->\nfoo\n<!-- AICO:OVERRIDE:END -->\n"),
+                ("override_with_trailing", b"<!-- AICO:OVERRIDE:BEGIN -->\nfoo\n<!-- AICO:OVERRIDE:END -->\nbar\n"),
+            ):
+                with self.subTest("override_coexist", label=ov_label):
+                    claude.write_bytes(ov_src)
+                    p_ov_app = run_script(repo, "sync_agents.py", "--json", clear_ci_env=True)
+                    self.assertEqual(p_ov_app.returncode, 0, p_ov_app.stdout + p_ov_app.stderr)
+                    self.assertEqual(claude.read_bytes(), ov_src + b"\n" + self.EXPECTED_BLOCK_LF)
+                    self.assertEqual(run_script(repo, "sync_agents.py", "--check", clear_ci_env=True).returncode, 0)
+                    self.assertEqual(self._doctor(repo, "--strict")[0], 0)
+                    # Drift in managed block re-syncs without failing on AICO:OVERRIDE trailing check
+                    claude.write_bytes(ov_src + b"\n<!-- AICO:BEGIN -->\nold\n<!-- AICO:END -->\n")
+                    self.assertEqual(run_script(repo, "sync_agents.py", clear_ci_env=True).returncode, 0)
+                    self.assertEqual(claude.read_bytes(), ov_src + b"\n" + self.EXPECTED_BLOCK_LF)
+                    # Disabling claude cleanly removes only AICO:BEGIN block back to original ov_src
+                    self.assertEqual(run_script(repo, "init.py", "--tools", "codex", clear_ci_env=True).returncode, 0)
+                    self.assertEqual(claude.read_bytes(), ov_src)
+                    self.assertEqual(self._doctor(repo, "--strict")[0], 0)
+                    self.assertEqual(run_script(repo, "init.py", "--tools", "claude", clear_ci_env=True).returncode, 0)
+
+    def test_handwritten_agents_ref_skips_with_notices_and_passes_strict_doctor(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = self._clean_repo(base / "handwritten", tools="claude")
+            claude = repo / "CLAUDE.md"
+            handwritten_bytes = b"# Custom CLAUDE\r\n\r\n   @./AGENTS.md\t\r\n\r\n## Local Rules\r\n"
+            claude.write_bytes(handwritten_bytes)
+
+            # sync_agents --dry-run, normal, and --check all return OK + notices and keep CLAUDE.md untouched
+            for args in (("--dry-run", "--json"), ("--json",), ("--check", "--json")):
+                with self.subTest(args=args):
+                    proc = run_script(repo, "sync_agents.py", *args, clear_ci_env=True)
+                    self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                    d = parse_json_output(proc)
+                    self.assertEqual(d["status"], "ok")
+                    self.assertEqual(d["warnings"], [])
+                    self.assertEqual(len(d["data"]["notices"]), 1)
+                    self.assertIn("手書きの @AGENTS.md 参照が既にあるため", d["data"]["notices"][0])
+                    self.assertEqual(claude.read_bytes(), handwritten_bytes)
+
+            p_txt = run_script(repo, "sync_agents.py", clear_ci_env=True)
+            self.assertEqual(p_txt.returncode, 0)
+            self.assertIn("通知:", p_txt.stdout)
+            self.assertIn("手書きの @AGENTS.md 参照が既にあるため", p_txt.stdout)
+
+            # init.py also emits notices in JSON and text with status=ok
+            p_init = run_script(repo, "init.py", "--tools", "claude", "--json", clear_ci_env=True)
+            self.assertEqual(p_init.returncode, 0, p_init.stdout + p_init.stderr)
+            d_init = parse_json_output(p_init)
+            self.assertEqual(d_init["status"], "ok")
+            self.assertEqual(len(d_init["data"]["notices"]), 1)
+            self.assertEqual(claude.read_bytes(), handwritten_bytes)
+
+            p_init_txt = run_script(repo, "init.py", "--tools", "claude", clear_ci_env=True)
+            self.assertEqual(p_init_txt.returncode, 0)
+            self.assertIn("通知:", p_init_txt.stdout)
+
+            # doctor --strict passes with zero warnings/errors
+            rc, doc = self._doctor(repo, "--strict")
+            self.assertEqual(rc, 0, doc)
+            self.assertEqual(doc["warnings"], [])
+            self.assertEqual(doc["errors"], [])
+
+            # Fenced / commented / 4-space indented @AGENTS.md is NOT treated as handwritten ref -> appends marker
+            non_ref = b"```md\n@AGENTS.md\n```\n<!-- @AGENTS.md -->\n    @AGENTS.md\n"
+            claude.write_bytes(non_ref)
+            p_app = run_script(repo, "sync_agents.py", "--json", clear_ci_env=True)
+            self.assertEqual(p_app.returncode, 0, p_app.stdout + p_app.stderr)
+            self.assertEqual(parse_json_output(p_app)["data"]["notices"], [])
+            self.assertEqual(claude.read_bytes(), non_ref + b"\n" + self.EXPECTED_BLOCK_LF)
+
+    def test_claude_disable_three_branches_and_abnormal_handling(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = self._clean_repo(base / "disable", tools="claude")
+            claude = repo / "CLAUDE.md"
+
+            # Branch 1: Empty outside markers (or whitespace-only / legacy 1-line) -> deleted
+            for label, content in (
+                ("only_block", self.EXPECTED_BLOCK_LF),
+                ("blank_outside", b"  \r\n\n" + self.EXPECTED_BLOCK_CRLF + b"\t\n"),
+                ("legacy_one_line", b"@AGENTS.md\r\n"),
+            ):
+                with self.subTest("delete", label=label):
+                    claude.write_bytes(content)
+                    self.assertEqual(run_script(repo, "init.py", "--tools", "codex", clear_ci_env=True).returncode, 0)
+                    self.assertFalse(claude.exists())
+                    self.assertEqual(self._doctor(repo, "--strict")[0], 0)
+                    self.assertEqual(run_script(repo, "init.py", "--tools", "claude", clear_ci_env=True).returncode, 0)
+
+            # Branch 2: Non-empty outside markers -> removes only marker + at most 1 separator blank line, preserves EOL
+            remove_cases = [
+                ("tail_crlf", b"# Header\r\n\r\n" + self.EXPECTED_BLOCK_CRLF, b"# Header\r\n"),
+                ("tail_two_blanks", b"# Header\n\n\n" + self.EXPECTED_BLOCK_LF, b"# Header\n\n"),
+                ("tail_ws_line_kept", b"# Header\n   \n\n" + self.EXPECTED_BLOCK_LF, b"# Header\n   \n"),
+                ("head_crlf", self.EXPECTED_BLOCK_CRLF + b"\r\n# Tail\r\n", b"# Tail\r\n"),
+                ("middle_prefers_pre", b"# Head\n\n" + self.EXPECTED_BLOCK_LF + b"\n# Tail\n", b"# Head\n\n# Tail\n"),
+                ("middle_fallback_post", b"# Head\n" + self.EXPECTED_BLOCK_LF + b"\n# Tail\n", b"# Head\n# Tail\n"),
+                ("middle_no_eof_eol", b"# Head\r\n\r\n" + self.EXPECTED_BLOCK_CRLF + b"# Tail", b"# Head\r\n# Tail"),
+            ]
+            for label, src_bytes, expected_bytes in remove_cases:
+                with self.subTest("remove_block", label=label):
+                    claude.write_bytes(src_bytes)
+                    p_off = run_script(repo, "init.py", "--tools", "codex", "--json", clear_ci_env=True)
+                    self.assertEqual(p_off.returncode, 0, p_off.stdout + p_off.stderr)
+                    self.assertEqual(claude.read_bytes(), expected_bytes)
+                    self.assertEqual(parse_json_output(p_off)["warnings"], [])
+                    self.assertEqual(self._doctor(repo, "--strict")[0], 0)
+                    self.assertEqual(run_script(repo, "init.py", "--tools", "claude", clear_ci_env=True).returncode, 0)
+
+            # Branch 3: Unmarked custom CLAUDE.md (with or without handwritten @AGENTS.md) -> untouched & no warning
+            self.assertEqual(run_script(repo, "init.py", "--tools", "codex", clear_ci_env=True).returncode, 0)
+            for custom in (b"# Own only\r\n", b"# Own with ref\n@AGENTS.md\n"):
+                with self.subTest("protect_custom", custom=custom):
+                    claude.write_bytes(custom)
+                    p_s = run_script(repo, "sync_agents.py", "--json", clear_ci_env=True)
+                    self.assertEqual(p_s.returncode, 0, p_s.stdout + p_s.stderr)
+                    self.assertEqual(parse_json_output(p_s)["warnings"], [])
+                    self.assertEqual(claude.read_bytes(), custom)
+                    self.assertEqual(self._doctor(repo, "--strict")[0], 0)
+
+            # Abnormal CLAUDE.md when claude is disabled:
+            # - non-UTF-8 / BOM / directory -> protected with WARN (status=warn), Cat 4 WARN + new remediation
+            # - broken marker -> ERROR (sync_agents fails, doctor Cat 5 ERROR)
+            for label, setup_fn, warn_substr, rem_substr in (
+                (
+                    "non_utf8",
+                    lambda: claude.write_bytes(b"\x82\xa0bad\n"),
+                    "UTF-8 として読み込めません",
+                    "UTF-8（BOM なし）で保存し直すか、不要であれば削除してください",
+                ),
+                (
+                    "bom",
+                    lambda: claude.write_bytes(b"\xef\xbb\xbf# bom\n"),
+                    "UTF-8 BOM が含まれています",
+                    "UTF-8（BOM なし）で保存し直すか、不要であれば削除してください",
+                ),
+                (
+                    "directory",
+                    lambda: (claude.unlink(missing_ok=True), claude.mkdir(), (claude / "k.txt").write_text("k\n", encoding="utf-8")),
+                    "ディレクトリが存在します",
+                    "シンボリックリンクや非ファイルを解消し、通常ファイルへ置き換えるか不要であれば削除してください",
+                ),
+            ):
+                with self.subTest("disabled_warn", label=label):
+                    if claude.is_dir():
+                        shutil.rmtree(claude)
+                    elif claude.exists():
+                        claude.unlink()
+                    setup_fn()
+                    p_sw = run_script(repo, "sync_agents.py", "--json", clear_ci_env=True)
+                    self.assertEqual(p_sw.returncode, 0, p_sw.stdout + p_sw.stderr)
+                    d_sw = parse_json_output(p_sw)
+                    self.assertEqual(d_sw["status"], "warn")
+                    self.assertTrue(any("CLAUDE.md を削除せず保護しました" in w and warn_substr in w for w in d_sw["warnings"]))
+                    rc_d, doc_d = self._doctor(repo)
+                    self.assertEqual(rc_d, 0)
+                    cat4_warns = self._items(doc_d, self.CAT4, "WARN")
+                    self.assertEqual(len(cat4_warns), 1, doc_d)
+                    self.assertIn(rem_substr, cat4_warns[0]["remediation"])
+                    self.assertEqual(self._items(doc_d, self.CAT5, "ERROR"), [])
+                    self.assertEqual(self._doctor(repo, "--strict")[0], 1)
+
+            if claude.is_dir():
+                shutil.rmtree(claude)
+            claude.write_bytes(b"<!-- AICO:BEGIN -->\n@AGENTS.md\n")
+            p_brk = run_script(repo, "sync_agents.py", "--json", clear_ci_env=True)
+            self.assertEqual(p_brk.returncode, 1)
+            self.assertTrue(any("CLAUDE.md" in e for e in parse_json_output(p_brk)["errors"]))
+            brk_problems = self._cat_problems(repo)
+            self.assertEqual(len(brk_problems), 1, brk_problems)
+            self.assertEqual(brk_problems[0][:2], (self.CAT5, "ERROR"))
+            self.assertIn("CLAUDE.md:", brk_problems[0][2])
+
+    def test_doctor_claude_md_category_separation_no_duplicates(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = self._clean_repo(base / "cats", tools="claude")
+            claude = repo / "CLAUDE.md"
+
+            # Missing -> Cat 3 ERROR only (no Cat 4 drift)
+            claude.unlink()
+            miss_problems = self._cat_problems(repo)
+            self.assertEqual(miss_problems, [(self.CAT3, "ERROR", "tools に claude が有効ですが CLAUDE.md が存在しません")])
+
+            # Directory -> Cat 3 ERROR only
+            claude.mkdir()
+            (claude / "k.txt").write_text("k\n", encoding="utf-8")
+            dir_problems = self._cat_problems(repo)
+            self.assertEqual(len(dir_problems), 1, dir_problems)
+            self.assertEqual(dir_problems[0][:2], (self.CAT3, "ERROR"))
+            self.assertIn("CLAUDE.md が通常ファイルではありません", dir_problems[0][2])
+            shutil.rmtree(claude)
+
+            # Non-UTF-8 and BOM -> Cat 3 ERROR only
+            for raw, substr in (
+                (b"\x82\xa0bad\n", "UTF-8 として読み込めません"),
+                (b"\xef\xbb\xbf# bom\n", "UTF-8 BOM が含まれています"),
+            ):
+                claude.write_bytes(raw)
+                enc_problems = self._cat_problems(repo)
+                self.assertEqual(len(enc_problems), 1, enc_problems)
+                self.assertEqual(enc_problems[0][:2], (self.CAT3, "ERROR"))
+                self.assertIn(substr, enc_problems[0][2])
+
+            # Broken marker (including invalid AICO:AUTO <id>) -> Cat 5 ERROR only
+            for broken_claude in (
+                b"<!-- AICO:BEGIN -->\n@AGENTS.md\n",
+                b"<!-- AICO:AUTO:BEGIN:Bad_Id -->\n<!-- AICO:AUTO:END:Bad_Id -->\n",
+            ):
+                claude.write_bytes(broken_claude)
+                brk_problems = self._cat_problems(repo)
+                self.assertEqual(len(brk_problems), 1, brk_problems)
+                self.assertEqual(brk_problems[0][:2], (self.CAT5, "ERROR"))
+                self.assertIn("CLAUDE.md:", brk_problems[0][2])
+
+            # Sync drift (block mismatch, legacy 1-line, unmarked custom) -> Cat 4 ERROR only
+            for raw in (
+                b"<!-- AICO:BEGIN -->\nold\n<!-- AICO:END -->\n",
+                b"@AGENTS.md\n",
+                b"# Custom without marker\n",
+            ):
+                claude.write_bytes(raw)
+                rc, data = self._doctor(repo)
+                self.assertEqual(rc, 1)
+                problems = [(c["category"], c["level"], c["message"]) for c in data["data"]["checks"] if c["level"] != "OK"]
+                self.assertEqual(len(problems), 1, problems)
+                self.assertEqual(problems[0][0], self.CAT4)
+                self.assertIn("同期ドリフト:", problems[0][2])
+
+            # Disabled: lingering marker / legacy 1-line -> Cat 4 ERROR only
+            claude.write_bytes(self.EXPECTED_BLOCK_LF)
+            self.assertEqual(run_script(repo, "init.py", "--tools", "codex", clear_ci_env=True).returncode, 0)
+            for leftover in (self.EXPECTED_BLOCK_LF, b"# h\n\n" + self.EXPECTED_BLOCK_LF, b"@AGENTS.md\n"):
+                claude.write_bytes(leftover)
+                rc, data = self._doctor(repo)
+                self.assertEqual(rc, 1)
+                problems = [(c["category"], c["level"], c["message"]) for c in data["data"]["checks"] if c["level"] != "OK"]
+                self.assertEqual(len(problems), 1, problems)
+                self.assertEqual(problems[0][0], self.CAT4)
+                self.assertIn("同期ドリフト:", problems[0][2])
+
+    def test_claude_md_symlink_categories_with_skip(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = self._clean_repo(base / "sym_cats", tools="claude")
+            outside = base / "outside_claude.md"
+            outside.write_text("# outside\n", encoding="utf-8", newline="\n")
+            claude = repo / "CLAUDE.md"
+            claude.unlink()
+            create_symlink_or_skip(self, claude, outside)
+
+            # claude enabled: symlink -> Cat 3 ERROR only, sync_agents stops without touching symlink target
+            sym_problems = self._cat_problems(repo)
+            self.assertEqual(len(sym_problems), 1, sym_problems)
+            self.assertEqual(sym_problems[0][:2], (self.CAT3, "ERROR"))
+            self.assertIn("CLAUDE.md がシンボリックリンクです", sym_problems[0][2])
+            p_on = run_script(repo, "sync_agents.py", "--json", clear_ci_env=True)
+            self.assertEqual(p_on.returncode, 1)
+            self.assertTrue(claude.is_symlink())
+            self.assertEqual(outside.read_text(encoding="utf-8"), "# outside\n")
+
+            # Switch to codex (remove symlink temporarily so init can switch, then re-link)
+            claude.unlink()
+            self.assertEqual(run_script(repo, "init.py", "--tools", "codex", clear_ci_env=True).returncode, 0)
+            create_symlink_or_skip(self, claude, outside)
+            p_off = run_script(repo, "sync_agents.py", "--json", clear_ci_env=True)
+            self.assertEqual(p_off.returncode, 0, p_off.stdout + p_off.stderr)
+            d_off = parse_json_output(p_off)
+            self.assertEqual(d_off["status"], "warn")
+            self.assertTrue(any("CLAUDE.md を削除せず保護しました" in w for w in d_off["warnings"]))
+            rc, doc = self._doctor(repo)
+            self.assertEqual(rc, 0)
+            cat4_warns = self._items(doc, self.CAT4, "WARN")
+            self.assertEqual(len(cat4_warns), 1, doc)
+            self.assertIn("シンボリックリンクや非ファイルを解消し", cat4_warns[0]["remediation"])
+            self.assertEqual(self._items(doc, self.CAT3, "ERROR"), [])
+            self.assertEqual(self._items(doc, self.CAT5, "ERROR"), [])
+            self.assertTrue(claude.is_symlink())
+            self.assertEqual(outside.read_text(encoding="utf-8"), "# outside\n")
 
 
 if __name__ == "__main__":
