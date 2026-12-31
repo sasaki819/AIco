@@ -47,8 +47,6 @@ class SyncPlan:
     errors: list[str] = field(default_factory=list)
     # Unreadable or marker-corrupted SKILL.md of aico-* skills: (repo-relative path, problems)
     skill_md_errors: list[tuple[str, list[str]]] = field(default_factory=list)
-    # Copies left as they are because the SKILL.md of a project's own skill is unreadable
-    unsynced: list[str] = field(default_factory=list)
 
 
 def _logical_rel(path: Path, base: Path) -> str:
@@ -571,6 +569,25 @@ def _has_any_file_or_symlink(directory: Path) -> bool:
     return False
 
 
+def _collect_files_and_symlinks(root_dir: Path) -> list[Path]:
+    """Collect all files and symlinks under root_dir without descending into symlinked directories."""
+    collected: list[Path] = []
+
+    def _walk(cur_dir: Path) -> None:
+        try:
+            entries = sorted(cur_dir.iterdir(), key=lambda p: p.name)
+        except OSError:
+            return
+        for entry in entries:
+            if entry.is_symlink() or entry.is_file():
+                collected.append(entry)
+            elif entry.is_dir():
+                _walk(entry)
+
+    _walk(root_dir)
+    return collected
+
+
 def _collect_unexpected_empty_dirs(
     base_dir: Path,
     expected_rel_dirs: set[str],
@@ -578,12 +595,13 @@ def _collect_unexpected_empty_dirs(
     *,
     seen_delete_dirs: set[Path],
     skip_top_names: set[str] | None = None,
+    rel_prefix: str = "",
 ) -> None:
     """Detect directories outside expected_rel_dirs that contain no files or symlinks."""
     if not base_dir.is_dir() or base_dir.is_symlink():
         return
 
-    def _walk(cur_dir: Path, rel_prefix: str) -> None:
+    def _walk(cur_dir: Path, cur_rel_prefix: str) -> None:
         try:
             entries = sorted(cur_dir.iterdir(), key=lambda p: p.name)
         except OSError:
@@ -591,15 +609,15 @@ def _collect_unexpected_empty_dirs(
         for entry in entries:
             if entry.is_symlink() or not entry.is_dir():
                 continue
-            if rel_prefix == "" and skip_top_names and entry.name in skip_top_names:
+            if cur_rel_prefix == "" and skip_top_names and entry.name in skip_top_names:
                 continue
-            rel = entry.name if not rel_prefix else f"{rel_prefix}/{entry.name}"
+            rel = entry.name if not cur_rel_prefix else f"{cur_rel_prefix}/{entry.name}"
             if rel not in expected_rel_dirs and not _has_any_file_or_symlink(entry):
                 _add_delete_dir(plan, entry, seen_delete_dirs)
                 continue
             _walk(entry, rel)
 
-    _walk(base_dir, "")
+    _walk(base_dir, rel_prefix)
 
 
 def _expected_dirs_for_rel_paths(rel_paths: Iterable[str]) -> set[str]:
@@ -645,14 +663,24 @@ def _read_normalized_lf_text(path: Path) -> str:
 
 
 def iter_skill_files(src_skills: Path) -> Iterator[Path]:
-    """Yield the files under .agents/skills/ to be mirrored: neither symlinks (nor what they lead to) nor caches."""
+    """Yield files under .agents/skills/aico-* real directories, excluding symlinks and bytecode caches."""
     if not src_skills.is_dir() or src_skills.is_symlink():
         return
-    for p in sorted(src_skills.rglob("*")):
-        if "__pycache__" in p.parts or p.suffix.lower() in BYTECODE_CACHE_EXTS:
-            continue
-        if p.is_file() and not p.is_symlink():
-            yield p
+
+    def _walk(cur_dir: Path) -> Iterator[Path]:
+        for entry in sorted(cur_dir.iterdir(), key=lambda p: p.name):
+            if entry.is_symlink():
+                continue
+            if entry.name == "__pycache__" and entry.is_dir():
+                continue
+            if entry.is_dir():
+                yield from _walk(entry)
+            elif entry.is_file() and entry.suffix.lower() not in BYTECODE_CACHE_EXTS:
+                yield entry
+
+    for sd in sorted(src_skills.iterdir(), key=lambda p: p.name):
+        if sd.is_dir() and not sd.is_symlink() and sd.name.startswith("aico-"):
+            yield from _walk(sd)
 
 
 def _plan_skills_and_overlays(
@@ -666,8 +694,8 @@ def _plan_skills_and_overlays(
 ) -> dict[str, str | UnreadableFileError]:
     """Plan optional skill deploy/removal and overlay injection/removal in a single pass.
 
-    Returns effective skills file map for downstream tool mirroring. An error stands for a SKILL.md that
-    exists but cannot be read, whose mirrored copies must be left alone.
+    Returns effective skills file map for downstream tool mirroring. An UnreadableFileError sentinel
+    marks an existing unreadable file so its mirrored copy is left untouched unless removed/replaced.
     """
     src_skills = repo / ".agents" / "skills"
     opt_tpl_dir = mgmt / "templates" / "optional-skills"
@@ -679,9 +707,9 @@ def _plan_skills_and_overlays(
         try:
             effective_skills[rel] = read_text_utf8(p).removeprefix("\ufeff")
         except UnreadableFileError as exc:
-            # Handled per-skill, on mirroring, or in doctor.py UTF-8 validation
-            if p.name == "SKILL.md":
-                effective_skills[rel] = exc
+            effective_skills[rel] = exc
+
+    reported_skill_md_rels: set[str] = set()
 
     core_aico_skills = (
         sorted(
@@ -720,6 +748,7 @@ def _plan_skills_and_overlays(
                     existing_text = read_text_utf8(dst_md).removeprefix("\ufeff")
                 except UnreadableFileError as exc:
                     plan.skill_md_errors.append((_logical_rel(dst_md, repo), [exc.reason]))
+                    reported_skill_md_rels.add(f"{skill_name}/SKILL.md")
                     marker_corrupted = True
                 else:
                     _, m_errs = validate_markers(existing_text)
@@ -765,11 +794,10 @@ def _plan_skills_and_overlays(
                 effective_skills[f"{skill_name}/{rel_in_skill}"] = expected_content
 
             if skill_dir.is_dir() and not skill_dir.is_symlink():
-                for extra in sorted(skill_dir.rglob("*")):
-                    if extra.is_file() or extra.is_symlink():
-                        rel_extra = _logical_rel(extra, skill_dir)
-                        if rel_extra not in expected_rel_files:
-                            _add_delete(plan, extra, seen_deletes)
+                for extra in _collect_files_and_symlinks(skill_dir):
+                    rel_extra = _logical_rel(extra, skill_dir)
+                    if rel_extra not in expected_rel_files:
+                        _add_delete(plan, extra, seen_deletes)
                 _collect_unexpected_empty_dirs(
                     skill_dir,
                     expected_rel_dirs,
@@ -782,9 +810,7 @@ def _plan_skills_and_overlays(
             if skill_dir.is_symlink():
                 _add_delete(plan, skill_dir, seen_deletes)
             elif skill_dir.is_dir():
-                existing_entries = [
-                    p for p in sorted(skill_dir.rglob("*")) if p.is_file() or p.is_symlink()
-                ]
+                existing_entries = _collect_files_and_symlinks(skill_dir)
                 if existing_entries:
                     for entry in existing_entries:
                         _add_delete(plan, entry, seen_deletes)
@@ -798,12 +824,22 @@ def _plan_skills_and_overlays(
     for skill_name in core_aico_skills:
         dst_md = src_skills / skill_name / "SKILL.md"
         rel_md = f"{skill_name}/SKILL.md"
+        if dst_md.is_symlink():
+            plan.skill_md_errors.append(
+                (_logical_rel(dst_md, repo), ["シンボリックリンクは許可されていません"])
+            )
+            effective_skills[rel_md] = UnreadableFileError(
+                dst_md, "シンボリックリンクは許可されていません"
+            )
+            reported_skill_md_rels.add(rel_md)
+            continue
         if not dst_md.is_file() or skill_name in errored_skills:
             continue
         try:
             existing_text = read_text_utf8(dst_md).removeprefix("\ufeff")
         except UnreadableFileError as exc:
             plan.skill_md_errors.append((_logical_rel(dst_md, repo), [exc.reason]))
+            reported_skill_md_rels.add(rel_md)
             continue
 
         _, m_errs = validate_markers(existing_text)
@@ -820,6 +856,16 @@ def _plan_skills_and_overlays(
             plan.writes.append((dst_md, expected_content))
         effective_skills[rel_md] = expected_content
 
+    # Report unreadable files remaining in final effective_skills without double-reporting
+    for rel, val in sorted(effective_skills.items()):
+        if not isinstance(val, UnreadableFileError) or rel in reported_skill_md_rels:
+            continue
+        posix_rel = PurePosixPath(rel)
+        if len(posix_rel.parts) == 2 and posix_rel.name == "SKILL.md":
+            plan.skill_md_errors.append((_logical_rel(val.path, repo), [val.reason]))
+        else:
+            plan.errors.append(f"{_logical_rel(val.path, repo)}: {val.reason}")
+
     return effective_skills
 
 
@@ -833,60 +879,73 @@ def _plan_skills_mirror_from_map(
     seen_delete_dirs: set[Path],
     disabled_optional_skills: set[str],
 ) -> None:
+    if dst_dir.is_symlink() or (dst_dir.exists() and not dst_dir.is_dir()):
+        plan.errors.append(
+            f"{_logical_rel(dst_dir, repo)}: 同期先ルートが通常ディレクトリではありません（シンボリックリンクまたはファイル）"
+        )
+        return
+
     expected_rel_dirs = _expected_dirs_for_rel_paths(effective_skills.keys())
-    root_blocked = False
-    if effective_skills and (dst_dir.exists() or dst_dir.is_symlink()):
-        if dst_dir.is_symlink() or not dst_dir.is_dir():
-            _add_delete(plan, dst_dir, seen_deletes)
-            root_blocked = True
 
     for rel, content in sorted(effective_skills.items()):
-        dst_file = dst_dir / rel
         if isinstance(content, UnreadableFileError):
-            plan.unsynced.append(
-                f"同期できません: {_logical_rel(dst_file, repo)}（{_logical_rel(content.path, repo)}: {content.reason}）"
-            )
             continue
-        blocked = root_blocked or _mark_ancestor_conflicts(dst_dir, rel, plan, seen_deletes)
-        if not root_blocked and dst_file.is_symlink():
+        dst_file = dst_dir / rel
+        blocked = _mark_ancestor_conflicts(dst_dir, rel, plan, seen_deletes)
+        if dst_file.is_symlink():
             _add_delete(plan, dst_file, seen_deletes)
         if blocked or dst_file.is_symlink() or not _file_matches_text(dst_file, content):
             plan.writes.append((dst_file, content))
 
     if dst_dir.is_dir() and not dst_dir.is_symlink():
-        for p in sorted(dst_dir.rglob("*")):
-            if p.is_file() or p.is_symlink():
+        for entry in sorted(dst_dir.iterdir(), key=lambda p: p.name):
+            if not entry.name.startswith("aico-"):
+                continue
+            if entry.is_symlink() or not entry.is_dir():
+                rel = _logical_rel(entry, dst_dir)
+                if rel not in effective_skills:
+                    _add_delete(plan, entry, seen_deletes)
+                continue
+            for p in _collect_files_and_symlinks(entry):
                 rel = _logical_rel(p, dst_dir)
                 if rel not in effective_skills:
                     _add_delete(plan, p, seen_deletes)
-        _collect_unexpected_empty_dirs(
-            dst_dir,
-            expected_rel_dirs,
-            plan,
-            seen_delete_dirs=seen_delete_dirs,
-            skip_top_names=disabled_optional_skills,
-        )
+            if entry.name in disabled_optional_skills:
+                continue
+            if entry.name not in expected_rel_dirs and not _has_any_file_or_symlink(entry):
+                _add_delete_dir(plan, entry, seen_delete_dirs)
+            else:
+                _collect_unexpected_empty_dirs(
+                    entry,
+                    expected_rel_dirs,
+                    plan,
+                    seen_delete_dirs=seen_delete_dirs,
+                    rel_prefix=entry.name,
+                )
 
 
-def _plan_remove_tree(
+def _plan_remove_aico_skills(
     dst_dir: Path,
     plan: SyncPlan,
     *,
     seen_deletes: set[Path],
     seen_delete_dirs: set[Path],
 ) -> None:
-    if dst_dir.is_symlink():
-        _add_delete(plan, dst_dir, seen_deletes)
-    elif dst_dir.is_dir():
-        existing_entries = [p for p in sorted(dst_dir.rglob("*")) if p.is_file() or p.is_symlink()]
-        if existing_entries:
-            for p in existing_entries:
-                _add_delete(plan, p, seen_deletes)
-            plan.cleanup_dirs.append(dst_dir)
+    if dst_dir.is_symlink() or not dst_dir.is_dir():
+        return
+    for entry in sorted(dst_dir.iterdir(), key=lambda p: p.name):
+        if not entry.name.startswith("aico-"):
+            continue
+        if entry.is_symlink() or not entry.is_dir():
+            _add_delete(plan, entry, seen_deletes)
         else:
-            _add_delete_dir(plan, dst_dir, seen_delete_dirs)
-    elif dst_dir.exists():
-        _add_delete(plan, dst_dir, seen_deletes)
+            existing_entries = _collect_files_and_symlinks(entry)
+            if existing_entries:
+                for p in existing_entries:
+                    _add_delete(plan, p, seen_deletes)
+                plan.cleanup_dirs.append(entry)
+            else:
+                _add_delete_dir(plan, entry, seen_delete_dirs)
 
 
 def plan_sync(ctx: AicoContext, *, only: str = "all", collect_errors: bool = False) -> SyncPlan:
@@ -932,16 +991,17 @@ def plan_sync(ctx: AicoContext, *, only: str = "all", collect_errors: bool = Fal
                     seen_delete_dirs=seen_delete_dirs,
                     disabled_optional_skills=disabled_optional,
                 )
-                for skill_name in OPTIONAL_SKILLS:
-                    if not opt_map[skill_name]:
-                        dst_skill_dir = dst / skill_name
-                        if dst_skill_dir.is_dir() and not dst_skill_dir.is_symlink():
-                            if any(p.is_file() or p.is_symlink() for p in dst_skill_dir.rglob("*")):
-                                plan.cleanup_dirs.append(dst_skill_dir)
-                            else:
-                                _add_delete_dir(plan, dst_skill_dir, seen_delete_dirs)
+                if dst.is_dir() and not dst.is_symlink():
+                    for skill_name in OPTIONAL_SKILLS:
+                        if not opt_map[skill_name]:
+                            dst_skill_dir = dst / skill_name
+                            if dst_skill_dir.is_dir() and not dst_skill_dir.is_symlink():
+                                if _has_any_file_or_symlink(dst_skill_dir):
+                                    plan.cleanup_dirs.append(dst_skill_dir)
+                                else:
+                                    _add_delete_dir(plan, dst_skill_dir, seen_delete_dirs)
             else:
-                _plan_remove_tree(
+                _plan_remove_aico_skills(
                     dst,
                     plan,
                     seen_deletes=seen_deletes,
@@ -1056,7 +1116,7 @@ def _cleanup_empty_dirs(paths: list[Path], stop_roots: set[Path]) -> None:
     dirs: set[Path] = {p.parent for p in paths}
     for d in sorted(dirs, key=lambda x: len(x.parts), reverse=True):
         cur = d
-        while cur not in stop_roots and cur.exists() and cur.is_dir():
+        while cur not in stop_roots and not cur.is_symlink() and cur.exists() and cur.is_dir():
             try:
                 next(cur.iterdir())
                 break
@@ -1070,10 +1130,10 @@ def _cleanup_empty_dirs(paths: list[Path], stop_roots: set[Path]) -> None:
 
 def _cleanup_empty_subtrees(roots: list[Path], stop_roots: set[Path]) -> None:
     for root_dir in roots:
-        if not root_dir.exists() or not root_dir.is_dir():
+        if root_dir.is_symlink() or not root_dir.exists() or not root_dir.is_dir():
             continue
         subdirs = sorted(
-            (p for p in root_dir.rglob("*") if p.is_dir()),
+            (p for p in root_dir.rglob("*") if p.is_dir() and not p.is_symlink()),
             key=lambda x: len(x.parts),
             reverse=True,
         )
@@ -1083,7 +1143,7 @@ def _cleanup_empty_subtrees(roots: list[Path], stop_roots: set[Path]) -> None:
             except OSError:
                 pass
         cur = root_dir
-        while cur not in stop_roots and cur.exists() and cur.is_dir():
+        while cur not in stop_roots and not cur.is_symlink() and cur.exists() and cur.is_dir():
             try:
                 cur.rmdir()
             except OSError:
@@ -1098,10 +1158,7 @@ def apply_sync(
     dry_run: bool = False,
     plan: SyncPlan | None = None,
 ) -> tuple[list[str], list[str], list[str]]:
-    """Apply agent synchronization. Returns (changed_files, deleted_files, warnings).
-
-    The warnings include the copies that could not be synchronized (SyncPlan.unsynced).
-    """
+    """Apply agent synchronization. Returns (changed_files, deleted_files, warnings)."""
     if plan is None:
         plan = plan_sync(ctx, only=only)
     changed: list[str] = []
@@ -1125,18 +1182,21 @@ def apply_sync(
             deleted_paths.append(path)
             deleted.append(_logical_rel(path, ctx.repo_root))
 
+    deleted_dir_paths: list[Path] = []
     for d in plan.delete_dirs:
         if d.is_symlink():
             if not dry_run:
                 _remove_symlink(d)
+            deleted_dir_paths.append(d)
             deleted.append(_logical_rel(d, ctx.repo_root))
         elif d.is_dir():
             if not dry_run:
                 shutil.rmtree(d)
+            deleted_dir_paths.append(d)
             deleted.append(_logical_rel(d, ctx.repo_root))
 
-    if not dry_run and deleted_paths:
-        _cleanup_empty_dirs(deleted_paths, stop_roots=stop_roots)
+    if not dry_run and (deleted_paths or deleted_dir_paths):
+        _cleanup_empty_dirs(deleted_paths + deleted_dir_paths, stop_roots=stop_roots)
 
     if not dry_run and plan.cleanup_dirs:
         _cleanup_empty_subtrees(plan.cleanup_dirs, stop_roots=stop_roots)
@@ -1151,7 +1211,7 @@ def apply_sync(
         if write_text_atomic(path, content, dry_run=dry_run):
             changed.append(_logical_rel(path, ctx.repo_root))
 
-    return changed, deleted, plan.warnings + plan.unsynced
+    return changed, deleted, plan.warnings
 
 
 def _plan_to_drifts(ctx: AicoContext, plan: SyncPlan) -> list[str]:
@@ -1168,15 +1228,15 @@ def _plan_to_drifts(ctx: AicoContext, plan: SyncPlan) -> list[str]:
 def check_sync_drift(ctx: AicoContext, *, only: str = "all") -> tuple[list[str], list[str]]:
     """Check synchronization drift without modifying files (fail-closed). Returns (drift_items, warnings)."""
     plan = plan_sync(ctx, only=only, collect_errors=False)
-    return _plan_to_drifts(ctx, plan) + plan.unsynced, plan.warnings
+    return _plan_to_drifts(ctx, plan), plan.warnings
 
 
 def diagnose_sync(ctx: AicoContext, *, only: str = "all") -> tuple[list[str], list[str], list[str]]:
     """Diagnose synchronization drift and overlay errors without aborting on individual failures.
 
     Returns (drift_items, errors, warnings).
-    Unreadable SKILL.md (Category 4), the copies left unsynchronized because of it, and AICO:OVERRIDE
-    marker errors (Category 5) are excluded so doctor.py reports each cause once.
+    Unreadable SKILL.md (Category 4) and AICO:OVERRIDE marker errors (Category 5)
+    are excluded so doctor.py reports each cause once.
     """
     plan = plan_sync(ctx, only=only, collect_errors=True)
     return _plan_to_drifts(ctx, plan), plan.errors, plan.warnings

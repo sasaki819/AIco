@@ -24,11 +24,10 @@ from _lib.agents_sync import (
     CLAUDE_MD_EXPECTED,
     FORBIDDEN_SCRIPT_EXTS,
     diagnose_sync,
-    iter_skill_files,
     resolve_all_optional_skills_originals,
 )
 from _lib.cli import EXIT_ERROR, EXIT_OK, AicoError, add_common_args, emit_result, run_cli, to_posix_rel
-from _lib.frontmatter import NO_FRONTMATTER, read_frontmatter
+from _lib.frontmatter import read_frontmatter
 from _lib.fs import BOM_ISSUE, UnreadableFileError, check_utf8_lf, read_text_utf8
 from _lib.git_utils import (
     branch_exists,
@@ -59,10 +58,11 @@ from _lib.markers import validate_hash_managed_markers, validate_markers
 from _lib.validation import (
     FOLLOWUP_KINDS,
     RecordInfo,
+    classify_managed_markdown,
     collect_records,
     count_unresolved_findings,
-    detect_record_kind,
     is_active_status,
+    is_managed_markdown,
     ref_ids,
     validate_record_frontmatter,
 )
@@ -127,6 +127,14 @@ def _extract_h2_section(body: str, heading_prefix: str) -> str | None:
     if not in_section:
         return None
     return "\n".join(collected)
+
+
+def _logical_rel(path: Path, base: Path) -> str:
+    """Return POSIX relative path without resolving symlinks on path."""
+    try:
+        return path.relative_to(base).as_posix()
+    except ValueError:
+        return to_posix_rel(path, base)
 
 
 def _find_unchecked_acs(body: str) -> list[str]:
@@ -213,13 +221,121 @@ def _read_or_skip(path: Path, skipped: list[Path]) -> str | None:
         return None
 
 
-def _is_under_logical_dir(path: Path, directory: Path) -> bool:
-    """Return True if path is logically under directory WITHOUT calling resolve()."""
-    try:
-        path.relative_to(directory)
-        return True
-    except ValueError:
-        return False
+def _iter_aico_skill_entries(skill_dir: Path):
+    """Yield all entries under an aico-* skill directory without descending into symlinked dirs."""
+    for entry in sorted(skill_dir.iterdir(), key=lambda p: p.name):
+        yield entry
+        if entry.is_dir() and not entry.is_symlink():
+            yield from _iter_aico_skill_entries(entry)
+
+
+def _find_managed_symlink_dirs(management_root: Path) -> list[tuple[str, Path]]:
+    """Return (category, path) pairs for symlinks at AIco-managed directory paths.
+
+    Category is one of:
+    - 'record_dir': primary-record section or container directory (affects refs and index freshness)
+    - 'review_dir': review/ or review/findings/ directory (affects index freshness)
+    - 'other_dir': 01.manual/, templates/, or notes/ directory
+    """
+    found: list[tuple[str, Path]] = []
+
+    def _is_dir_or_non_md_symlink(p: Path) -> bool:
+        return p.is_symlink() and (p.is_dir() or (not p.exists() and not p.name.endswith(".md")))
+
+    def _walk_subdirs(
+        root_dir: Path, category: str, *, exclude_names: set[str] | None = None
+    ) -> None:
+        if root_dir.is_symlink():
+            found.append((category, root_dir))
+            return
+        if not root_dir.is_dir():
+            return
+        for entry in sorted(root_dir.iterdir(), key=lambda p: p.name):
+            if exclude_names and entry.name in exclude_names:
+                continue
+            if _is_dir_or_non_md_symlink(entry):
+                found.append((category, entry))
+            elif not entry.is_symlink() and entry.is_dir():
+                _walk_subdirs(entry, category)
+
+    def _check_review_dirs(container: Path) -> None:
+        rev_dir = container / "review"
+        if rev_dir.is_symlink():
+            found.append(("review_dir", rev_dir))
+        elif rev_dir.is_dir():
+            findings_dir = rev_dir / "findings"
+            if findings_dir.is_symlink():
+                found.append(("review_dir", findings_dir))
+
+    _walk_subdirs(management_root / "01.manual", "other_dir")
+    _walk_subdirs(management_root / "templates", "other_dir", exclude_names={"optional-skills"})
+
+    for sec_name in ("02.discussions", "03.adr"):
+        sec_dir = management_root / sec_name
+        if sec_dir.is_symlink():
+            found.append(("record_dir", sec_dir))
+        elif sec_dir.is_dir():
+            arch_dir = sec_dir / "archived"
+            if arch_dir.is_symlink():
+                found.append(("record_dir", arch_dir))
+
+    tkt_root = management_root / "04.tickets"
+    if tkt_root.is_symlink():
+        found.append(("record_dir", tkt_root))
+    elif tkt_root.is_dir():
+        tkt_arch = tkt_root / "archived"
+        if tkt_arch.is_symlink():
+            found.append(("record_dir", tkt_arch))
+        tkt_parents = [tkt_root] + ([tkt_arch] if tkt_arch.is_dir() and not tkt_arch.is_symlink() else [])
+        for parent in tkt_parents:
+            for entry in sorted(parent.iterdir(), key=lambda p: p.name):
+                if entry.name == ".gitkeep" or (parent == tkt_root and entry.name in ("index.md", "archived")):
+                    continue
+                if _is_dir_or_non_md_symlink(entry):
+                    found.append(("record_dir", entry))
+                elif not entry.is_symlink() and entry.is_dir():
+                    notes_dir = entry / "notes"
+                    if notes_dir.is_symlink():
+                        found.append(("other_dir", notes_dir))
+                    _check_review_dirs(entry)
+
+    rb_root = management_root / "05.runbooks"
+    if rb_root.is_symlink():
+        found.append(("record_dir", rb_root))
+    elif rb_root.is_dir():
+        rb_arch = rb_root / "archived"
+        if rb_arch.is_symlink():
+            found.append(("record_dir", rb_arch))
+        rb_parents = [rb_root] + ([rb_arch] if rb_arch.is_dir() and not rb_arch.is_symlink() else [])
+        for parent in rb_parents:
+            for rb_entry in sorted(parent.iterdir(), key=lambda p: p.name):
+                if rb_entry.name == ".gitkeep" or (parent == rb_root and rb_entry.name in ("index.md", "archived")):
+                    continue
+                if _is_dir_or_non_md_symlink(rb_entry):
+                    found.append(("record_dir", rb_entry))
+                elif not rb_entry.is_symlink() and rb_entry.is_dir():
+                    rec_root = rb_entry / "records"
+                    if rec_root.is_symlink():
+                        found.append(("record_dir", rec_root))
+                    elif rec_root.is_dir():
+                        rec_arch = rec_root / "archived"
+                        if rec_arch.is_symlink():
+                            found.append(("record_dir", rec_arch))
+                        rec_parents = [rec_root] + (
+                            [rec_arch] if rec_arch.is_dir() and not rec_arch.is_symlink() else []
+                        )
+                        for r_parent in rec_parents:
+                            for rec_entry in sorted(r_parent.iterdir(), key=lambda p: p.name):
+                                if rec_entry.name == ".gitkeep" or (
+                                    r_parent == rec_root and rec_entry.name == "archived"
+                                ):
+                                    continue
+                                if _is_dir_or_non_md_symlink(rec_entry):
+                                    found.append(("record_dir", rec_entry))
+                                elif not rec_entry.is_symlink() and rec_entry.is_dir():
+                                    _check_review_dirs(rec_entry)
+
+    return found
 
 
 def _extract_review_target_from_path(stale_path: str) -> str | None:
@@ -289,6 +405,10 @@ def _sync_error_remediation(error: str, mgmt_rel: str) -> str:
         return _originals_remediation(mgmt_rel)
     if error.startswith(f"{mgmt_rel}/templates/workers/"):
         return "tools/aico update で復元してください"
+    if error.startswith(".agents/skills/aico-"):
+        return f"{_ENCODING_REMEDIATION}、または AIco 配布スキルを tools/aico update で復元してください"
+    if "同期先ルートが通常ディレクトリではありません" in error:
+        return "該当パスのシンボリックリンクまたはファイルを退避・削除してから tools/aico sync_agents を実行してください"
     if error.startswith("CLAUDE.md: "):
         return _CLAUDE_MD_REMEDIATION
     if error.startswith("CLAUDE.md "):
@@ -525,17 +645,6 @@ def main() -> int:
                 cat3_issue = True
                 _add_item(checks, cat, "ERROR", f"CLAUDE.md: {exc.reason}", _CLAUDE_MD_REMEDIATION)
 
-    for forbidden_ctx in (ctx.repo_root / "GEMINI.md", ctx.repo_root / ".github" / "copilot-instructions.md"):
-        if forbidden_ctx.exists():
-            cat3_issue = True
-            _add_item(
-                checks,
-                cat,
-                "WARN",
-                f"重複禁止コンテキストファイルが存在します: {to_posix_rel(forbidden_ctx, ctx.repo_root)}",
-                "方針を AGENTS.md へ集約し、重複ファイルの整理を検討してください",
-            )
-
     root_archived = ctx.management_root / "archived"
     if root_archived.exists():
         cat3_issue = True
@@ -548,26 +657,29 @@ def main() -> int:
         )
 
     skills_root = ctx.repo_root / ".agents" / "skills"
-    if skills_root.is_dir():
-        for p in sorted(skills_root.rglob("*")):
-            if p.is_dir() and p.name == "scripts":
-                cat3_issue = True
-                _add_item(
-                    checks,
-                    cat,
-                    "ERROR",
-                    f".agents/skills/ 配下に scripts/ ディレクトリが混入しています: {to_posix_rel(p, ctx.repo_root)}",
-                    "スクリプトは management/scripts/ へ一元配置してください",
-                )
-            elif p.is_file() and p.suffix.lower() in FORBIDDEN_SCRIPT_EXTS:
-                cat3_issue = True
-                _add_item(
-                    checks,
-                    cat,
-                    "ERROR",
-                    f".agents/skills/ 配下にスクリプトファイルが混入しています: {to_posix_rel(p, ctx.repo_root)}",
-                    "スクリプトは management/scripts/ へ一元配置してください",
-                )
+    if skills_root.is_dir() and not skills_root.is_symlink():
+        for sd in sorted(
+            p for p in skills_root.iterdir() if p.is_dir() and not p.is_symlink() and p.name.startswith("aico-")
+        ):
+            for p in _iter_aico_skill_entries(sd):
+                if (p.is_dir() or p.is_symlink()) and p.name == "scripts":
+                    cat3_issue = True
+                    _add_item(
+                        checks,
+                        cat,
+                        "ERROR",
+                        f".agents/skills/ 配下に scripts/ ディレクトリが混入しています: {_logical_rel(p, ctx.repo_root)}",
+                        "スクリプトは management/scripts/ へ一元配置してください",
+                    )
+                elif (p.is_file() or p.is_symlink()) and p.suffix.lower() in FORBIDDEN_SCRIPT_EXTS:
+                    cat3_issue = True
+                    _add_item(
+                        checks,
+                        cat,
+                        "ERROR",
+                        f".agents/skills/ 配下にスクリプトファイルが混入しています: {_logical_rel(p, ctx.repo_root)}",
+                        "スクリプトは management/scripts/ へ一元配置してください",
+                    )
     tracked_caches = _find_tracked_script_bytecode_caches(ctx.repo_root, ctx.management_root / "scripts")
     if tracked_caches:
         cat3_issue = True
@@ -765,24 +877,25 @@ def main() -> int:
             cat4_issue = True
             _add_item(checks, cat, "WARN", w, _sync_warn_remediation(w, mgmt_rel))
 
-    # A SKILL.md other than the one of a skill has no rules of its own, but its copy is left unsynchronized as well
-    for md in iter_skill_files(skills_root):
-        if md.name != "SKILL.md" or md.parent.parent == skills_root:
-            continue
-        try:
-            read_text_utf8(md)
-        except UnreadableFileError as exc:
-            cat4_issue = True
-            rel_md = md.relative_to(ctx.repo_root).as_posix()
-            _add_item(checks, cat, "ERROR", f"{rel_md}: {exc.reason}", _ENCODING_REMEDIATION)
-
-    if skills_root.is_dir():
-        for sd in sorted(p for p in skills_root.iterdir() if p.is_dir()):
+    if skills_root.is_dir() and not skills_root.is_symlink():
+        for sd in sorted(
+            p for p in skills_root.iterdir() if p.is_dir() and not p.is_symlink() and p.name.startswith("aico-")
+        ):
             skill_md = sd / "SKILL.md"
             try:
                 rel_skill = skill_md.relative_to(ctx.repo_root).as_posix()
             except ValueError:
                 rel_skill = to_posix_rel(skill_md, ctx.repo_root)
+            if skill_md.is_symlink():
+                cat4_issue = True
+                _add_item(
+                    checks,
+                    cat,
+                    "ERROR",
+                    f"{rel_skill}: SKILL.md にシンボリックリンクは許可されていません",
+                    "tools/aico update で復元してください",
+                )
+                continue
             if not skill_md.is_file():
                 cat4_issue = True
                 _add_item(checks, cat, "ERROR", f"SKILL.md が存在しません: {rel_skill}")
@@ -797,26 +910,7 @@ def main() -> int:
                 if exc.reason in enc_errs:
                     continue
                 cat4_issue = True
-                if sd.name.startswith("aico-"):
-                    _add_item(checks, cat, "ERROR", f"{rel_skill}: {exc.reason}", "tools/aico update で復元してください")
-                elif exc.reason == NO_FRONTMATTER:
-                    _add_item(
-                        checks,
-                        cat,
-                        "ERROR",
-                        f"{rel_skill}: {exc.reason}",
-                        "ファイルの先頭に、name と description を書いた YAML frontmatter を加えてください",
-                    )
-                else:
-                    # Not necessarily an error: the lightweight parser rejects some valid YAML
-                    _add_item(
-                        checks,
-                        cat,
-                        "WARN",
-                        f"{rel_skill}: frontmatter を解析できないため、name と description を検査していません（{exc.reason}）",
-                        "正しい YAML であれば、このまま使えます。検査の対象にするには、"
-                        "値を 1 行の文字列・null・文字列の配列だけで書いてください",
-                    )
+                _add_item(checks, cat, "ERROR", f"{rel_skill}: {exc.reason}", "tools/aico update で復元してください")
                 continue
             if sdata.get("name") != sd.name:
                 cat4_issue = True
@@ -880,6 +974,9 @@ def main() -> int:
 
     for idx_path, expected_labels in marker_expectations:
         rel_idx = to_posix_rel(idx_path, ctx.repo_root)
+        if idx_path.is_symlink():
+            unread_marked.append(idx_path)
+            continue
         if not idx_path.is_file():
             cat5_issue = True
             _add_item(checks, cat, "ERROR", f"必須一覧ファイルが存在しません: {rel_idx}")
@@ -912,18 +1009,42 @@ def main() -> int:
         record_load_failed = True
         _add_item(checks, "記録・frontmatter・状態・相互参照", "ERROR", f"記録の読み込みに失敗しました: {exc}")
 
+    all_md_files = sorted(
+        p
+        for p in ctx.management_root.rglob("*.md")
+        if (p.is_file() or p.is_symlink())
+        and "__pycache__" not in p.parts
+        and is_managed_markdown(p, ctx.management_root, include_templates=True)
+    )
+
     # (kind, folder, record) of tickets and Runbook records. The record is None if its frontmatter
-    # cannot be read, which does not keep the other files of its folder from being checked.
+    # cannot be read (or its entry index.md is a symlink), which does not keep the other files of
+    # its folder from being checked.
     record_folders: list[tuple[str, Path, RecordInfo | None]] = [
         *((rec.kind, rec.container_path, rec) for rec in all_records),
-        *((detect_record_kind(ctx.management_root, exc.path), exc.path.parent, None) for exc in unread_records),
+        *((classify_managed_markdown(exc.path, ctx.management_root), exc.path.parent, None) for exc in unread_records),
     ]
     record_folders = [item for item in record_folders if item[0] in ("ticket", "runbook_record")]
+    seen_folders: set[tuple[str, Path]] = {(kind, folder.resolve()) for kind, folder, _ in record_folders}
+    for md in all_md_files:
+        if not md.is_symlink():
+            continue
+        kind = classify_managed_markdown(md, ctx.management_root)
+        if kind in ("ticket", "runbook_record") and not md.parent.is_symlink():
+            key = (kind, md.parent.resolve())
+            if key not in seen_folders:
+                seen_folders.add(key)
+                record_folders.append((kind, md.parent, None))
 
     for kind, folder, _ in record_folders:
-        text = _read_or_skip(folder / "index.md", unread_marked) if kind == "ticket" else None
+        t_idx = folder / "index.md"
+        if kind == "ticket" and t_idx.is_symlink():
+            unread_marked.append(t_idx)
+            text = None
+        else:
+            text = _read_or_skip(t_idx, unread_marked) if kind == "ticket" else None
         if text is not None:
-            rel_t = to_posix_rel(folder / "index.md", ctx.repo_root)
+            rel_t = to_posix_rel(t_idx, ctx.repo_root)
             blocks, errs = validate_markers(text)
             for e in errs:
                 cat5_issue = True
@@ -932,8 +1053,13 @@ def main() -> int:
                 cat5_issue = True
                 _add_item(checks, cat, "ERROR", f"{rel_t}: changed-files マーカーがありません")
 
-        rev_idx = folder / "review" / "index.md"
-        text = _read_or_skip(rev_idx, unread_marked) if rev_idx.is_file() else None
+        rev_dir = folder / "review"
+        rev_idx = rev_dir / "index.md"
+        if rev_dir.is_symlink() or rev_idx.is_symlink():
+            unread_marked.append(rev_idx)
+            text = None
+        else:
+            text = _read_or_skip(rev_idx, unread_marked) if rev_idx.is_file() else None
         if text is not None:
             rel_r = to_posix_rel(rev_idx, ctx.repo_root)
             blocks, errs = validate_markers(text)
@@ -944,10 +1070,12 @@ def main() -> int:
                 cat5_issue = True
                 _add_item(checks, cat, "ERROR", f"{rel_r}: findings マーカーがありません")
 
-    if skills_root.is_dir():
-        for sd in sorted(p for p in skills_root.iterdir() if p.is_dir()):
+    if skills_root.is_dir() and not skills_root.is_symlink():
+        for sd in sorted(
+            p for p in skills_root.iterdir() if p.is_dir() and not p.is_symlink() and p.name.startswith("aico-")
+        ):
             skill_md = sd / "SKILL.md"
-            if not skill_md.is_file():
+            if skill_md.is_symlink() or not skill_md.is_file():
                 continue
             rel_skill = to_posix_rel(skill_md, ctx.repo_root)
             text = _read_or_skip(skill_md, unread_marked)
@@ -979,27 +1107,52 @@ def main() -> int:
     cat = "記録・frontmatter・状態・相互参照"
     cat6_issue = record_load_failed
 
-    custom_skills_dir = ctx.management_root / "custom" / "skills"
-    all_md_files = sorted(
-        p
-        for p in ctx.management_root.rglob("*.md")
-        if not _is_under_logical_dir(p, custom_skills_dir)
-        and p.is_file()
-        and "__pycache__" not in p.parts
-    )
+    symlink_md_rels: set[str] = set()
+    symlink_kinds: set[str] = set()
     encoding_errors: dict[str, list[str]] = {}
     for md in all_md_files:
-        rel_md = to_posix_rel(md, ctx.repo_root)
+        rel_md = _logical_rel(md, ctx.repo_root)
+        if md.is_symlink():
+            cat6_issue = True
+            symlink_md_rels.add(rel_md)
+            symlink_kinds.add(classify_managed_markdown(md, ctx.management_root))
+            _add_item(
+                checks,
+                cat,
+                "ERROR",
+                f"{rel_md}: 管理対象ファイルにシンボリックリンクは許可されていません（通常ファイルである必要があります）",
+                "シンボリックリンクを削除し、UTF-8（BOM なし）・LF の通常ファイルへ置き換えてください",
+            )
+            continue
         encoding_errors[rel_md] = check_utf8_lf(md)
         for ee in encoding_errors[rel_md]:
             cat6_issue = True
             _add_item(checks, cat, "ERROR", f"{rel_md}: {ee}", _ENCODING_REMEDIATION)
 
+    managed_symlink_dirs = _find_managed_symlink_dirs(ctx.management_root)
+    has_symlink_record_dir = any(kind == "record_dir" for kind, _ in managed_symlink_dirs)
+    has_symlink_review_dir = any(kind == "review_dir" for kind, _ in managed_symlink_dirs)
+    for _, sym_dir in managed_symlink_dirs:
+        cat6_issue = True
+        rel_dir = _logical_rel(sym_dir, ctx.repo_root)
+        _add_item(
+            checks,
+            cat,
+            "ERROR",
+            f"{rel_dir}: 管理対象ディレクトリにシンボリックリンクは許可されていません（通常ディレクトリである必要があります）",
+            "シンボリックリンクを削除し、通常のディレクトリへ置き換えてください",
+        )
+
     # Validate primary records
+    mgmt_resolved = ctx.management_root.resolve()
     by_id: dict[str, RecordInfo] = {}
     active_branches: dict[str, list[str]] = {}
 
     for rec in all_records:
+        try:
+            rec.path.relative_to(mgmt_resolved)
+        except ValueError:
+            continue
         rel_p = to_posix_rel(rec.path, ctx.repo_root)
         for e in validate_record_frontmatter(rec.kind, rec.data, rec.path):
             cat6_issue = True
@@ -1034,8 +1187,10 @@ def main() -> int:
     unread_findings: list[UnreadableFileError] = []
     for kind, folder, rec in record_folders:
         notes_dir = folder / "notes"
-        if kind == "ticket" and notes_dir.is_dir():
+        if kind == "ticket" and notes_dir.is_dir() and not notes_dir.is_symlink():
             for np in sorted(notes_dir.glob("*.md")):
+                if np.is_symlink():
+                    continue
                 try:
                     ndata, _ = read_frontmatter(np)
                 except UnreadableFileError as exc:
@@ -1050,6 +1205,10 @@ def main() -> int:
             folder, is_ticket=kind == "ticket", unreadable=unread_findings
         )
         for f in all_f:
+            try:
+                f.path.relative_to(mgmt_resolved)
+            except ValueError:
+                continue
             rel_f = to_posix_rel(f.path, ctx.repo_root)
             for e in validate_record_frontmatter(f.kind, f.data, f.path):
                 cat6_issue = True
@@ -1077,8 +1236,10 @@ def main() -> int:
             )
 
     for exc in (*unread_records, *unread_notes, *unread_findings):
+        rel_p = _logical_rel(exc.path, ctx.repo_root)
+        if rel_p in symlink_md_rels:
+            continue
         cat6_issue = True
-        rel_p = to_posix_rel(exc.path, ctx.repo_root)
         if exc.reason not in encoding_errors.get(rel_p, ()):
             _add_item(checks, cat, "ERROR", f"{rel_p}: {exc.reason}", _FRONTMATTER_REMEDIATION)
 
@@ -1093,9 +1254,14 @@ def main() -> int:
             )
 
     # Cross-reference existence (always) & bidirectional consistency (local-update only:
-    # pr-only records references on one side by design). An unreadable record may be the target of
-    # any reference, or may hold its other side, so none can be judged.
-    refs_skipped = record_load_failed or bool(unread_records)
+    # pr-only records references on one side by design). An unreadable or symlinked primary record
+    # may be the target of any reference, or may hold its other side, so none can be judged.
+    has_symlink_record = has_symlink_record_dir or bool(
+        symlink_kinds & {"discussion", "adr", "ticket", "runbook", "runbook_record"}
+    )
+    has_symlink_finding = bool(symlink_kinds & {"review_finding_ticket", "review_finding_runbook"})
+    has_symlink_index = bool(symlink_kinds & {"index", "review_index"})
+    refs_skipped = record_load_failed or bool(unread_records) or has_symlink_record
     linked_records = [] if refs_skipped else all_records
     check_bidirectional = policy == "local-update"
     listed_by: dict[str, set[str]] = {}  # child ticket ID -> other tickets whose children contain it
@@ -1309,7 +1475,10 @@ def main() -> int:
     index_inputs_unreadable = (
         refs_skipped
         or bool(unread_findings)
-        or any(detect_record_kind(ctx.management_root, p) in ("index", "review_index") for p in unread_marked)
+        or has_symlink_finding
+        or has_symlink_index
+        or has_symlink_review_dir
+        or any(classify_managed_markdown(p, ctx.management_root) in ("index", "review_index") for p in unread_marked)
     )
     if policy is not None and not index_inputs_unreadable:
         if mode_res.mode == "pr" and mode_res.target_branch is None:
@@ -1344,19 +1513,14 @@ def main() -> int:
                 _add_item(checks, cat, "ERROR", f"一覧鮮度チェックに失敗しました: {exc}")
 
     unread_md: list[Path] = []
-    templates_logical_dir = ctx.management_root / "templates"
-    templates_dir = templates_logical_dir.resolve()
     for md in all_md_files:
-        if _is_under_logical_dir(md, templates_logical_dir):
-            continue
-        rel_md = to_posix_rel(md, ctx.repo_root)
         # Skip templates for link/structure checks (they contain template placeholders)
-        try:
-            md.resolve().relative_to(templates_dir)
+        if not is_managed_markdown(md, ctx.management_root, include_templates=False):
             continue
-        except ValueError:
-            pass
-
+        if md.is_symlink():
+            unread_md.append(md)
+            continue
+        rel_md = _logical_rel(md, ctx.repo_root)
         text = _read_or_skip(md, unread_md)
         if text is None:
             continue

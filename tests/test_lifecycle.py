@@ -902,7 +902,7 @@ def verify(ctx):
             # Verify ALL user assets preserved & AIco-owned updated
             self.assertTrue(disc_path.is_file())
             self.assertTrue(custom_skill.is_file())
-            self.assertTrue((repo / ".claude" / "skills" / "custom-deploy" / "SKILL.md").is_file())
+            self.assertFalse((repo / ".claude" / "skills" / "custom-deploy").exists())
             self.assertTrue(custom_agent.is_file())
             self.assertFalse(obsolete_skill.exists())
             agents_txt = (repo / "AGENTS.md").read_text(encoding="utf-8")
@@ -2751,6 +2751,295 @@ def verify(ctx):
             self.assertEqual(p_err.returncode, 1)
             self.assertEqual((repo / "AGENTS.md").read_text(encoding="utf-8"), agents_before)
             self.assertTrue((repo / ".gitattributes").is_symlink())
+
+    @staticmethod
+    def _populate_worker_models(repo: Path) -> None:
+        m_path = repo / "management" / "aico-manifest.json"
+        m = json.loads(m_path.read_text(encoding="utf-8"))
+        for t in m["tools"]:
+            for lvl in ("high", "middle", "low"):
+                m["worker_models"][t][lvl]["model"] = f"{t}-{lvl}"
+                m["worker_models"][t][lvl]["effort"] = lvl
+        m_path.write_text(json.dumps(m, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+    def test_upgrade_custom_skill_copy_migration_guidance(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            src_051 = make_source_copy(base / "src_051", version="0.5.1", strip_git=True)
+            src_060 = make_source_copy(base / "src_060", version="0.6.0", strip_git=True)
+            src_070 = make_source_copy(base / "src_070", version="0.7.0", strip_git=True)
+
+            # Case 1: tools include claude & copilot; both .claude/skills/my-skill and .github/skills/my-skill exist
+            repo = setup_installed_repo(
+                base / "proj_enabled",
+                integration_branch="main",
+                tools="claude,copilot",
+                source_dir=src_051,
+                commit=False,
+            )
+            self._populate_worker_models(repo)
+            run_script(repo, "sync_agents.py")
+
+            skill_body = "---\nname: my-skill\ndescription: custom\n---\n\n# my-skill\n"
+            for root_rel in (".agents/skills/my-skill", ".claude/skills/my-skill", ".github/skills/my-skill"):
+                p = repo / root_rel / "SKILL.md"
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(skill_body, encoding="utf-8", newline="\n")
+            # One-sided skills must NOT trigger warnings
+            (repo / ".agents" / "skills" / "only-src").mkdir(parents=True, exist_ok=True)
+            (repo / ".agents" / "skills" / "only-src" / "SKILL.md").write_text(skill_body, encoding="utf-8", newline="\n")
+            (repo / ".claude" / "skills" / "only-dst").mkdir(parents=True, exist_ok=True)
+            (repo / ".claude" / "skills" / "only-dst" / "SKILL.md").write_text(skill_body, encoding="utf-8", newline="\n")
+            git(repo, "add", "-A")
+            git(repo, "commit", "-m", "chore: seed custom skill copies at 0.5.1")
+
+            # --dry-run --json: status warn, exit 0, 1 warning per skill, no disk mutation
+            snap_dry = snapshot_tree(repo)
+            p_dry = run_script(repo, "update.py", "--source", str(src_060), "--dry-run", "--json")
+            self.assertEqual(p_dry.returncode, 0, p_dry.stdout + p_dry.stderr)
+            d_dry = parse_json_output(p_dry)
+            self.assertEqual(d_dry["status"], "warn")
+            self.assertEqual(len(d_dry["warnings"]), 1, d_dry["warnings"])
+            self.assertIn("my-skill", d_dry["warnings"][0])
+            self.assertIn(".claude/skills/my-skill", d_dry["warnings"][0])
+            self.assertIn(".github/skills/my-skill", d_dry["warnings"][0])
+            self.assertIn("自動削除していない", d_dry["warnings"][0])
+            self.assertEqual(snapshot_tree(repo), snap_dry)
+
+            # Actual upgrade 0.5.1 -> 0.6.0 (--json): status warn, exit 0, copies NOT deleted
+            p_up = run_script(repo, "update.py", "--source", str(src_060), "--json")
+            self.assertEqual(p_up.returncode, 0, p_up.stdout + p_up.stderr)
+            d_up = parse_json_output(p_up)
+            self.assertEqual(d_up["status"], "warn")
+            self.assertEqual(len(d_up["warnings"]), 1, d_up["warnings"])
+            self.assertIn("my-skill", d_up["warnings"][0])
+            self.assertEqual((repo / ".claude" / "skills" / "my-skill" / "SKILL.md").read_text(encoding="utf-8"), skill_body)
+            self.assertEqual((repo / ".github" / "skills" / "my-skill" / "SKILL.md").read_text(encoding="utf-8"), skill_body)
+            git(repo, "add", "-A")
+            git(repo, "commit", "-m", "chore: upgraded to 0.6.0")
+
+            # Same-version re-run (0.6.0 -> 0.6.0): no migration warning
+            p_same = run_script(repo, "update.py", "--source", str(src_060), "--json")
+            self.assertEqual(p_same.returncode, 0, p_same.stdout + p_same.stderr)
+            d_same = parse_json_output(p_same)
+            self.assertEqual((d_same["status"], d_same["warnings"]), ("ok", []))
+
+            # Next-version upgrade (0.6.0 -> 0.7.0): no migration warning
+            p_next = run_script(repo, "update.py", "--source", str(src_070), "--json")
+            self.assertEqual(p_next.returncode, 0, p_next.stdout + p_next.stderr)
+            d_next = parse_json_output(p_next)
+            self.assertEqual((d_next["status"], d_next["warnings"]), ("ok", []))
+            git(repo, "add", "-A")
+            git(repo, "commit", "-m", "chore: upgraded to 0.7.0")
+
+            # doctor --strict: no warnings about custom skill copies
+            p_doc = run_script(repo, "doctor.py", "--strict", "--json")
+            d_doc = parse_json_output(p_doc)
+            self.assertFalse(any("my-skill" in w or "独自スキル" in w for w in d_doc["warnings"]), d_doc["warnings"])
+            if shutil.which("uv") is not None:
+                self.assertEqual((p_doc.returncode, d_doc["status"], d_doc["warnings"]), (0, "ok", []))
+
+            # Case 2: tools exclude claude & copilot, yet physical copy dirs still exist -> still warned & preserved
+            repo2 = setup_installed_repo(
+                base / "proj_disabled",
+                integration_branch="main",
+                tools="codex",
+                source_dir=src_051,
+                commit=False,
+            )
+            self._populate_worker_models(repo2)
+            run_script(repo2, "sync_agents.py")
+            for root_rel in (".agents/skills/my-skill", ".claude/skills/my-skill", ".github/skills/my-skill"):
+                p = repo2 / root_rel / "SKILL.md"
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(skill_body, encoding="utf-8", newline="\n")
+            git(repo2, "add", "-A")
+            git(repo2, "commit", "-m", "chore: copies with disabled tools")
+
+            p_up2 = run_script(repo2, "update.py", "--source", str(src_060), "--json")
+            self.assertEqual(p_up2.returncode, 0, p_up2.stdout + p_up2.stderr)
+            d_up2 = parse_json_output(p_up2)
+            self.assertEqual(d_up2["status"], "warn")
+            self.assertEqual(len(d_up2["warnings"]), 1, d_up2["warnings"])
+            self.assertIn(".claude/skills/my-skill", d_up2["warnings"][0])
+            self.assertIn(".github/skills/my-skill", d_up2["warnings"][0])
+            self.assertTrue((repo2 / ".claude" / "skills" / "my-skill" / "SKILL.md").is_file())
+            self.assertTrue((repo2 / ".github" / "skills" / "my-skill" / "SKILL.md").is_file())
+
+    def test_upgrade_custom_skill_copy_guidance_excludes_symlinks_with_skip(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            src_051 = make_source_copy(base / "src_051", version="0.5.1", strip_git=True)
+            src_060 = make_source_copy(base / "src_060", version="0.6.0", strip_git=True)
+
+            repo = setup_installed_repo(
+                base / "proj_sym",
+                integration_branch="main",
+                tools="claude",
+                source_dir=src_051,
+                commit=False,
+            )
+            self._populate_worker_models(repo)
+            run_script(repo, "sync_agents.py")
+            src_skill = repo / ".agents" / "skills" / "my-skill"
+            src_skill.mkdir(parents=True)
+            (src_skill / "SKILL.md").write_text("---\nname: my-skill\ndescription: d\n---\n", encoding="utf-8", newline="\n")
+            create_symlink_or_skip(self, repo / ".claude" / "skills" / "my-skill", src_skill)
+            git(repo, "add", "-A")
+            git(repo, "commit", "-m", "chore: symlinked skill copy")
+
+            p_up = run_script(repo, "update.py", "--source", str(src_060), "--json")
+            self.assertEqual(p_up.returncode, 0, p_up.stdout + p_up.stderr)
+            d_up = parse_json_output(p_up)
+            self.assertEqual((d_up["status"], d_up["warnings"]), ("ok", []))
+
+            # Also verify symlinked .github/skills root does not trigger false positive
+            repo2 = setup_installed_repo(
+                base / "proj_root_sym",
+                integration_branch="main",
+                tools="codex",
+                source_dir=src_051,
+                commit=False,
+            )
+            self._populate_worker_models(repo2)
+            run_script(repo2, "sync_agents.py")
+            (repo2 / ".agents" / "skills" / "my-skill").mkdir(parents=True)
+            (repo2 / ".agents" / "skills" / "my-skill" / "SKILL.md").write_text(
+                "---\nname: my-skill\ndescription: d\n---\n", encoding="utf-8", newline="\n"
+            )
+            ext_skills = base / "ext_gh_skills"
+            (ext_skills / "my-skill").mkdir(parents=True)
+            (ext_skills / "my-skill" / "SKILL.md").write_text("# ext\n", encoding="utf-8", newline="\n")
+            (repo2 / ".github").mkdir(parents=True, exist_ok=True)
+            create_symlink_or_skip(self, repo2 / ".github" / "skills", ext_skills)
+            git(repo2, "add", "-A")
+            git(repo2, "commit", "-m", "chore: symlinked target skills root")
+
+            p_up2 = run_script(repo2, "update.py", "--source", str(src_060), "--json")
+            self.assertEqual(p_up2.returncode, 0, p_up2.stdout + p_up2.stderr)
+            d_up2 = parse_json_output(p_up2)
+            self.assertEqual((d_up2["status"], d_up2["warnings"]), ("ok", []))
+
+    def test_upgrade_custom_skill_copy_guidance_preserved_on_step4_and_step5_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            src_051 = make_source_copy(base / "src_051", version="0.5.1", strip_git=True)
+            src_060 = make_source_copy(base / "src_060", version="0.6.0", strip_git=True)
+
+            # Step 4 failure (sync_agents.py fails due to invalid overlay file)
+            repo_s4 = setup_installed_repo(
+                base / "proj_s4",
+                integration_branch="main",
+                tools="claude",
+                source_dir=src_051,
+                commit=False,
+            )
+            for root_rel in (".agents/skills/my-skill", ".claude/skills/my-skill"):
+                p = repo_s4 / root_rel / "SKILL.md"
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("---\nname: my-skill\ndescription: d\n---\n", encoding="utf-8", newline="\n")
+            ov = repo_s4 / "management" / "custom" / "skills" / "aico-review.md"
+            ov.parent.mkdir(parents=True, exist_ok=True)
+            ov.write_bytes(b"\x82\xa0invalid-utf8\n")
+            git(repo_s4, "add", "-A")
+            git(repo_s4, "commit", "-m", "chore: setup step4 failure")
+
+            p_s4_json = run_script(repo_s4, "update.py", "--source", str(src_060), "--json")
+            self.assertEqual(p_s4_json.returncode, 1)
+            d_s4 = parse_json_output(p_s4_json)
+            self.assertEqual(d_s4["status"], "error")
+            self.assertTrue(any("ステップ4 (sync_agents.py)" in e for e in d_s4["errors"]), d_s4["errors"])
+            self.assertEqual(len(d_s4["warnings"]), 1, d_s4["warnings"])
+            self.assertIn("my-skill", d_s4["warnings"][0])
+
+            # Step 4 failure (rebuild_indexes.py fails after sync_agents.py succeeds)
+            repo_s4_idx = setup_installed_repo(
+                base / "proj_s4_idx",
+                integration_branch="main",
+                tools="claude",
+                source_dir=src_051,
+                commit=False,
+            )
+            for root_rel in (".agents/skills/my-skill", ".claude/skills/my-skill"):
+                p = repo_s4_idx / root_rel / "SKILL.md"
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("---\nname: my-skill\ndescription: d\n---\n", encoding="utf-8", newline="\n")
+            bad_disc = repo_s4_idx / "management" / "02.discussions" / "20261201-000000-discussion-bad.md"
+            bad_disc.write_text("---\nmetadata:\n  nested: x\n---\n\n# bad\n", encoding="utf-8", newline="\n")
+            git(repo_s4_idx, "add", "-A")
+            git(repo_s4_idx, "commit", "-m", "chore: setup step4 rebuild_indexes failure")
+
+            p_s4_idx_json = run_script(repo_s4_idx, "update.py", "--source", str(src_060), "--json")
+            self.assertEqual(p_s4_idx_json.returncode, 1)
+            d_s4_idx = parse_json_output(p_s4_idx_json)
+            self.assertEqual(d_s4_idx["status"], "error")
+            self.assertTrue(any("ステップ4 (rebuild_indexes.py)" in e for e in d_s4_idx["errors"]), d_s4_idx["errors"])
+            self.assertEqual(len(d_s4_idx["warnings"]), 1, d_s4_idx["warnings"])
+            self.assertIn("my-skill", d_s4_idx["warnings"][0])
+
+            # Step 5 failure (doctor.py fails due to forbidden management/archived/ directory)
+            repo_s5 = setup_installed_repo(
+                base / "proj_s5",
+                integration_branch="main",
+                tools="claude",
+                source_dir=src_051,
+                commit=False,
+            )
+            for root_rel in (".agents/skills/my-skill", ".claude/skills/my-skill"):
+                p = repo_s5 / root_rel / "SKILL.md"
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("---\nname: my-skill\ndescription: d\n---\n", encoding="utf-8", newline="\n")
+            arch = repo_s5 / "management" / "archived"
+            arch.mkdir()
+            (arch / ".gitkeep").write_text("", encoding="utf-8", newline="\n")
+            git(repo_s5, "add", "-A")
+            git(repo_s5, "commit", "-m", "chore: setup step5 failure")
+
+            p_s5_text = run_script(repo_s5, "update.py", "--source", str(src_060))
+            self.assertEqual(p_s5_text.returncode, 1)
+            combined_text = p_s5_text.stdout + p_s5_text.stderr
+            self.assertIn("ステップ5 (doctor.py)", combined_text)
+            self.assertIn("my-skill", combined_text)
+            git(repo_s5, "reset", "--hard", "HEAD")
+
+            p_s5_json = run_script(repo_s5, "update.py", "--source", str(src_060), "--json")
+            self.assertEqual(p_s5_json.returncode, 1)
+            d_s5 = parse_json_output(p_s5_json)
+            self.assertEqual(d_s5["status"], "error")
+            self.assertTrue(any("ステップ5 (doctor.py)" in e for e in d_s5["errors"]), d_s5["errors"])
+            self.assertEqual(len(d_s5["warnings"]), 1, d_s5["warnings"])
+            self.assertIn("my-skill", d_s5["warnings"][0])
+
+    def test_upgrade_custom_skill_copy_guidance_across_051_and_pretty_output(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            src_040 = make_source_copy(base / "src_040", version="0.4.0", strip_git=True)
+            src_060 = make_source_copy(base / "src_060", version="0.6.0", strip_git=True)
+
+            repo = setup_installed_repo(
+                base / "proj_040_to_060",
+                integration_branch="main",
+                tools="claude",
+                source_dir=src_040,
+                commit=False,
+            )
+            self._populate_worker_models(repo)
+            run_script(repo, "sync_agents.py")
+            for root_rel in (".agents/skills/my-skill", ".claude/skills/my-skill"):
+                p = repo / root_rel / "SKILL.md"
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("---\nname: my-skill\ndescription: custom\n---\n\n# my-skill\n", encoding="utf-8", newline="\n")
+            git(repo, "add", "-A")
+            git(repo, "commit", "-m", "chore: seed custom skill copy at 0.4.0")
+
+            # Upgrade 0.4.0 -> 0.6.0 (cur_t < (0, 5, 1) < tgt_t) with --pretty alone
+            p_pretty = run_script(repo, "update.py", "--source", str(src_060), "--pretty")
+            self.assertEqual(p_pretty.returncode, 0, p_pretty.stdout + p_pretty.stderr)
+            d_pretty = _assert_pretty_json_output(self, p_pretty)
+            self.assertEqual(d_pretty["status"], "warn")
+            self.assertEqual(len(d_pretty["warnings"]), 1, d_pretty["warnings"])
+            self.assertIn("my-skill", d_pretty["warnings"][0])
+            self.assertIn(".claude/skills/my-skill", d_pretty["warnings"][0])
 
 
 # Drives init.py with a fake TTY stdin (no pty, so it also runs on Windows).

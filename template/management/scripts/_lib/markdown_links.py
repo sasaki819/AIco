@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .fs import read_text_utf8, write_text_atomic
+from .validation import is_managed_markdown
 
 FENCE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
 HEADING_RE = re.compile(r"^(#{1,6})([ \t]+)(.+?)\s*$")
@@ -254,7 +255,13 @@ def plan_link_rewrites_for_move(
     new_abs = new_path.resolve()
     plans: list[LinkRewritePlan] = []
 
-    all_md = sorted(p for p in mgmt.rglob("*.md") if p.is_file())
+    all_md = sorted(
+        p
+        for p in mgmt.rglob("*.md")
+        if not p.is_symlink()
+        and p.is_file()
+        and is_managed_markdown(p, mgmt, include_templates=False)
+    )
     for md in all_md:
         md_abs = md.resolve()
         is_moved = md_abs == old_abs or (old_abs.is_dir() and _is_under(md_abs, old_abs))
