@@ -15,7 +15,7 @@ description: 相談・構想の壁打ちを進め、事実・仮説・合意事�
 
 ## 前提条件
 
-- 現在の Git ブランチが、`local-update` では `integration_branch`、`pr-only` では管理用ブランチであること（異なる場合は人間へ確認する）。
+- 現在の Git ブランチが、`local-update` では `integration_branch`、`pr-only` では管理用ブランチであること（異なる場合は人間へ確認する）。`pr-only` では、現在の管理用ブランチが統合済みでないことを PR / MR 一覧や最新化した統合ブランチの記録で確かめる（統合済みなら使い回さず、最新の統合ブランチから作り直す）。
 - 継続時は対象議事録の `status` が `open` または `in-progress` であること。
 
 ## 手順
@@ -31,8 +31,11 @@ description: 相談・構想の壁打ちを進め、事実・仮説・合意事�
    uv run <管理ルート>/scripts/update_frontmatter.py --file <議事録パス> --set status=<status> --json
    ```
 5. 必要に応じて `aico-create-adr` または `aico-create-ticket` へ接続し、参照を記録する。
-   - **`local-update`**：相互 ID を紐づける。
-   - **`pr-only`**：参照は、後から作成する ADR・チケットの側だけに記録し、議事録には書き足さない。議事録が未マージの間は、参照する ADR・チケットも同じ管理用ブランチで作成する（別のブランチからは参照できないため）。
+   - **`local-update`**：相互 ID を紐づける。既存のチケットや ADR へ後から関連付ける場合は、次のコマンドのように議事録側へ `--add tickets=<チケットID>`（ADR は `--add adrs=<ADR_ID>`）を実行すると、スクリプトが相手側にも自動書き戻しする（チケットの `updated` は不変、ADR の `updated` は更新される）。本文の相対リンクは双方へ手動で追記する。作業中のチケットへ関連付けた後に作業ブランチの統合で競合した場合は、`aico-ticket-close` の手順で解消する。
+     ```bash
+     uv run <管理ルート>/scripts/update_frontmatter.py --file <議事録のパス> --add tickets=<チケットID> --json
+     ```
+   - **`pr-only`**：参照は、後から作成する ADR・チケットの側だけに記録し、議事録には書き足さない。議事録が未マージの間は、参照する ADR・チケットも同じ管理用ブランチで作成する（別のブランチからは参照できないため）。一方、統合済みのチケットや ADR について後から議事録を作る場合は、既存のチケット・ADR は変更せず、議事録側へ `update_frontmatter.py --file <議事録のパス> --add tickets=<チケットID> --json`（ADR は `--add adrs=<ADR_ID>`）と本文の相対リンクを記録する。
 6. `local-update` では、`rebuild_indexes.py` で一覧を再生成する。
    ```bash
    uv run <管理ルート>/scripts/rebuild_indexes.py --json

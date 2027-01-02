@@ -41,6 +41,7 @@ FULL_REBUILD_RE = re.compile(r"rebuild_indexes\.py")
 POLICY_NEUTRAL_PHRASES = {
     "差分の比較先としての統合ブランチ（どちらのポリシーでも同じ）": (
         r"統合ブランチとの(?:差分| `git diff`)",
+        r"統合ブランチから分岐した後の(?:差分（)?`git diff <統合ブランチ>\.\.\.HEAD`",
         r"比較先ブランチ（省略時は `aico-manifest\.json` の `integration_branch`）",
     ),
     "ローカルの統合ブランチを最新にすること（どちらのポリシーでも同じ）": (
@@ -81,6 +82,8 @@ SPEC_RECORDS = "docs/03.spec/02.records-and-templates.md"
 SPEC_WORKFLOW = "docs/03.spec/03.workflow.md"
 SPEC_BRANCHING = "docs/03.spec/04.branching.md"
 SPEC_SKILLS = "docs/03.spec/06.skills.md"
+SPEC_SCRIPTS = "docs/03.spec/07.scripts.md"
+GUIDE_TUTORIAL = "docs/04.user-guide/02.tutorial.md"
 GUIDE_COMMON = "docs/04.user-guide/04.user-guide.md"
 GUIDE_PR_ONLY = "docs/04.user-guide/06.pr-only-workflow.md"
 # 要となる語に続けて、同じ文節の中で否定しているもの（例：「コミットする必要はない」）。よく使う言い方だけを対象にする
@@ -136,9 +139,9 @@ SHARED_RULES = {
         (SPEC_SKILLS, "#### `aico-ticket-close`", r"先に、ローカルの統合ブランチを最新にする"),
         (GUIDE_PR_ONLY, "### ブランチは最新の統合ブランチから作り、短い期間で統合する", r"取り込むときや、変更ファイルの一覧を更新するときも、先に手元の統合ブランチを最新にします"),
         (GUIDE_COMMON, "## 5. 並列運用と `git worktree` の実践（任意）", r"変更ファイルの一覧を更新する前に、手元の統合ブランチを[^。]*最新にしてください"),
-        # 完了後の軽い修正で、変更ファイルを更新する場合（pr-only）
-        ("aico-ticket-close", "### 4. 完了後に PR / MR で修正を求められた場合（`pr-only`）", r"ローカルの統合ブランチを最新にしてから、`update_changed_files\.py` で"),
-        (SPEC_BRANCHING, "#### 完了後に PR / MR で修正を求められた場合", r"ローカルの統合ブランチを最新にしてから、`update_changed_files\.py` で"),
+        # 完了後の軽い修正で、変更ファイルを更新する場合（両方の統合ポリシー）
+        ("aico-ticket-close", "### 4. 完了後に PR / MR で修正を求められた場合", r"ローカルの統合ブランチを最新にしてから（`pr-only`・`local-update` のどちらでも行う）、`update_changed_files\.py` で"),
+        (SPEC_BRANCHING, "### 3.4. 完了後に PR / MR で修正を求められた場合（両方の統合ポリシーに共通）", r"ローカルの統合ブランチを最新にしてから、`update_changed_files\.py` で"),
         (GUIDE_PR_ONLY, "### PR / MR で修正を求められたとき", r"`git fetch origin main:main` で手元の統合ブランチを最新にしてから、`tools/aico update_changed_files "),
     ),
     "作業ブランチを PR / MR で統合する前に、統合ブランチの未 push のコミットを push する（local-update）": (
@@ -418,14 +421,17 @@ SHARED_RULES = {
             r"一覧の再生成と、リンクの確認.*：対象チケットがすでに.*マージされ、? ?`status: done`（または `cancelled`）であること",
         )
     ),
-    "PR / MR を出す前の取り込みで競合したら、記録は項目ごとに解消し、成果物は、取り込みをコミットした後に、検証・変更ファイル・DoD を更新し直す（pr-only）": (
+    "PR / MR を出す前の取り込みで競合したら、記録は項目ごとに解消し、成果物は、仕様判断を人間へ確認したうえで取り込みをコミットした後に、検証・変更ファイル・DoD を更新し直す（pr-only）": (
         ("aico-ticket-close", "### 1. 作業ブランチ側（クロージング準備）", r"\*\*`pr-only`\*\*：.*取り込むときに競合した場合は、次のとおりとする。\n *- 記録の frontmatter が競合した場合は、「2\. 統合ブランチ側」の手順 1 のとおり解消する"),
-        ("aico-ticket-close", "### 1. 作業ブランチ側（クロージング準備）", r"成果物が競合した場合は、.*取り込みをコミットした後に、必要な検証をやり直し、`## 変更ファイル` と DoD を更新し直し、人間の承認を得てコミットする"),
+        ("aico-ticket-close", "### 1. 作業ブランチ側（クロージング準備）", r"成果物が競合した場合は、解消する前に仕様判断を人間へ確認する。既存仕様と AC の範囲内であれば、`status: done` のまま解消して取り込みをコミットした後に、必要な検証をやり直し、`## 変更ファイル` と DoD を更新し直し、人間の承認を得てコミットする"),
+        ("aico-ticket-close", "### 1. 作業ブランチ側（クロージング準備）", r"仕様や AC 自体が変わる場合は、人間の承認を得て `update_frontmatter\.py --force` で `closing / working` へ戻し、「4\. 完了後に PR / MR で修正を求められた場合」と同様に、取り込みをコミットしたうえで `plan\.md` と AC の更新・必要な修正と検証・再確認を行い、完了を確定し直す"),
         ("aico-ticket-cancel", "### 1. 中止確定", r"競合した場合の扱いも、同じとする"),
         (SPEC_BRANCHING, "#### 基本形（1 PR 完結）", r"取り込むときに記録の frontmatter が競合した場合は、第3\.1節「統合するときに記録が競合した場合」と同じ方法で解消する"),
-        (SPEC_BRANCHING, "#### 基本形（1 PR 完結）", r"取り込むときに成果物が競合した場合は、.*取り込みをコミットした後に、必要な検証をやり直し、`## 変更ファイル` と `## DoD（完了の定義）` を更新し直し、人間の承認を得てコミットする"),
+        (SPEC_BRANCHING, "#### 基本形（1 PR 完結）", r"取り込むときに成果物が競合した場合は、解消する前に仕様判断を人間へ確認する。既存仕様とACの範囲内であれば、`status: done` のまま解消して取り込みをコミットした後に、必要な検証をやり直し、`## 変更ファイル` と `## DoD（完了の定義）` を更新し直し、人間の承認を得てコミットする"),
+        (SPEC_BRANCHING, "#### 基本形（1 PR 完結）", r"仕様やAC自体が変わる場合は、人間の承認を得て `update_frontmatter\.py --force` で `closing / working` へ戻し、第3\.4節と同様に、取り込みをコミットしたうえで `plan\.md` とACの更新・修正と検証・再確認を行い、完了を確定し直す"),
         (SPEC_BRANCHING, "#### 中止", r"競合した場合の扱いも、同じとする"),
-        (SPEC_SKILLS, "#### `aico-ticket-close`", r"取り込むときに競合した場合の扱いも含めて、`04`章3\.2節に従う"),
+        (SPEC_SKILLS, "#### `aico-ticket-close`", r"取り込むときに競合した場合の扱いも含めて、`04`章3\.2節に従う（成果物が競合した場合は解消前に仕様判断を人間へ確認し、既存仕様内なら `status: done` のまま検証・更新、仕様・AC 変更時は `--force` で `closing / working` へ戻して `04`章3\.4節同様に接続する）"),
+        (GUIDE_PR_ONLY, "### Step 3：完了を確定して PR / MR を出す", r"成果物が競合した場合は、解消する前に仕様判断を人間へ確認します。既存仕様と AC の範囲内であれば完了のまま取り込みをコミットした後に検証・変更ファイル・DoD を更新し直し、仕様や AC 自体が変わる場合は完了を取り消して（「PR / MR で修正を求められたとき」と同様）更新・再確認・完了の確定し直しを行います"),
     ),
     "統合を案内するときに、競合の直し方の場所も示す（local-update）": (
         ("aico-ticket-close", "### 1. 作業ブランチ側（クロージング準備）", r"競合した場合は、「2\. 統合ブランチ側」の手順 1 のとおり解消する"),
@@ -516,18 +522,21 @@ SHARED_RULES = {
         for doc, heading in (("aico-create-runbook", "## 手順"), (SPEC_SKILLS, "#### `aico-create-runbook`"))
     ),
     "完了後の修正では、承認を得て完了を取り消し、確定し直す": (
-        ("aico-ticket-close", "### 4. 完了後に PR / MR で修正を求められた場合（`pr-only`）", r"人間の承認を得て、`closing / working` へ戻し"),
-        ("aico-ticket-close", "### 4. 完了後に PR / MR で修正を求められた場合（`pr-only`）", r"人間の承認を得て完了を確定し直す"),
-        (SPEC_BRANCHING, "#### 完了後に PR / MR で修正を求められた場合", r"人間の承認を得て、`update_frontmatter\.py --force` で"),
-        (SPEC_BRANCHING, "#### 完了後に PR / MR で修正を求められた場合", r"人間の承認を得て完了を確定し直す"),
-        (SPEC_SKILLS, "#### `aico-ticket-close`", r"完了後に PR / MR で修正を求められた場合.*`status: done` から開始する"),
+        ("aico-ticket-close", "### 4. 完了後に PR / MR で修正を求められた場合", r"人間の承認を得て、`closing / working` へ戻し"),
+        ("aico-ticket-close", "### 4. 完了後に PR / MR で修正を求められた場合", r"人間の承認を得て完了を確定し直す（`local-update` では、PR / MR 統合後に「2\. 統合ブランチ側」へ進む）"),
+        (SPEC_BRANCHING, "### 3.4. 完了後に PR / MR で修正を求められた場合（両方の統合ポリシーに共通）", r"人間の承認を得て、`update_frontmatter\.py --force` で"),
+        (SPEC_BRANCHING, "### 3.4. 完了後に PR / MR で修正を求められた場合（両方の統合ポリシーに共通）", r"人間の承認を得て完了を確定し直す（`03`章1\.3節）。`local-update` では、PR / MR で統合した後に第3\.1節の手順4（一覧再生成）へ進む"),
+        (SPEC_SKILLS, "#### `aico-ticket-close`", r"完了後に PR / MR で修正を求められた場合（`pr-only` および `local-update` の統合前）：`status: done` から開始する"),
+        (SPEC_SKILLS, "#### `aico-ticket-close`", r"完了後に PR / MR で修正を求められた場合（`04`章3\.4節）も同じとする（`local-update` では統合後に手順2へ進む）"),
         (GUIDE_PR_ONLY, "### PR / MR で修正を求められたとき", r"完了をいったん取り消し、指摘を記録して直します"),
+        (GUIDE_COMMON, "### Q11：完了を確定して PR / MR を出した後に、修正を求められた場合はどうすればよいですか？", r"完了をいったん取り消し、修正・再確認・完了の確定し直しを行ってください。直接コミット型では、PR / MR が統合された後に統合ブランチ側で一覧を再生成します"),
     ),
     "完了を取り消して直すのは、PR / MR が統合される前だけとし、統合した後の問題は新しいチケットで直す": (
-        ("aico-ticket-close", "### 4. 完了後に PR / MR で修正を求められた場合（`pr-only`）", r"PR / MR が統合される前の修正だけを対象とする。統合された後に見つかった問題は、完了を取り消さず、新しいチケットで直す"),
-        (SPEC_BRANCHING, "#### 完了後に PR / MR で修正を求められた場合", r"PR / MR が統合される前の修正だけを対象とする。統合された後に見つかった問題は、完了を取り消さず、新しいチケットで直す"),
+        ("aico-ticket-close", "### 4. 完了後に PR / MR で修正を求められた場合", r"PR / MR が統合される前の修正だけを対象とする（`pr-only` に加え、`local-update` で作業ブランチを PR / MR 統合する場合の統合前修正にも適用する）。統合された後に見つかった問題は、完了を取り消さず、新しいチケットで直す"),
+        (SPEC_BRANCHING, "### 3.4. 完了後に PR / MR で修正を求められた場合（両方の統合ポリシーに共通）", r"PR / MR が統合される前の修正だけを対象とする（`pr-only` に加え、`local-update` で作業ブランチを PR / MR 統合する場合の統合前修正にも適用する）。統合された後に見つかった問題は、完了を取り消さず、新しいチケットで直す"),
         (GUIDE_PR_ONLY, "### PR / MR で修正を求められたとき", r"PR / MR が統合される前に指摘を受けた場合は"),
         (GUIDE_PR_ONLY, "### PR / MR で修正を求められたとき", r"^PR / MR が統合された後に見つかった問題は、完了を取り消さず、新しいチケットで直します"),
+        (GUIDE_COMMON, "### Q11：完了を確定して PR / MR を出した後に、修正を求められた場合はどうすればよいですか？", r"PR / MR が統合される前であれば、直接コミット型（`local-update`）・PR 型（`pr-only`）のどちらでも同じ手順で修正できます（統合された後に見つかった問題は、完了を取り消さず新しいチケットで直します）"),
     ),
     "PR / MR の文面は、比較先ブランチから分岐した後の差分で作る": (
         ("aico-ticket-pr", "## 手順", r"比較先ブランチから分岐した後の変更ファイル（`git diff --name-status <比較先ブランチ>\.\.\.HEAD`"),
@@ -560,6 +569,145 @@ SHARED_RULES = {
         (SPEC_BRANCHING, "#### 基本形（1 PR 完結）", r"マージ後の一覧再生成は不要である"),
         (GUIDE_PR_ONLY, "### Step 3：完了を確定して PR / MR を出す", r"統合後に一覧を再生成する必要はありません"),
         (GUIDE_COMMON, "## 5. 並列運用と `git worktree` の実践（任意）", r"一覧の再生成は不要です"),
+    ),
+    "local-update で PR / MR 統合後に一覧を再生成するときは、先にローカルの統合ブランチを git pull --ff-only で最新にし、コミット後に push を案内する": (
+        ("aico-ticket-close", "### 2. 統合ブランチ側（統合と一覧再生成、`local-update` のみ。手順 1 は `pr-only` でも行う）", r"PR / MR で統合した後は、先に、ローカルの統合ブランチを `git pull --ff-only` で最新にしてから実行する"),
+        ("aico-ticket-close", "### 2. 統合ブランチ側（統合と一覧再生成、`local-update` のみ。手順 1 は `pr-only` でも行う）", r"まとめてコミットし、リモート運用時は push を案内する"),
+        (SPEC_BRANCHING, "### 3.1. 直接コミット型（`local-update`）", r"PR / MR で統合した後は、ローカルの統合ブランチを `git pull --ff-only` で最新にしてから再生成し、リモートがある場合はコミット後に push を案内する"),
+        (SPEC_SKILLS, "#### `aico-ticket-close`", r"PR / MR で統合した後は、先にローカルの統合ブランチを `git pull --ff-only` で最新にする"),
+        (SPEC_SKILLS, "#### `aico-ticket-close`", r"一覧の再生成とリンクの修正を、まとめてコミットし、リモート運用時は push を案内する"),
+        (GUIDE_TUTORIAL, "## Step 7：クローズして統合ブランチへ取り込む", r"PR / MR で統合した場合は、先に統合ブランチを `git pull --ff-only` で最新にしてから一覧更新を行い、コミット後に必要なら push してください"),
+        (GUIDE_COMMON, "## 5. 並列運用と `git worktree` の実践（任意）", r"PR / MR で取り込んだ場合は、先に `git pull --ff-only` で手元の統合ブランチを最新にしてから実行し、コミット後に必要に応じて push してください"),
+    ),
+    "途中で区切って閉じるとき、既存の起票済みチケットへ引き継ぐ場合は新規起票を省略し、本チケット側へリンクだけを記録する（作業ブランチ上で引き継ぎ先を編集しない）": (
+        ("aico-ticket-close", "### 3. 途中で区切って閉じる場合", r"既存の起票済みチケットへ引き継ぐ場合（両方の統合ポリシーに共通）\*\*：新規起票は省略し、本チケット側へ引き継ぎ先のリンクだけを記録する（作業ブランチ上で引き継ぎ先チケットの記録は編集しない）"),
+        (SPEC_BRANCHING, "### 3.3. 途中で区切って閉じる場合（両方の統合ポリシーに共通）", r"既存の起票済みチケットへ引き継ぐ場合（両方の統合ポリシーに共通）\*\*：新規起票は省略し、本チケット側へ引き継ぎ先のリンクだけを記録する（作業ブランチ上で引き継ぎ先チケットの記録は編集しない）"),
+        (SPEC_SKILLS, "#### `aico-ticket-close`", r"既存の起票済みチケットへ引き継ぐ場合は新規起票を省略し本チケット側へリンクのみ記録する"),
+        (GUIDE_COMMON, "### 手順", r"すでに起票済みのチケットへ引き継ぐ場合は新規起票を省略し、本チケット側へリンクだけを記録します（作業ブランチ上で引き継ぎ先チケットの記録は編集しません）"),
+    ),
+    "local-update で未着手かつ統合ブランチへ未コミットの起票のみ、人間合意で記録を残さず破棄してよく、コミット済みの起票は status: cancelled を残す": (
+        ("aico-ticket-cancel", "### 1. 中止確定", r"`local-update` で未着手かつ統合ブランチへ未コミットの起票\*\*：人間が合意すれば、中止を記録せずに破棄してよい（統合ブランチへすでにコミット済みの起票は、`status: cancelled` で中止記録を残す）"),
+        (SPEC_BRANCHING, "### 3.1. 直接コミット型（`local-update`）", r"未着手かつ統合ブランチへ未コミットの起票のみ、人間合意のうえ記録を残さず破棄してよい。コミット済みの起票は `status: cancelled` を残す"),
+        (SPEC_SKILLS, "#### `aico-ticket-cancel`", r"未着手かつ統合ブランチへ未コミットの起票のみ、人間が合意すれば中止を記録せずに破棄してよい.*コミット済み起票は `status: cancelled` を残す"),
+    ),
+    "中止するとき、未達成の AC と plan.md の未完了ステップは [ ] のまま残す": (
+        ("aico-ticket-cancel", "### 1. 中止確定", r"未達成の AC と `plan\.md` の未完了ステップは `\[x\]` を付けず `\[ \]` のまま残す"),
+        (SPEC_BRANCHING, "#### 中止", r"未達成のACと `plan\.md` の未完了ステップは `\[ \]` のまま残す"),
+        (SPEC_SKILLS, "#### `aico-ticket-cancel`", r"未達成 AC と `plan\.md` 未完了ステップは `\[ \]` のまま残す"),
+        (GUIDE_PR_ONLY, "## 7. チケットを中止する", r"未達成の AC や `plan\.md` の未完了ステップは `\[ \]` のまま残し"),
+    ),
+    "pr-only で成果物を残さずに中止するときは、git merge-base で分岐点を調べ、変更ファイルは git checkout で戻し、新規は git rm、リネームは旧パス復元＋新パス git rm する": (
+        ("aico-ticket-cancel", "### 1. 中止確定", r"`git merge-base <統合ブランチ> HEAD` で分岐点を調べ、変更した既存ファイルは `git checkout <分岐点> -- <パス>` で戻し、新規成果物は `git rm <パス>` で削除する（リネーム時は旧パスを `git checkout <分岐点> -- <旧パス>` で復元して新パスを `git rm <新パス>` で削除する"),
+        (SPEC_BRANCHING, "#### 中止", r"`git merge-base <統合ブランチ> HEAD` で分岐点を調べ、変更した既存ファイルは `git checkout <分岐点> -- <パス>` で戻し、新規成果物は `git rm <パス>` で削除する（リネーム時は旧パスを `git checkout <分岐点> -- <旧パス>` で復元して新パスを `git rm <新パス>` で削除する"),
+        (SPEC_SKILLS, "#### `aico-ticket-cancel`", r"`git merge-base <統合ブランチ> HEAD` で分岐点を調べ、変更した既存ファイルは `git checkout <分岐点> -- <パス>` で戻し、新規成果物は `git rm <パス>` で削除する（リネーム時は旧パス復元＋新パス `git rm`"),
+        (GUIDE_PR_ONLY, "## 7. チケットを中止する", r"`git merge-base main HEAD` で分岐点を調べて `git checkout <分岐点> -- <パス>`（新規作成は `git rm <パス>`、リネームは旧パス復元＋新パス `git rm`）で戻します"),
+    ),
+    "local-update で記録のみ取り込んで中止するときは、作業ブランチで中止記録をコミット後に統合ブランチへ切り替え、git checkout <作業ブランチ> で記録だけを取り込んでコミットする": (
+        ("aico-ticket-cancel", "### 1. 中止確定", r"記録のみ取り込む場合は、作業ブランチで中止記録をコミットした後に統合ブランチへ切り替え、`git checkout <作業ブランチ> -- <管理ルート>/04\.tickets/<チケットID>` で記録だけを取り込んでコミットする"),
+        (SPEC_SKILLS, "#### `aico-ticket-cancel`", r"記録のみ取り込む場合は作業ブランチで中止記録コミット後に統合ブランチへ切り替え `git checkout <作業ブランチ> -- <管理ルート>/04\.tickets/<チケットID>` で取り込んでコミットする"),
+    ),
+    "local-update で成果物を残さず記録のみ取り込んでコミットした場合は、一覧再生成の前にクリーンな作業ツリー（または --committed-only）で update_changed_files.py --ticket を実行し、残さなかった成果物を ## 変更ファイル から除く": (
+        ("aico-ticket-cancel", "### 2. 統合ブランチ側（反映後の確認と一覧再生成、`local-update` のみ）", r"成果物を残さず記録のみ取り込んでコミットした場合のみ）\*\*：`doctor\.py` の検出有無にかかわらず、取り込みをコミットした後、手順 2 の前に、他作業の未コミット変更・未追跡ファイルがないクリーンな作業ツリー（または `--committed-only` 指定）で `update_changed_files\.py --ticket <チケットID> --json` を実行し、残さなかった成果物を `## 変更ファイル` から除く"),
+        (SPEC_SKILLS, "#### `aico-ticket-cancel`", r"成果物を残さず記録のみ取り込んでコミットした場合は、`doctor\.py` の検出有無にかかわらず、一覧再生成の前に、他作業の未コミット変更・未追跡ファイルがないクリーンな作業ツリー（または `--committed-only` 指定）で `update_changed_files\.py --ticket <チケットID> --json` を実行し、`## 変更ファイル` から残さなかった成果物を除く"),
+        (SPEC_SCRIPTS, "### 4.3. 状態・記録・一覧更新スクリプト", r"`local-update` の `aico-ticket-cancel` で成果物を残さず記録のみを統合ブランチへ取り込んでコミットした後にも、他作業の未コミット変更・未追跡ファイルがないクリーンな作業ツリー（または `--committed-only` 指定）で `--ticket <チケットID>` を指定して実行し、残さなかった成果物を `## 変更ファイル` から除く"),
+    ),
+    "pr-only で既存の管理用ブランチから始める場合は、PR / MR 一覧や最新化した統合ブランチの記録で統合済みでないことを確かめ、統合済みなら使い回さず作り直す": (
+        ("aico-discuss", "## 前提条件", r"`pr-only` では、現在の管理用ブランチが統合済みでないことを PR / MR 一覧や最新化した統合ブランチの記録で確かめる（統合済みなら使い回さず、最新の統合ブランチから作り直す）"),
+        (SPEC_BRANCHING, "#### 共有記録・管理作業", r"管理用ブランチは使い回さず、既存の管理用ブランチ上で始める場合も PR / MR 一覧や最新化した統合ブランチの記録で統合済みでないことを確かめ、統合済みなら最新の統合ブランチから作り直す"),
+        (SPEC_SKILLS, "#### `aico-discuss`", r"`pr-only` では、現在の管理用ブランチが統合済みでないことを PR / MR 一覧や最新化した統合ブランチの記録で確認し、統合済みなら使い回さず作り直す"),
+        (GUIDE_PR_ONLY, "### 議事録・ADR・Runbook は管理用ブランチで作る", r"既存の管理用ブランチで始める場合は、PR / MR の一覧や最新化した統合ブランチの記録で統合済みでないことを確かめ、統合済みなら使い回さず最新の統合ブランチから作り直します"),
+    ),
+    "pr-only で統合済みのチケットや ADR について後から議事録を作る場合は、既存記録を変えず議事録側へ --add tickets= / --add adrs= と本文リンクを記録する": (
+        ("aico-discuss", "## 手順", r"統合済みのチケットや ADR について後から議事録を作る場合は、既存のチケット・ADR は変更せず、議事録側へ `update_frontmatter\.py --file <議事録のパス> --add tickets=<チケットID> --json`（ADR は `--add adrs=<ADR_ID>`）と本文の相対リンクを記録する"),
+        (SPEC_SKILLS, "#### `aico-discuss`", r"統合済みのチケットや ADR について後から議事録を作る場合は既存記録を変更せず議事録側へ `--add tickets=<ID>` / `--add adrs=<ID>` と本文リンクを記録する"),
+        (GUIDE_PR_ONLY, "### 未統合の記録を参照する場合は、同じブランチで作る", r"統合済みのチケットや ADR について後から議事録を作る場合も、既存のチケット・ADR は変更せず、議事録側へ `tools/aico update_frontmatter --file management/02\.discussions/<議事録>\.md --add tickets=<チケットID>`（ADR は `--add adrs=<ADR_ID>`）と本文の相対リンクを記録します"),
+    ),
+    "完了後に統合前の PR / MR で修正を求められた場合は、aico-ticket-status からも aico-ticket-close の修正対応手順へ進むよう案内する": (
+        ("aico-ticket-status", "## 手順", r"完了後に統合前の PR / MR で修正を求められた場合は、`aico-ticket-close` の「4\. 完了後に PR / MR で修正を求められた場合」へ進む"),
+        (SPEC_SKILLS, "### 2.2. `aico-ticket-status` による推奨次スキルの決定表", r"完了後に統合前の PR / MR で修正を求められた場合は、`aico-ticket-close` の修正対応手順［`04`章3\.4節］へ進む"),
+        (GUIDE_PR_ONLY, "### PR / MR で修正を求められたとき", r"`/aico-ticket-status` からも、統合前 PR / MR で修正を求められた場合はこの手順へ進むよう案内されます"),
+    ),
+    "実装途中のコミットは必須とせず、検証後にコミットする場合は検証を終えてから人間の了承を得て行い、別作業へ移る場合は AGENTS.md に従う": (
+        ("aico-ticket-implement", "## 手順", r"途中でのコミットは必須とせず、クロージングでまとめてコミットしてよい。区切りのよい検証後にコミットする場合は検証を終えてから人間の了承を得て行い、別作業へ移る場合は `AGENTS\.md` に従う（検証途中でも人間の了承を得てコミット可）"),
+        (SPEC_SKILLS, "#### `aico-ticket-implement`", r"途中でのコミットは必須とせず、クロージングでまとめてコミットしてよい。区切りのよい検証後にコミットする場合は検証を終えてから人間の了承を得て行い、別作業へ移る場合は `AGENTS\.md` に従う（検証途中でも人間の了承を得てコミット可）"),
+    ),
+    "作業ブランチに作成済みの ADR を後から管理用ブランチへ移して先行統合する場合は、一時コミット／退避・未マージ参照除去・--supersedes 再実行・作業ブランチ側 ADR 除去を経て取り込む（pr-only）": (
+        ("aico-create-adr", "### 作業中の ADR を先に統合する場合（`pr-only`）", r"その ADR も含めて作業ブランチへ一時コミット（または作業ツリー外へ退避）してから切り替える"),
+        ("aico-create-adr", "### 作業中の ADR を先に統合する場合（`pr-only`）", r"`git checkout <作業ブランチ> -- <ADRパス>`（または退避ファイル）で配置し、frontmatter の `tickets` に加えて本文 `## 関連` にある未マージのチケット・議事録・同ブランチ作成の別 ADR への相対リンクを除去する。作業ブランチで `--supersedes` を実行済みだった場合は、管理用ブランチ側で `update_frontmatter\.py` の `--supersedes` をやり直す"),
+        ("aico-create-adr", "### 作業中の ADR を先に統合する場合（`pr-only`）", r"作業ブランチ上の ADR 本体（追跡済みなら `git rm`、未追跡なら削除）、旧 ADR への `--supersedes` 変更、および `index\.md`・`plan\.md`・`notes/` に書かれた未統合 ADR への参照を除去してコミットする"),
+        (SPEC_BRANCHING, "#### 共有記録・管理作業", r"その ADR も含めて作業ブランチへ一時コミット（または作業ツリー外へ退避）してから切り替える"),
+        (SPEC_BRANCHING, "#### 共有記録・管理作業", r"`git checkout <作業ブランチ> -- <ADRパス>`（または退避ファイル）で配置し、frontmatter の `tickets` に加えて本文 `## 関連` にある未マージのチケット・議事録・同ブランチ作成の別 ADR への相対リンクを除去する。作業ブランチで `--supersedes` を実行済みだった場合は、管理用ブランチ側で `update_frontmatter\.py` の `--supersedes` をやり直す"),
+        (SPEC_BRANCHING, "#### 共有記録・管理作業", r"作業ブランチ上の ADR 本体（追跡済みなら `git rm`、未追跡なら削除）、旧 ADR への `--supersedes` 変更、および `index\.md`・`plan\.md`・`notes/` に書かれた未統合 ADR への参照を除去してコミットする"),
+        (SPEC_SKILLS, "#### `aico-create-adr`", r"`plan\.md` への後追いステップ追記と一時コミット［または退避］のうえ管理用ブランチへ `git checkout`［または配置］し、未マージの `tickets`・本文相対リンク除去、必要時の `--supersedes` 再実行、および管理用ブランチでの `doctor\.py` 確認を経て統合し、作業ブランチ側の ADR 本体・旧 ADR への `--supersedes` 変更戻し・参照除去を行ってから取り込む"),
+        (GUIDE_PR_ONLY, "### 作業中の ADR を先に統合する", r"`plan\.md` へ後追い用の未完了ステップ.*一時コミット（または退避）します"),
+        (GUIDE_PR_ONLY, "### 作業中の ADR を先に統合する", r"`git checkout <作業ブランチ> -- <ADRパス>`（または退避ファイル）で配置し、frontmatter の `tickets` と本文にある未マージのチケット・議事録・同ブランチ作成の別 ADR への相対リンクを取り除き、旧 ADR を置換する場合は管理用ブランチ側で `--supersedes` をやり直します"),
+        (GUIDE_PR_ONLY, "### 作業中の ADR を先に統合する", r"作業ブランチ上の ADR 本体削除・旧 ADR 変更戻し・`index\.md`／`plan\.md`／`notes/` からの未統合 ADR 参照除去を済ませてコミットします"),
+    ),
+    "統合ブランチとの差分は、分岐した後の差分（git diff <統合ブランチ>...HEAD と未コミット差分）で確認する": (
+        ("aico-ticket-status", "## 手順", r"統合ブランチから分岐した後の差分（`git diff <統合ブランチ>\.\.\.HEAD`、未コミット差分も含む）"),
+        ("aico-review", "## 入力", r"統合ブランチから分岐した後の差分（`git diff <統合ブランチ>\.\.\.HEAD` および未コミット差分"),
+        (SPEC_WORKFLOW, "### 3.2. セッションリセットと再開時の実物照合手順", r"統合ブランチから分岐した後の `git diff <統合ブランチ>\.\.\.HEAD`（未コミット差分を含む"),
+        (SPEC_SKILLS, "#### `aico-ticket-status`", r"統合ブランチから分岐した後の `git diff <統合ブランチ>\.\.\.HEAD`（未コミット差分も含む）"),
+        (SPEC_SKILLS, "#### `aico-review`", r"統合ブランチから分岐した後の差分（`git diff <統合ブランチ>\.\.\.HEAD` および未コミット差分）"),
+    ),
+    "統合完了後のローカルブランチ削除は導入先の運用に委ね、任意で削除する場合は merge なら -d、squash / rebase なら統合完了を確認したうえで -D を使う": (
+        ("aico-ticket-close", "## 報告形式", r"導入先の運用に委ねる（人間の判断で削除する場合の例：merge 統合は `git branch -d <作業ブランチ>`、squash / rebase 統合は統合完了を確認したうえで `git branch -D <作業ブランチ>`）"),
+        ("aico-ticket-cancel", "## 報告形式", r"導入先の運用に委ねる（人間の判断で削除する場合の例：merge 統合は `git branch -d <ブランチ>`、squash / rebase 統合は統合完了を確認したうえで `git branch -D <ブランチ>`）"),
+        (SPEC_BRANCHING, "### 3.1. 直接コミット型（`local-update`）", r"導入先プロジェクトの運用に従う（人間の判断で削除する場合の例：merge 統合は `git branch -d <ブランチ>`、squash / rebase 統合は統合完了を確認したうえで `git branch -D <ブランチ>`）"),
+        (SPEC_BRANCHING, "#### 基本形（1 PR 完結）", r"統合後のローカルブランチ削除は導入先プロジェクトの運用に従う（任意削除の例は第3\.1節の手順4と同じ）"),
+        (SPEC_SKILLS, "#### `aico-ticket-close`", r"統合完了後のブランチ削除は導入先の運用に委ねる（任意削除例は `04`章3\.1節・3\.2節）"),
+        (SPEC_SKILLS, "#### `aico-ticket-cancel`", r"統合完了後のブランチ削除は導入先の運用に委ねる（任意削除例は `04`章3\.1節・3\.2節）"),
+        (GUIDE_COMMON, "## 5. 並列運用と `git worktree` の実践（任意）", r"導入先の運用に任せますが、削除する場合は merge 統合なら `git branch -d <ブランチ名>`、squash / rebase 統合では `-d` が通らないことがあるため統合完了を確認したうえで `git branch -D <ブランチ名>` を使います"),
+        (GUIDE_PR_ONLY, "### Step 3：完了を確定して PR / MR を出す", r"導入先の運用に任せますが、削除する場合は merge 統合なら `git branch -d <ブランチ名>`、squash / rebase 統合では `-d` が通らないことがあるため統合完了を確認したうえで `git branch -D <ブランチ名>` を使います"),
+    ),
+    "アーカイブ実行後は doctor.py で確認したうえで変更をコミットする（local-update は統合ブランチでコミット・必要に応じ push、pr-only は管理用ブランチでコミットし取り込み確認後に PR / MR で統合）": (
+        ("aico-archive", "## 手順", r"`local-update` では、確認後に変更を統合ブランチへコミットし、必要に応じて push する"),
+        ("aico-archive", "## 手順", r"問題がなければ PR / MR で統合する"),
+        (SPEC_SKILLS, "#### `aico-archive`", r"`local-update` では、`doctor\.py` でリンク切れがないことを確認した後に統合ブランチへコミットし、必要に応じて push する"),
+        (SPEC_SKILLS, "#### `aico-archive`", r"問題がなければ PR / MR で統合する"),
+        (GUIDE_PR_ONLY, "### 議事録・ADR・Runbook は管理用ブランチで作る", r"`/aico-archive` は、管理用ブランチで実行し、PR / MR で統合します"),
+    ),
+    "local-update で議事録を既存のチケット・ADR へ後から関連付ける場合は、update_frontmatter.py --file <議事録のパス> --add tickets= / adrs= を実行し、自動書き戻し・updated の扱い・本文手動追記・競合時対処を踏まえて進める": (
+        ("aico-discuss", "## 手順", r"既存のチケットや ADR へ後から関連付ける場合は、次のコマンドのように議事録側へ `--add tickets=<チケットID>`（ADR は `--add adrs=<ADR_ID>`）を実行すると、スクリプトが相手側にも自動書き戻しする（チケットの `updated` は不変、ADR の `updated` は更新される）。本文の相対リンクは双方へ手動で追記する。作業中のチケットへ関連付けた後に作業ブランチの統合で競合した場合は、`aico-ticket-close` の手順で解消する"),
+        (SPEC_SKILLS, "#### `aico-discuss`", r"`local-update` で既存のチケットや ADR へ後から関連付ける場合は、議事録側へ `update_frontmatter\.py --file <議事録のパス> --add tickets=<チケットID> --json`（ADR は `--add adrs=<ADR_ID>`）を実行し、スクリプトが相手側にも自動書き戻しする（チケットの `updated` は不変、ADR は更新、本文リンクは手動追記、作業中チケットとの競合時は `aico-ticket-close` 参照）"),
+    ),
+    "local-update で未 push コミットがある場合は、git log でリモートだけにあるコミットを確認する": (
+        (AGENTS_MD, "## 1. 基本原則とガードレール", r"^    - \*\*`local-update`\*\*：`git log <統合ブランチ>\.\.origin/<統合ブランチ>` で確かめ、"),
+        (SPEC_BRANCHING, "## 3. 起票から統合までの手順", r"^- \*\*`local-update`\*\*：`git log <統合ブランチ>\.\.origin/<統合ブランチ>` で確かめ、"),
+        (GUIDE_COMMON, "## 5. 並列運用と `git worktree` の実践（任意）", r"\*\*直接コミット型\*\*：.*`git log main\.\.origin/main` でリモートだけにあるコミットがないか確かめ"),
+    ),
+    "アーカイブ後に別ブランチが元フォルダへ新下位フォルダのファイルを加えて残った場合は、種別ごとの移動先へ移し、管理対象 .md の ../ 補正と空フォルダ削除を行う": (
+        ("aico-archive", "## 手順", r"別のブランチが元フォルダに新しい下位フォルダ（`artifacts/` や `notes/` 等）のファイルを加えていた場合\*\*：Git は競合として検出せず、`doctor\.py` も取り残しを示さない場合があるため、未統合のブランチを確認するときやマージ直後に元の場所にフォルダが残っていないかを確認する"),
+        ("aico-archive", "## 手順", r"対象の中身を次の移動先へ移し（管理対象の `.md`［`notes/` 等］に含まれる、対象記録の外を指す相対リンクにのみリンク先へ `\.\./` を 1 つ加えて補正し、同一記録内を指すリンクは変更しない）、空になった元フォルダを削除する"),
+        ("aico-archive", "## 手順", r"02\.discussions/archived/<議事録>\.md[\s\S]*03\.adr/archived/<ADR>\.md[\s\S]*04\.tickets/archived/<チケットID>/[\s\S]*05\.runbooks/archived/<runbook>/[\s\S]*05\.runbooks/<runbook>/records/archived/<実施記録>/"),
+        (SPEC_SKILLS, "#### `aico-archive`", r"別のブランチが元フォルダに新しい下位フォルダ（`artifacts/` や `notes/` 等）のファイルを加えていた場合\*\*：Git は競合として検出せず、`doctor\.py` も取り残しを示さない場合があるため、未統合ブランチ確認時やマージ直後に元フォルダが残存していないかを確認する"),
+        (SPEC_SKILLS, "#### `aico-archive`", r"02\.discussions/archived/<議事録>\.md.*03\.adr/archived/<ADR>\.md.*04\.tickets/archived/<チケットID>/.*05\.runbooks/archived/<runbook>/.*05\.runbooks/<runbook>/records/archived/<実施記録>/.*管理対象 `.md` の移動時は、対象記録の外を指す相対リンクにのみリンク先へ `\.\./` を1つ加えて補正し、同一記録内を指すリンクは変更しない）、空になった元フォルダを削除する"),
+    ),
+    "pr-only で中止するときは、取り込む前に中止記録と変更ファイルの更新をコミットし、記録本文が競合した場合は統合ブランチ側の archived/ 反映と作業ブランチ側の中止記述の両方を残して解消する": (
+        ("aico-ticket-cancel", "### 1. 中止確定", r"取り込む前に中止記録と `## 変更ファイル` の更新をコミットしておく"),
+        ("aico-ticket-cancel", "### 1. 中止確定", r"記録の本文（`## 親子チケット・関連` 等）が競合した場合は、統合ブランチ側の `archived/` 反映と作業ブランチ側の中止記述の両方を残して解消する"),
+        (SPEC_BRANCHING, "#### 中止", r"取り込む前に中止記録と `## 変更ファイル` の更新をコミットしておく"),
+        (SPEC_BRANCHING, "#### 中止", r"記録の本文（`## 親子チケット・関連` 等）が競合した場合は、統合ブランチ側の `archived/` 反映と作業ブランチ側の中止記述の両方を残して解消する"),
+        (SPEC_SKILLS, "#### `aico-ticket-cancel`", r"取り込む前に中止記録と変更ファイルの更新をコミットしておく"),
+        (SPEC_SKILLS, "#### `aico-ticket-cancel`", r"記録本文（`## 親子チケット・関連` 等）が競合した場合は、統合ブランチ側の `archived/` 反映と作業ブランチ側の中止記述の両方を残して解消する"),
+    ),
+    "統合前の未統合ブランチ上のチケット自体が完了済み（done / cancelled）か作業中かを確かめる場合は、git show <ブランチ>:<管理ルート>/04.tickets/<チケットID>/index.md で確認する": (
+        ("aico-archive", "## 手順", r"統合前であり、そのブランチ上のチケット自体が完了済み（`done` / `cancelled`）か作業中かを確かめる場合は、`git show <ブランチ>:<管理ルート>/04\.tickets/<チケットID>/index\.md`（または対象記録の `index\.md`）で確認する"),
+        (SPEC_SKILLS, "#### `aico-archive`", r"統合前であり、そのブランチ上のチケット自体が完了済み（`done` / `cancelled`）か作業中かを確かめる場合は、`git show <ブランチ>:<管理ルート>/04\.tickets/<チケットID>/index\.md` 等で確認する"),
+    ),
+    "リンク切れの手動修正では archive_record.py と同様に updated を変更しない": (
+        ("aico-archive", "## 手順", r"リンク切れの手動修正では `archive_record\.py` と同様に `updated` を変更しない"),
+        ("aico-ticket-close", "### 1. 作業ブランチ側（クロージング準備）", r"リンク切れの手動修正では `archive_record\.py` と同様に `updated` を変更しない"),
+        ("aico-ticket-close", "### 2. 統合ブランチ側（統合と一覧再生成、`local-update` のみ。手順 1 は `pr-only` でも行う）", r"リンク切れの手動修正では `archive_record\.py` と同様に `updated` を変更しない"),
+        ("aico-ticket-cancel", "### 2. 統合ブランチ側（反映後の確認と一覧再生成、`local-update` のみ）", r"リンク切れの手動修正では `archive_record\.py` と同様に `updated` を変更しない"),
+        (SPEC_SKILLS, "#### `aico-archive`", r"リンク切れの手動修正では `archive_record\.py` と同様に `updated` を変更しない"),
+        (SPEC_SKILLS, "#### `aico-ticket-close`", r"リンク切れの手動修正では `archive_record\.py` と同様に `updated` を変更しない"),
+        (SPEC_SKILLS, "#### `aico-ticket-cancel`", r"リンク切れの手動修正では `archive_record\.py` と同様に `updated` を変更しない"),
+    ),
+    "local-update で統合ブランチ上から照会した際に古い記録から open（aico-ticket-start）と出た場合は、作業ブランチの実態を確認してマージ・一覧再生成や作業ブランチ再開へ読み替える": (
+        ("aico-ticket-status", "## 手順", r"`local-update` で統合ブランチ上から照会した際に `open`（`aico-ticket-start`）と出たチケット\*\*：.*`git show <作業ブランチ>:<管理ルート>/04\.tickets/<チケットID>/index\.md` 等.*`status` が `done` / `cancelled` なら統合ブランチへのマージおよび一覧再生成、`in-progress` なら作業ブランチでの再開へ読み替える"),
+        (SPEC_SKILLS, "### 2.2. `aico-ticket-status` による推奨次スキルの決定表", r"`local-update` で統合ブランチ上から照会した際に `open`（`aico-ticket-start`）と出たチケット\*\*：.*`git show <作業ブランチ>:<管理ルート>/04\.tickets/<チケットID>/index\.md` 等.*`done` / `cancelled` なら統合ブランチへのマージおよび一覧再生成、`in-progress` なら作業ブランチでの再開へ読み替える"),
+        (GUIDE_COMMON, "### Q5：途中で別セッションや別ツールへ切り替えたいときは？", r"直接コミット型では、作業ブランチで進行・完了したチケットを統合ブランチから照会すると古い記録から未着手と表示されることがあるため、対応する作業ブランチの実態を確認してください"),
     ),
 }
 LIST_ITEM_RE = re.compile(r"^\s*(?:[-*+]|\d+\.)\s")
@@ -1277,6 +1425,7 @@ class TestIntegrationPolicyDocs(unittest.TestCase):
         self._assert_patterns(
             unpushed["local-update"],
             {
+                "リモートだけにあるコミットの確かめ方": (r"`git log <統合ブランチ>\.\.origin/<統合ブランチ>` で確かめ、",),
                 "リモートだけにあるコミットがない場合": (r"リモートだけにあるコミットがなければ、そのまま進める",),
                 "ある場合": (r"あれば、人間に確認したうえで、途中の変更をコミットし、統合ブランチ上で取り込む（`git merge origin/<統合ブランチ>` を勧める",),
                 "rebase を選んだ場合": (r"rebase の場合は、.*作業ブランチも、統合ブランチの上へ rebase する",),
@@ -1728,6 +1877,8 @@ class TestIntegrationPolicyDocs(unittest.TestCase):
             "統合ブランチを取り込む",
             "**`pr-only`**",
             "同じ作業ブランチで起票",
+            "**既存の起票済みチケットへ引き継ぐ場合（両方の統合ポリシーに共通）**",
+            "新規起票は省略し、本チケット側へ引き継ぎ先のリンクだけを記録する（作業ブランチ上で引き継ぎ先チケットの記録は編集しない）",
             "0 件にする",
             "`re-reviewing` へ更新する",
             "`closing / working` へ更新する",
@@ -1737,20 +1888,23 @@ class TestIntegrationPolicyDocs(unittest.TestCase):
             "「1. 作業ブランチ側（クロージング準備）」",
         )
         self._assert_in_order(
-            _section(close, "### 4. 完了後に PR / MR で修正を求められた場合（`pr-only`）"),
+            _section(close, "### 4. 完了後に PR / MR で修正を求められた場合"),
+            "`pr-only` に加え、`local-update` で作業ブランチを PR / MR 統合する場合の統合前修正にも適用する",
             "`status: done` のまま直してよい",
+            "（`pr-only`・`local-update` のどちらでも行う）",
             "--set status=in-progress --set phase=closing --set phase_status=working --force",
             "`aico-review` の人間レビュー指摘の記録モード",
             "`aico-review-fix`",
             "`aico-review-recheck`",
             "「1. 作業ブランチ側（クロージング準備）」",
+            "（`local-update` では、PR / MR 統合後に「2. 統合ブランチ側」へ進む）",
         )
         self._assert_in_order(
             _section(close, "## 前提条件"),
             "次の場合は例外とする",
             "クロージング中のレビューを終えた場合",
             "途中で区切って閉じる場合",
-            "完了後に PR / MR で修正を求められた場合（`pr-only`）：`status: done` から開始する",
+            "完了後に PR / MR で修正を求められた場合（`pr-only` および `local-update` で PR / MR 統合する場合の統合前）：`status: done` から開始する",
         )
 
     def test_pr_only_start_split_and_discard_rules_are_stated(self) -> None:
@@ -1861,6 +2015,149 @@ class TestIntegrationPolicyDocs(unittest.TestCase):
             },
             "04.user-guide.md",
         )
+
+    def test_procedure_gap_guidance_is_stated(self) -> None:
+        """21 件（#1〜#21）の手順・案内補完が、対象スキル・AGENTS.md・仕様書・ガイドから抜け落ちていないこと。"""
+        docs = dict(self.skills)
+        for rel in (
+            AGENTS_MD,
+            SPEC_WORKFLOW,
+            SPEC_BRANCHING,
+            SPEC_SKILLS,
+            SPEC_SCRIPTS,
+            GUIDE_TUTORIAL,
+            GUIDE_COMMON,
+            GUIDE_PR_ONLY,
+        ):
+            docs[rel] = (REPO_ROOT / rel).read_text(encoding="utf-8")
+
+        checks: dict[str, list[tuple[str, str, str]]] = {
+            "#1（local-update PR/MR 統合後の最新化→再生成→push 理由）": [
+                ("aico-ticket-close", "### 2. 統合ブランチ側（統合と一覧再生成、`local-update` のみ。手順 1 は `pr-only` でも行う）", r"最新にしないと、一覧が変わらないまま終了する"),
+                (SPEC_BRANCHING, "### 3.1. 直接コミット型（`local-update`）", r"最新にしないと、一覧が変わらないまま終了する"),
+                (GUIDE_TUTORIAL, "## Step 7：クローズして統合ブランチへ取り込む", r"最新にしないと、一覧が更新されません"),
+                (GUIDE_COMMON, "## 5. 並列運用と `git worktree` の実践（任意）", r"最新にしないと、一覧が更新されません"),
+            ],
+            "#2（区切りクローズ時の既起票引き継ぎ）": [
+                ("aico-ticket-close", "### 3. 途中で区切って閉じる場合", r"作業ブランチ上で引き継ぎ先チケットの記録は編集しない"),
+                (SPEC_BRANCHING, "### 3.3. 途中で区切って閉じる場合（両方の統合ポリシーに共通）", r"作業ブランチ上で引き継ぎ先チケットの記録は編集しない"),
+                (GUIDE_COMMON, "### 手順", r"作業ブランチ上で引き継ぎ先チケットの記録は編集しません"),
+            ],
+            "#3（完了後 PR/MR 統合前修正の local-update 拡張と共通節）": [
+                ("aico-ticket-close", "## 前提条件", r"完了後に PR / MR で修正を求められた場合（`pr-only` および `local-update` で PR / MR 統合する場合の統合前）"),
+                (SPEC_BRANCHING, "### 3.1. 直接コミット型（`local-update`）", r"作業ブランチを PR / MR で統合する場合に完了確定後・統合前に修正を求められたときは、第3\.4節に従って対応する"),
+                (SPEC_BRANCHING, "#### 基本形（1 PR 完結）", r"完了後に PR / MR で修正を求められた場合は第3\.4節に従う"),
+                (SPEC_SKILLS, "#### チケット", r"完了後に修正を求められた場合（`pr-only` および `local-update` の統合前）"),
+            ],
+            "#4（local-update 未着手・未コミット起票破棄の復元対象・手順）": [
+                ("aico-ticket-cancel", "### 1. 中止確定", r"復元対象\*\*：未追跡のチケットフォルダ、`--followup-from` で追記された Runbook 実施記録の `followups` と `updated`、`--parent`・`--discussion`・`--adr` で双方向書き戻しされた相手側の既存記録（frontmatter と議事録・ADR の `updated` が変わり、親チケットの `updated` のみ不変）、および一覧ファイル"),
+                ("aico-ticket-cancel", "### 1. 中止確定", r"① 未追跡のチケットフォルダを削除し、② `git diff` で他作業の未コミット変更が混在していないかを確かめ、③ 混在がなければ `git checkout -- <パス>` 等で追跡済みの相手側記録・`followups`・一覧ファイルを復元する（他作業の未コミット変更がある場合は、該当追記と `updated` だけを手動で元に戻し、「2\. 統合ブランチ側」の手順 2 の一覧再生成コマンドのみを実行して、他作業の未コミット変更を含めてコミットしない）"),
+                ("aico-ticket-cancel", "## 完了条件と状態更新", r"`local-update` で未着手かつ未コミットの起票を破棄した場合は、未追跡のチケットフォルダ・相手側記録への書き戻し・`followups`・一覧ファイルの変更がいずれも作業ツリーに残っていないこと（`git status` で確認する）"),
+                (SPEC_SKILLS, "#### `aico-ticket-cancel`", r"未追跡フォルダを削除し、`git diff` で他作業の未コミット変更が混在しないことを確認したうえで、Runbook 実施記録の `followups` と `updated`・`--parent` / `--discussion` / `--adr` の相手側書き戻し［議事録・ADR の `updated` を含み、親チケットの `updated` のみ不変］・一覧ファイルを `git checkout -- <パス>` 等で復元する。混在時は該当追記と `updated` のみ手動で戻し、他作業の未コミット変更を含めてコミットせず一覧再生成のみ実行する"),
+            ],
+            "#5（分岐点復元理由・取り込み済み注意・local-update 記録のみ取り込み）": [
+                ("aico-ticket-cancel", "### 1. 中止確定", r"最新の統合ブランチではなく分岐した時点へ戻すため `git merge-base <統合ブランチ> HEAD`"),
+                ("aico-ticket-cancel", "### 1. 中止確定", r"統合ブランチを取り込み済みの場合は分岐点が取り込み時点へ移るため注意する"),
+                (SPEC_BRANCHING, "#### 中止", r"最新の統合ブランチではなく分岐した時点へ戻すため `git merge-base <統合ブランチ> HEAD`.*統合ブランチを取り込み済みの場合は分岐点が取り込み時点へ移るため注意する"),
+                (SPEC_SKILLS, "#### `aico-ticket-cancel`", r"統合ブランチ取り込み済み時は注意"),
+                (GUIDE_PR_ONLY, "## 7. チケットを中止する", r"成果物の変更を取り消してから、チケットの記録だけを統合します。未達成の AC や `plan\.md` の未完了ステップは `\[ \]` のまま残し"),
+            ],
+            "#6（記録のみ取り込みコミット後の変更ファイル更新条件・対比・順序）": [
+                ("aico-ticket-cancel", "### 1. 中止確定", r"一部成果物を残す場合は、統合前に作業ブランチ側で `update_changed_files\.py` を実行して `## 変更ファイル` を残した成果物に合わせる"),
+                ("aico-ticket-cancel", "### 2. 統合ブランチ側（反映後の確認と一覧再生成、`local-update` のみ）", r"(?m)^\*\*`## 変更ファイル` の更新（成果物を残さず記録のみ取り込んでコミットした場合のみ）\*\*：`doctor\.py` の検出有無にかかわらず、取り込みをコミットした後、手順 2 の前に、他作業の未コミット変更・未追跡ファイルがないクリーンな作業ツリー（または `--committed-only` 指定）で `update_changed_files\.py --ticket <チケットID> --json` を実行し.*一部成果物を残す場合は、統合前に作業ブランチ側で更新する"),
+                (SPEC_SKILLS, "#### `aico-ticket-cancel`", r"一部成果物を残す場合は統合前に作業ブランチ側で `update_changed_files\.py` を更新し"),
+                (SPEC_SKILLS, "#### `aico-ticket-cancel`", r"`doctor\.py` の検出有無にかかわらず、一覧再生成の前に"),
+                (SPEC_SCRIPTS, "### 4.3. 状態・記録・一覧更新スクリプト", r"`local-update` の `aico-ticket-cancel` で成果物を残さず記録のみを統合ブランチへ取り込んでコミットした後にも"),
+            ],
+            "#7（pr-only 管理用ブランチの統合済み確認と作り直し）": [
+                ("aico-discuss", "## 前提条件", r"PR / MR 一覧や最新化した統合ブランチの記録で確かめる（統合済みなら使い回さず、最新の統合ブランチから作り直す）"),
+                (GUIDE_PR_ONLY, "### 議事録・ADR・Runbook は管理用ブランチで作る", r"統合済みなら使い回さず最新の統合ブランチから作り直します"),
+            ],
+            "#8（pr-only 統合済み記録への後から議事録紐付け）": [
+                ("aico-discuss", "## 手順", r"`update_frontmatter\.py --file <議事録のパス> --add tickets=<チケットID> --json`（ADR は `--add adrs=<ADR_ID>`）と本文の相対リンクを記録する"),
+                (GUIDE_PR_ONLY, "### 未統合の記録を参照する場合は、同じブランチで作る", r"`tools/aico update_frontmatter --file management/02\.discussions/<議事録>\.md --add tickets=<チケットID>`（ADR は `--add adrs=<ADR_ID>`）と本文の相対リンクを記録します"),
+            ],
+            "#9（aico-ticket-status からの完了後 PR/MR 修正手順案内）": [
+                ("aico-ticket-status", "## 手順", r"3\. [\s\S]*`pr-only` では、PR / MR の統合待ち[\s\S]*なお、完了後に統合前の PR / MR で修正を求められた場合は、`aico-ticket-close` の「4\. 完了後に PR / MR で修正を求められた場合」へ進む"),
+                ("aico-ticket-status", "## 手順", r"4\. [\s\S]*`pr-only` で完了・中止済みのチケット[\s\S]*（完了後に統合前の PR / MR で修正を求められた場合は、`aico-ticket-close` の「4\. 完了後に PR / MR で修正を求められた場合」へ進む）"),
+                (SPEC_SKILLS, "### 2.2. `aico-ticket-status` による推奨次スキルの決定表", r"完了後に統合前の PR / MR で修正を求められた場合は、`aico-ticket-close` の修正対応手順［`04`章3\.4節］へ進む"),
+                (GUIDE_PR_ONLY, "### PR / MR で修正を求められたとき", r"`/aico-ticket-status` からも、統合前 PR / MR で修正を求められた場合はこの手順へ進むよう案内されます"),
+            ],
+            "#10（aico-ticket-implement 途中コミット目安の 2 分岐）": [
+                ("aico-ticket-implement", "## 手順", r"途中でのコミットは必須とせず、クロージングでまとめてコミットしてよい。区切りのよい検証後にコミットする場合は検証を終えてから人間の了承を得て行い、別作業へ移る場合は `AGENTS\.md` に従う（検証途中でも人間の了承を得てコミット可）"),
+                (SPEC_SKILLS, "#### `aico-ticket-implement`", r"途中でのコミットは必須とせず、クロージングでまとめてコミットしてよい。区切りのよい検証後にコミットする場合は検証を終えてから人間の了承を得て行い、別作業へ移る場合は `AGENTS\.md` に従う（検証途中でも人間の了承を得てコミット可）"),
+            ],
+            "#11（pr-only 作成済み ADR 先行統合の安全順序）": [
+                ("aico-create-adr", "## 前提条件", r"作業中の ADR を先に統合する場合"),
+                ("aico-create-adr", "### 作業中の ADR を先に統合する場合（`pr-only`）", r"その ADR も含めて作業ブランチへ一時コミット（または作業ツリー外へ退避）してから切り替える[\s\S]*`git checkout <作業ブランチ> -- <ADRパス>`[\s\S]*本文 `## 関連` にある未マージのチケット・議事録・同ブランチ作成の別 ADR への相対リンクを除去する[\s\S]*`--supersedes` をやり直す[\s\S]*`index\.md`・`plan\.md`・`notes/` に書かれた未統合 ADR への参照を除去してコミットする"),
+                (SPEC_BRANCHING, "#### 共有記録・管理作業", r"その ADR も含めて作業ブランチへ一時コミット（または作業ツリー外へ退避）[\s\S]*`git checkout <作業ブランチ> -- <ADRパス>`[\s\S]*`--supersedes` をやり直す[\s\S]*`index\.md`・`plan\.md`・`notes/` に書かれた未統合 ADR への参照を除去してコミットする"),
+                (SPEC_SKILLS, "#### `aico-create-adr`", r"管理用ブランチでの `doctor\.py` 確認を経て統合し、作業ブランチ側の ADR 本体・旧 ADR への `--supersedes` 変更戻し・参照除去を行ってから取り込む"),
+                (GUIDE_PR_ONLY, "### 作業中の ADR を先に統合する", r"`plan\.md` へ後追い用の未完了ステップ[\s\S]*`git checkout <作業ブランチ> -- <ADRパス>`[\s\S]*`--supersedes` をやり直します[\s\S]*`index\.md`／`plan\.md`／`notes/` からの未統合 ADR 参照除去"),
+            ],
+            "#12（git diff <統合ブランチ>...HEAD の 3 点ドットと理由）": [
+                ("aico-ticket-status", "## 手順", r"統合ブランチから分岐した後の差分（`git diff <統合ブランチ>\.\.\.HEAD`、未コミット差分も含む）.*`\.\.\.` を付けずに比べると、分岐後に他の作業で進んだ変更が混ざる"),
+                ("aico-review", "## 入力", r"統合ブランチから分岐した後の差分（`git diff <統合ブランチ>\.\.\.HEAD` および未コミット差分。`\.\.\.` なしだと分岐後に進んだ他作業が混ざるため分岐後を比べる）"),
+                (SPEC_WORKFLOW, "### 3.2. セッションリセットと再開時の実物照合手順", r"統合ブランチから分岐した後の `git diff <統合ブランチ>\.\.\.HEAD`（未コミット差分を含む"),
+                (SPEC_SKILLS, "#### `aico-ticket-status`", r"統合ブランチから分岐した後の `git diff <統合ブランチ>\.\.\.HEAD`（未コミット差分も含む）"),
+                (SPEC_SKILLS, "#### `aico-review`", r"統合ブランチから分岐した後の差分（`git diff <統合ブランチ>\.\.\.HEAD` および未コミット差分）"),
+            ],
+            "#13（統合完了後の任意ブランチ削除例 -d / -D）": [
+                ("aico-ticket-close", "## 報告形式", r"merge 統合は `git branch -d <作業ブランチ>`、squash / rebase 統合は統合完了を確認したうえで `git branch -D <作業ブランチ>`"),
+                ("aico-ticket-cancel", "## 報告形式", r"merge 統合は `git branch -d <ブランチ>`、squash / rebase 統合は統合完了を確認したうえで `git branch -D <ブランチ>`"),
+                (GUIDE_COMMON, "## 5. 並列運用と `git worktree` の実践（任意）", r"squash / rebase 統合では `-d` が通らないことがあるため統合完了を確認したうえで `git branch -D <ブランチ名>`"),
+                (GUIDE_PR_ONLY, "### Step 3：完了を確定して PR / MR を出す", r"squash / rebase 統合では `-d` が通らないことがあるため統合完了を確認したうえで `git branch -D <ブランチ名>`"),
+            ],
+            "#14（aico-archive 実行後のコミット・push / PR 統合手順）": [
+                ("aico-archive", "## 手順", r"確認後に変更を統合ブランチへコミットし、必要に応じて push する"),
+                ("aico-archive", "## 手順", r"`pr-only` では、変更をコミットした後、PR / MR を出す前に[\s\S]*問題がなければ PR / MR で統合する"),
+                (SPEC_SKILLS, "#### `aico-archive`", r"`local-update` では、`doctor\.py` でリンク切れがないことを確認した後に統合ブランチへコミットし、必要に応じて push する"),
+            ],
+            "#15（local-update 既存記録への議事録後から関連付けコマンドと挙動）": [
+                ("aico-discuss", "## 手順", r"```bash\n\s*uv run <管理ルート>/scripts/update_frontmatter\.py --file <議事録のパス> --add tickets=<チケットID> --json\n\s*```"),
+                ("aico-discuss", "## 手順", r"スクリプトが相手側にも自動書き戻しする（チケットの `updated` は不変、ADR の `updated` は更新される）。本文の相対リンクは双方へ手動で追記する。作業中のチケットへ関連付けた後に作業ブランチの統合で競合した場合は、`aico-ticket-close` の手順で解消する"),
+                (SPEC_SKILLS, "#### `aico-discuss`", r"update_frontmatter\.py --file <議事録のパス> --add tickets=<チケットID> --json.*自動書き戻しする（チケットの `updated` は不変、ADR は更新、本文リンクは手動追記、作業中チケットとの競合時は `aico-ticket-close` 参照）"),
+            ],
+            "#16（AGENTS.md 等での git log <統合ブランチ>..origin/<統合ブランチ>）": [
+                (AGENTS_MD, "## 1. 基本原則とガードレール", r"`git log <統合ブランチ>\.\.origin/<統合ブランチ>` で確かめ、リモートだけにあるコミットがなければ、そのまま進める"),
+                (SPEC_BRANCHING, "## 3. 起票から統合までの手順", r"`git log <統合ブランチ>\.\.origin/<統合ブランチ>` で確かめ、リモートだけにあるコミットがなければ、すでに最新のため、そのまま進めてよい"),
+                (GUIDE_COMMON, "## 5. 並列運用と `git worktree` の実践（任意）", r"`git log main\.\.origin/main` でリモートだけにあるコミットがないか確かめ"),
+            ],
+            "#17（aico-archive 元フォルダへの新下位フォルダ取り残しの手動直し方）": [
+                ("aico-archive", "## 手順", r"すでにある下位フォルダに加えたファイルは Git が競合として移動先を示すため、マージ時の競合解消で対応する"),
+                ("aico-archive", "## 手順", r"未統合のブランチを確認するときやマージ直後に元の場所にフォルダが残っていないかを確認する"),
+                ("aico-archive", "## 手順", r"対象記録の外を指す相対リンクにのみリンク先へ `\.\./` を 1 つ加えて補正し、同一記録内を指すリンクは変更しない"),
+                (SPEC_SKILLS, "#### `aico-archive`", r"未統合ブランチ確認時やマージ直後に元フォルダが残存していないかを確認する"),
+                (SPEC_SKILLS, "#### `aico-archive`", r"対象記録の外を指す相対リンクにのみリンク先へ `\.\./` を1つ加えて補正し、同一記録内を指すリンクは変更しない"),
+            ],
+            "#18（pr-only 中止時の取り込み前コミットと記録本文競合解消方針）": [
+                ("aico-ticket-cancel", "### 1. 中止確定", r"取り込む前に中止記録と `## 変更ファイル` の更新をコミットしておく）。.*記録の本文（`## 親子チケット・関連` 等）が競合した場合は、統合ブランチ側の `archived/` 反映と作業ブランチ側の中止記述の両方を残して解消する"),
+                (SPEC_BRANCHING, "#### 中止", r"取り込む前に中止記録と `## 変更ファイル` の更新をコミットしておく）。.*記録の本文（`## 親子チケット・関連` 等）が競合した場合は、統合ブランチ側の `archived/` 反映と作業ブランチ側の中止記述の両方を残して解消する"),
+                (SPEC_SKILLS, "#### `aico-ticket-cancel`", r"取り込む前に中止記録と変更ファイルの更新をコミットしておく）。記録本文（`## 親子チケット・関連` 等）が競合した場合は、統合ブランチ側の `archived/` 反映と作業ブランチ側の中止記述の両方を残して解消する"),
+            ],
+            "#19（pr-only 取り込み時の成果物競合における仕様判断確認と --force 分岐・理由）": [
+                ("aico-ticket-close", "### 1. 作業ブランチ側（クロージング準備）", r"取り込みをコミットする前に更新すると、別の作業のファイルが `## 変更ファイル` に載る"),
+                (SPEC_BRANCHING, "#### 基本形（1 PR 完結）", r"取り込みをコミットする前に更新すると、別の作業のファイルが `## 変更ファイル` に載る"),
+                (SPEC_SKILLS, "#### `aico-ticket-close`", r"成果物が競合した場合は解消前に仕様判断を人間へ確認し、既存仕様内なら `status: done` のまま検証・更新、仕様・AC 変更時は `--force` で `closing / working` へ戻して `04`章3\.4節同様に接続する"),
+                (GUIDE_PR_ONLY, "### Step 3：完了を確定して PR / MR を出す", r"解消する前に仕様判断を人間へ確認します"),
+            ],
+            "#20（未統合ブランチ自身の完了状態確認とリンク手動修正時の updated 不変）": [
+                ("aico-archive", "## 手順", r"統合前であり、そのブランチ上のチケット自体が完了済み（`done` / `cancelled`）か作業中かを確かめる場合は、`git show <ブランチ>:<管理ルート>/04\.tickets/<チケットID>/index\.md`"),
+                ("aico-archive", "## 手順", r"リンク切れの手動修正では `archive_record\.py` と同様に `updated` を変更しない"),
+                ("aico-ticket-close", "### 1. 作業ブランチ側（クロージング準備）", r"リンク切れの手動修正では `archive_record\.py` と同様に `updated` を変更しない"),
+                ("aico-ticket-close", "### 2. 統合ブランチ側（統合と一覧再生成、`local-update` のみ。手順 1 は `pr-only` でも行う）", r"リンク切れの手動修正では `archive_record\.py` と同様に `updated` を変更しない"),
+                ("aico-ticket-cancel", "### 2. 統合ブランチ側（反映後の確認と一覧再生成、`local-update` のみ）", r"リンク切れの手動修正では `archive_record\.py` と同様に `updated` を変更しない"),
+            ],
+            "#21（local-update 統合ブランチ照会時の open 読み替え）": [
+                ("aico-ticket-status", "## 手順", r"リモートがある場合は、先に `git fetch` する。そのうえで、`branch` に記録された作業ブランチの有無と記録を `git show <作業ブランチ>:<管理ルート>/04\.tickets/<チケットID>/index\.md` 等（または作業ブランチへ切り替えて `ticket_status\.py`）で確かめ、`status` が `done` / `cancelled` なら統合ブランチへのマージおよび一覧再生成、`in-progress` なら作業ブランチでの再開へ読み替える"),
+                (SPEC_SKILLS, "### 2.2. `aico-ticket-status` による推奨次スキルの決定表", r"リモートがある場合は、先に `git fetch` する。そのうえで、`branch` に記録された作業ブランチの有無と記録を `git show <作業ブランチ>:<管理ルート>/04\.tickets/<チケットID>/index\.md` 等（または作業ブランチへ切り替えて `ticket_status\.py`）で確かめ、`done` / `cancelled` なら統合ブランチへのマージおよび一覧再生成、`in-progress` なら作業ブランチでの再開へ読み替える"),
+                (GUIDE_COMMON, "### Q5：途中で別セッションや別ツールへ切り替えたいときは？", r"直接コミット型では、作業ブランチで進行・完了したチケットを統合ブランチから照会すると古い記録から未着手と表示されることがあるため、対応する作業ブランチの実態を確認してください"),
+            ],
+        }
+        self.assertEqual(len(checks), 21)
+        for gap, entries in checks.items():
+            with self.subTest(gap=gap):
+                for doc, heading, pattern in entries:
+                    self.assertRegex(_section(docs[doc], heading), pattern, f"{gap}: {doc}「{heading}」")
 
 
 if __name__ == "__main__":

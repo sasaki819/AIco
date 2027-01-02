@@ -6747,9 +6747,11 @@ class TestPolicyProcedures(_PolicyScriptsTestCase):
         self.assertEqual(self._changed_files(repo, tkt["path"]), ["src/own.txt"])
         self.assertIn("src/direct.txt", git(repo, "diff", "--name-only", "origin/develop...HEAD").stdout.splitlines())
 
-    def _integrate_by_pull_request(self, repo: Path, other: Path, branch: str, how: str) -> None:
+    def _integrate_by_pull_request(
+        self, repo: Path, other: Path, branch: str, how: str, *, track: bool = True
+    ) -> None:
         """ブランチを push し、Git サーバー側（別の作業ツリー）で統合してから、手元の統合ブランチを最新にする。"""
-        git(repo, "push", "-u", "origin", branch)
+        git(repo, "push", *(["-u"] if track else []), "origin", branch)
         git(other, "pull", "--ff-only")
         if how == "squash":
             git(other, "merge", "--squash", f"origin/{branch}")
@@ -7965,6 +7967,868 @@ class TestPolicyProcedures(_PolicyScriptsTestCase):
                 self.assertEqual(self._integrate_with_conflicts(copy, branch, how), [])
                 self.assertEqual(self._refs(copy / tkt["path"], "adrs"), [adr["id"]])
                 self.assertEqual(self._refs(copy / tkt["path"], "children"), [child["id"]])
+
+    # ------------------------------------------------ 21 件の手順補完の模擬リポジトリ検証（AC 3）
+
+    def test_local_update_rebuild_indexes_after_pr_merge(self) -> None:
+        """#1: local-update で PR 統合後に最新化せず rebuild_indexes.py すると一覧不変、pull 後の再生成・push で最新化すること。"""
+        repo = self._repo("local-update")
+        other = self._share(repo)
+        tkt, branch = self._start_ticket(repo, "local-update", "pr-close")
+        git(repo, "push", "origin", "develop")
+        self._write(repo, "src/feat.txt")
+        self._set(repo, tkt["path"], "phase=closing", "phase_status=working")
+        self._complete(repo, tkt)
+        self._commit(repo, "feat: pr-close")
+
+        git(repo, "push", "-u", "origin", branch)
+        git(other, "pull", "--ff-only")
+        git(other, "merge", "--no-ff", f"origin/{branch}", "-m", f"merge: {branch}")
+        git(other, "push", "origin", "develop")
+
+        git(repo, "checkout", "develop")
+        stale_tickets_index = self._text(repo / "management/04.tickets/index.md")
+        self._ok(repo, "rebuild_indexes.py")
+        self.assertEqual(self._text(repo / "management/04.tickets/index.md"), stale_tickets_index)
+
+        git(repo, "pull", "--ff-only")
+        self._ok(repo, "rebuild_indexes.py")
+        updated_tickets_index = self._text(repo / "management/04.tickets/index.md")
+        self.assertNotEqual(updated_tickets_index, stale_tickets_index)
+        self.assertIn(f"| [{tkt['id']}]", updated_tickets_index)
+        self.assertRegex(updated_tickets_index, rf"\| \[{re.escape(tkt['id'])}\].*\| done \|")
+        self._commit(repo, "docs: rebuild indexes")
+        git(repo, "push", "origin", "develop")
+        self._assert_clean_after_merge(repo)
+        self.assertEqual(git(repo, "log", "--oneline", "origin/develop..develop").stdout, "")
+
+    def test_close_partially_handing_over_to_existing_ticket(self) -> None:
+        """#2: 途中で区切って閉じるとき、既起票チケットへ引き継ぐ場合は新規起票せず本チケット側リンクのみで完了できること。"""
+        for policy in ("local-update", "pr-only"):
+            with self.subTest(policy=policy):
+                repo = self._repo(policy)
+                if policy == "pr-only":
+                    self._branch(repo, "chore/existing")
+                    existing = self._create_ticket(repo, "existing")
+                    self._integrate(repo, "pr-only", "chore/existing")
+                else:
+                    existing = self._create_ticket(repo, "existing")
+                    self._ok(repo, "rebuild_indexes.py")
+                    self._commit(repo, "docs: existing")
+                existing_before = self._text(repo / existing["path"])
+
+                tkt, branch = self._start_ticket(repo, policy, "partial")
+                self._set(repo, tkt["path"], "phase=implementation", "phase_status=working")
+                self._write(repo, "src/part1.txt")
+                self._set(repo, tkt["path"], "phase=closing", "phase_status=working")
+                self._hand_over_ac(repo, tkt, existing)
+                self.assertEqual(self._text(repo / existing["path"]), existing_before)
+                self._complete(repo, tkt)
+                self._assert_doctor_strict(repo)
+                self._integrate(repo, policy, branch)
+                self._assert_handed_over(repo, tkt, existing)
+                self.assertEqual(self._text(repo / existing["path"]), existing_before)
+
+    def test_local_update_reopen_completed_ticket_before_pr_merge(self) -> None:
+        """#3: local-update 完了確定後の PR 統合前修正で --force で戻して再確認・再確定し、統合後に一覧再生成できること。"""
+        repo = self._repo("local-update")
+        other = self._share(repo)
+        tkt, branch = self._start_ticket(repo, "local-update", "reopen-lu")
+        git(repo, "push", "origin", "develop")
+        self._set(repo, tkt["path"], "phase=closing", "phase_status=working")
+        self._write(repo, "src/a.txt")
+        self._complete(repo, tkt)
+        self._commit(repo, "feat: initial done")
+        self.assertEqual(self._next_skill_for_current(repo, tkt), "aico-ticket-close")
+
+        reopen = (
+            "update_frontmatter.py", "--file", tkt["path"],
+            "--set", "status=in-progress", "--set", "phase=closing", "--set", "phase_status=working",
+        )
+        self.assertIn("--force", self._ng(repo, *reopen))
+        self._ok(repo, *reopen, "--force")
+        self._assert_axes(repo, tkt["path"], "in-progress", "closing", "working")
+        self.assertEqual(self._next_skill_for_current(repo, tkt), "aico-ticket-close")
+
+        finding = self._finding(repo, tkt, "pr-fix", "in-progress")
+        self._record_run(repo, tkt, "initial")
+        self._rebuild_reviews(repo, tkt)
+        self._phase_status(repo, tkt, "fixing")
+        self._write(repo, "src/b.txt")
+        self._phase_status(repo, tkt, "re-reviewing")
+        self._set(repo, finding, "status=done")
+        self._record_run(repo, tkt, "recheck")
+        self._rebuild_reviews(repo, tkt)
+        self._assert_next(repo, tkt, "再確認後", self.RECHECK, self.CLOSE)
+
+        self._complete(repo, tkt)
+        self.assertEqual(self._changed_files(repo, tkt["path"]), ["src/a.txt", "src/b.txt"])
+        self._commit(repo, "fix: pr review")
+        self._integrate_by_pull_request(repo, other, branch, "merge")
+        self._ok(repo, "rebuild_indexes.py")
+        self._commit(repo, "docs: rebuild indexes")
+        git(repo, "push", "origin", "develop")
+        self._assert_clean_after_merge(repo)
+        self.assertEqual(self._status(repo, "--ticket", tkt["id"])["recommended_next_skill"], "none")
+
+    def test_local_update_discard_uncommitted_ticket_vs_cancel_committed(self) -> None:
+        """#4: local-update で未コミット起票は関連書き戻しを含め破棄でき、コミット済み起票は cancelled を残すこと。"""
+        repo = self._repo("local-update")
+        parent = self._create_ticket(repo, "parent")
+        disc = self._ok(repo, "create_discussion.py", "--slug", "d", "--title", "d")
+        adr = self._ok(repo, "create_adr.py", "--slug", "a", "--title", "a", "--status", "accepted")
+        self._ok(repo, "create_runbook.py", "--slug", "ops", "--title", "手順")
+        run = self._ok(repo, "create_runbook_record.py", "--runbook", "ops", "--slug", "run", "--title", "実施")
+        self._set(repo, run["path"], "status=done")
+        self._set_updated(repo, "2026-01-01 00:00:00", disc, adr)
+        self._ok(repo, "rebuild_indexes.py")
+        self._commit(repo, "docs: baseline")
+        baseline = snapshot_tree(repo)
+        disc_updated_before = self._field(repo / disc["path"], "updated")
+
+        with self.subTest(case="uncommitted_clean"):
+            tkt = self._create_ticket(
+                repo, "discard-clean",
+                "--parent", parent["id"], "--discussion", disc["id"],
+                "--adr", adr["id"], "--followup-from", f"ops/{run['id']}",
+            )
+            self._ok(repo, "rebuild_indexes.py")
+            self.assertEqual(self._refs(repo / parent["path"], "children"), [tkt["id"]])
+            self.assertEqual(self._refs(repo / disc["path"], "tickets"), [tkt["id"]])
+            self.assertEqual(self._refs(repo / adr["path"], "tickets"), [tkt["id"]])
+            self.assertEqual(self._refs(repo / run["path"], "followups"), [tkt["id"]])
+            self.assertNotEqual(self._field(repo / disc["path"], "updated"), disc_updated_before)
+
+            shutil.rmtree((repo / tkt["path"]).parent)
+            changed = set(git(repo, "diff", "--name-only").stdout.splitlines())
+            self.assertLessEqual({parent["path"], disc["path"], adr["path"], run["path"]}, changed)
+            git(repo, "checkout", "--", ".")
+            self.assertEqual(
+                {k: v[0] for k, v in snapshot_tree(repo).items()},
+                {k: v[0] for k, v in baseline.items()},
+            )
+            self._assert_clean_after_merge(repo)
+
+        with self.subTest(case="uncommitted_mixed_with_other_changes"):
+            self._append(repo / "README.md", "unrelated edit\n")
+            self._append(repo / disc["path"], "\n- 議論中メモ\n")
+            tkt2 = self._create_ticket(
+                repo, "discard-mixed",
+                "--parent", parent["id"], "--discussion", disc["id"],
+                "--adr", adr["id"], "--followup-from", f"ops/{run['id']}",
+            )
+            shutil.rmtree((repo / tkt2["path"]).parent)
+            changed = set(git(repo, "diff", "--name-only").stdout.splitlines())
+            self.assertIn("README.md", changed)
+            git(repo, "checkout", "--", parent["path"], adr["path"], run["path"])
+            self._replace(repo / disc["path"], f"tickets:\n  - {tkt2['id']}\n", "tickets: []\n")
+            self._set_updated(repo, disc_updated_before, disc)
+            self._ok(repo, "rebuild_indexes.py")
+            self._assert_doctor_strict(repo)
+            self.assertIn("unrelated edit", self._text(repo / "README.md"))
+            self.assertIn("- 議論中メモ", self._text(repo / disc["path"]))
+            self.assertEqual(self._refs(repo / disc["path"], "tickets"), [])
+            git(repo, "checkout", "--", ".")
+            self._assert_clean_after_merge(repo)
+
+        with self.subTest(case="committed_must_cancel"):
+            tkt3 = self._create_ticket(repo, "committed")
+            self._ok(repo, "rebuild_indexes.py")
+            self._commit(repo, "docs: committed ticket")
+            self._record_cancel(repo, tkt3)
+            self._ok(repo, "rebuild_indexes.py")
+            self._commit(repo, "docs: cancel committed ticket")
+            self._assert_axes(repo, tkt3["path"], "cancelled", "drafting", "working")
+            self._assert_clean_after_merge(repo)
+
+    def test_cancel_restore_deliverables_at_merge_base_and_checkout_records_only(self) -> None:
+        """#5: pr-only で merge-base 分岐点復元（既存・新規・リネーム）と AC/plan [ ] 維持、local-update で記録のみ取り込みができること。"""
+        with self.subTest(policy="pr-only"):
+            repo = self._repo("pr-only")
+            self._branch(repo, "chore/files")
+            self._write(repo, "src/existing.txt", "v1\n")
+            self._write(repo, "src/to_rename.txt", "orig\n")
+            self._integrate(repo, "pr-only", "chore/files")
+
+            tkt, branch = self._start_ticket(repo, "pr-only", "restore5")
+            plan_path = (repo / tkt["path"]).parent / "plan.md"
+            self._append(plan_path, "\n- [ ] 作業ステップ1\n")
+            self._write(repo, "src/existing.txt", "branch-edit\n")
+            self._write(repo, "src/new.txt", "new\n")
+            git(repo, "mv", "src/to_rename.txt", "src/renamed.txt")
+            self._commit(repo, "feat: changes to discard")
+
+            self._branch(repo, "feature/other")
+            self._write(repo, "src/existing.txt", "develop-newer\n")
+            self._integrate(repo, "pr-only", "feature/other")
+
+            git(repo, "checkout", branch)
+            base_commit = git(repo, "merge-base", "develop", "HEAD").stdout.strip()
+            git(repo, "checkout", base_commit, "--", "src/existing.txt")
+            git(repo, "rm", "-q", "src/new.txt")
+            git(repo, "checkout", base_commit, "--", "src/to_rename.txt")
+            git(repo, "rm", "-q", "src/renamed.txt")
+            self.assertEqual(self._text(repo / "src/existing.txt"), "v1\n")
+
+            self._cancel(repo, tkt, "planning")
+            self.assertNotIn("- [x]", self._section(repo / tkt["path"], "AC（受け入れ条件）"))
+            self.assertIn("- [ ] 作業ステップ1", self._text(plan_path))
+            self.assertNotIn("- [x]", self._text(plan_path))
+            self._ok(repo, "update_changed_files.py", "--ticket", tkt["id"])
+            self.assertEqual(self._changed_files(repo, tkt["path"]), [])
+            self._commit(repo, "docs: cancel and restore")
+
+            git(repo, "merge", "--no-edit", "develop")
+            self._assert_doctor_strict(repo)
+            self._integrate(repo, "pr-only", branch)
+            self.assertEqual(self._text(repo / "src/existing.txt"), "develop-newer\n")
+            self.assertEqual(self._text(repo / "src/to_rename.txt"), "orig\n")
+            self.assertFalse((repo / "src/new.txt").exists())
+            self.assertFalse((repo / "src/renamed.txt").exists())
+            self._assert_axes(repo, tkt["path"], "cancelled", "planning", "working")
+
+        with self.subTest(policy="local-update"):
+            repo = self._repo("local-update")
+            tkt, branch = self._start_ticket(repo, "local-update", "cancel-lu5")
+            plan_path = (repo / tkt["path"]).parent / "plan.md"
+            self._append(plan_path, "\n- [ ] 作業ステップ1\n")
+            self._write(repo, "src/discarded.txt")
+            self._record_cancel(repo, tkt)
+            self._commit(repo, "docs: cancel on branch")
+
+            git(repo, "checkout", "develop")
+            git(repo, "checkout", branch, "--", Path(tkt["path"]).parent.as_posix())
+            self._commit(repo, "docs: checkout cancel record only")
+            self.assertFalse((repo / "src/discarded.txt").exists())
+            self._assert_axes(repo, tkt["path"], "cancelled", "planning", "working")
+            self.assertNotIn("- [x]", self._text(repo / tkt["path"]))
+            self.assertNotIn("- [x]", self._text(plan_path))
+            self._ok(repo, "rebuild_indexes.py")
+            self._commit(repo, "docs: rebuild indexes")
+            self._assert_clean_after_merge(repo)
+
+    def test_local_update_cancel_changed_files_after_records_only_import(self) -> None:
+        """#6: 記録のみ取り込み後の update_changed_files 消去、一部成果物残置との対比、--committed-only 抑止を検証する。"""
+        with self.subTest(case="records_only_and_committed_only"):
+            repo = self._repo("local-update")
+            tkt, branch = self._start_ticket(repo, "local-update", "rec-only")
+            self._write(repo, "src/discarded.txt")
+            self._ok(repo, "update_changed_files.py", "--ticket", tkt["id"])
+            self._record_cancel(repo, tkt)
+            self._commit(repo, "docs: cancel")
+
+            git(repo, "checkout", "develop")
+            git(repo, "checkout", branch, "--", Path(tkt["path"]).parent.as_posix())
+            self._commit(repo, "docs: import cancel record")
+            self.assertEqual(self._changed_files(repo, tkt["path"]), ["src/discarded.txt"])
+
+            # 未コミット変更が作業ツリーにある場合、--committed-only なしでは混入し、ありなら混入しない
+            self._write(repo, "src/unrelated_uncommitted.txt")
+            dirty = repo.parent / "dirty_without_flag"
+            shutil.copytree(repo, dirty, symlinks=True)
+            self._ok(dirty, "update_changed_files.py", "--ticket", tkt["id"])
+            self.assertEqual(self._changed_files(dirty, tkt["path"]), ["src/unrelated_uncommitted.txt"])
+
+            warn_res = self._ok(repo, "update_changed_files.py", "--ticket", tkt["id"], "--committed-only")
+            self.assertEqual(warn_res["status"], "warn")
+            self.assertTrue(warn_res["warnings"])
+            self.assertEqual(self._changed_files(repo, tkt["path"]), [])
+            (repo / "src/unrelated_uncommitted.txt").unlink()
+            self._ok(repo, "update_changed_files.py", "--ticket", tkt["id"])
+            self.assertEqual(self._changed_files(repo, tkt["path"]), [])
+            self._ok(repo, "rebuild_indexes.py")
+            self._commit(repo, "docs: update changed files and rebuild indexes")
+            self._assert_clean_after_merge(repo)
+
+        with self.subTest(case="keep_partial_on_working_branch"):
+            repo = self._repo("local-update")
+            tkt, branch = self._start_ticket(repo, "local-update", "partial-keep")
+            self._write(repo, "src/kept.txt")
+            self._write(repo, "src/discarded.txt")
+            self._ok(repo, "update_changed_files.py", "--ticket", tkt["id"])
+            self._commit(repo, "feat: both")
+
+            git(repo, "rm", "-q", "src/discarded.txt")
+            self._record_cancel(repo, tkt)
+            self._ok(repo, "update_changed_files.py", "--ticket", tkt["id"])
+            self.assertEqual(self._changed_files(repo, tkt["path"]), ["src/kept.txt"])
+            self._commit(repo, "docs: cancel keeping kept")
+            self._integrate(repo, "local-update", branch)
+            self.assertEqual(self._changed_files(repo, tkt["path"]), ["src/kept.txt"])
+            self.assertTrue((repo / "src/kept.txt").is_file())
+            self.assertFalse((repo / "src/discarded.txt").exists())
+
+    def test_pr_only_discuss_recreates_admin_branch_when_merged(self) -> None:
+        """#7: pr-only で統合済み管理用ブランチを使い回さず、最新統合ブランチから新規作成して議事録を作成できること。"""
+        repo = self._repo("pr-only")
+        other = self._share(repo)
+        self._branch(repo, "docs/topic1")
+        disc1 = self._ok(repo, "create_discussion.py", "--slug", "topic1", "--title", "議題1", "--status", "in-progress")
+        self._set(repo, disc1["path"], "status=done")
+        self._commit(repo, "docs: topic1")
+        self._integrate_by_pull_request(repo, other, "docs/topic1", "squash")
+        self._integrate_other_work(repo, other)
+
+        # 統合済みブランチ docs/topic1 の記録は統合ブランチにすでに存在し、docs/topic1 自体には最新変更がない
+        self.assertTrue((repo / disc1["path"]).is_file())
+        git(repo, "pull", "--ff-only")
+        self._branch(repo, "docs/topic2")
+        self.assertTrue((repo / "src/other.txt").is_file())
+        disc2 = self._ok(repo, "create_discussion.py", "--slug", "topic2", "--title", "議題2", "--status", "in-progress")
+        self._set(repo, disc2["path"], "status=done")
+        self._assert_doctor_strict(repo)
+        self._commit(repo, "docs: topic2")
+        self._integrate_by_pull_request(repo, other, "docs/topic2", "merge")
+        self._assert_clean_after_merge(repo)
+
+    def test_pr_only_discuss_links_merged_ticket_and_adr_on_disc_side(self) -> None:
+        """#8: pr-only で統合済みチケット・ADR を変更せず、議事録側へ ID と本文リンクを記録して doctor --strict が通ること。"""
+        repo = self._repo("pr-only")
+        self._branch(repo, "chore/adr")
+        adr = self._ok(repo, "create_adr.py", "--slug", "dec8", "--title", "決定8", "--status", "accepted")
+        self._integrate(repo, "pr-only", "chore/adr")
+        tkt, branch = self._start_ticket(repo, "pr-only", "tkt8")
+        self._write(repo, "src/tkt8.txt")
+        self._set(repo, tkt["path"], "phase=closing", "phase_status=working")
+        self._complete(repo, tkt)
+        self._integrate(repo, "pr-only", branch)
+
+        tkt_before = self._text(repo / tkt["path"])
+        adr_before = self._text(repo / adr["path"])
+
+        self._branch(repo, "docs/retro")
+        disc = self._ok(repo, "create_discussion.py", "--slug", "retro", "--title", "振り返り", "--status", "in-progress")
+        self._ok(
+            repo, "update_frontmatter.py", "--file", disc["path"],
+            "--add", f"tickets={tkt['id']}", "--add", f"adrs={adr['id']}",
+        )
+        self._append(
+            repo / disc["path"],
+            f"\n- チケット：[{tkt['id']}](../04.tickets/{tkt['id']}/index.md)\n"
+            f"- ADR：[{adr['id']}](../03.adr/{adr['id']}.md)\n",
+        )
+        self._set(repo, disc["path"], "status=done")
+        self.assertEqual(self._text(repo / tkt["path"]), tkt_before)
+        self.assertEqual(self._text(repo / adr["path"]), adr_before)
+        self._assert_doctor_strict(repo)
+        self._integrate(repo, "pr-only", "docs/retro")
+        self.assertEqual(self._refs(repo / disc["path"], "tickets"), [tkt["id"]])
+        self.assertEqual(self._refs(repo / disc["path"], "adrs"), [adr["id"]])
+        self.assertEqual(self._text(repo / tkt["path"]), tkt_before)
+        self.assertEqual(self._text(repo / adr["path"]), adr_before)
+
+    def test_pr_only_move_accepted_superseding_adr_to_admin_branch(self) -> None:
+        """#11: 作業ブランチで accepted --supersedes 済みの ADR を 5 段階手順で管理用ブランチへ移して先行統合できること。"""
+        repo = self._repo("pr-only")
+        other = self._share(repo)
+        self._branch(repo, "chore/old-adr")
+        old_adr = self._ok(repo, "create_adr.py", "--slug", "old11", "--title", "旧決定", "--status", "accepted")
+        self._commit(repo, "docs: old adr")
+        self._integrate_by_pull_request(repo, other, "chore/old-adr", "merge")
+
+        tkt, branch = self._start_ticket(repo, "pr-only", "work11")
+        note = self._ok(repo, "create_ticket_note.py", "--ticket", tkt["id"], "--slug", "design", "--title", "設計メモ")
+        adr = self._ok(repo, "create_adr.py", "--slug", "new11", "--title", "新決定", "--ticket", tkt["id"])
+        self._ok(
+            repo, "update_frontmatter.py", "--file", adr["path"],
+            "--set", "status=accepted", "--supersedes", old_adr["id"],
+        )
+        self.assertEqual(self._field(repo / old_adr["path"], "status"), "deprecated")
+        self.assertEqual(self._field(repo / old_adr["path"], "superseded_by"), adr["id"])
+
+        unmerged_links = (
+            f"\n- チケット：[{tkt['id']}](../04.tickets/{tkt['id']}/index.md)\n"
+            f"- メモ：[{note['id']}](../04.tickets/{tkt['id']}/notes/{Path(note['path']).name})\n"
+        )
+        self._append(repo / adr["path"], unmerged_links)
+        plan_path = (repo / tkt["path"]).parent / "plan.md"
+        to_adr_from_ticket = f"[{adr['id']}](../../03.adr/{adr['id']}.md)"
+        to_adr_from_note = f"[{adr['id']}](../../../03.adr/{adr['id']}.md)"
+        self._append(repo / tkt["path"], f"\n- ADR：{to_adr_from_ticket}\n")
+        self._append(plan_path, f"\n- ADR参照：{to_adr_from_ticket}\n")
+        self._append(repo / note["path"], f"\n- ADR：{to_adr_from_note}\n")
+
+        # 手順 ①: plan.md へ後追いステップを追記して一時コミット
+        followup_step = "- [ ] ADR（新決定）の統合後に、`aico-create-adr` に従って、統合ブランチを取り込み、リンクを記録する"
+        self._append(plan_path, f"\n{followup_step}\n")
+        self._commit(repo, "wip: temp commit before moving adr")
+
+        # 手順 ②: 管理用ブランチへ git checkout で配置
+        self._branch(repo, "docs/adr-ahead")
+        git(repo, "checkout", branch, "--", adr["path"])
+
+        # 手順 ③: 未マージ参照の除去と --supersedes やり直し → doctor --strict → PR 統合
+        self._ok(repo, "update_frontmatter.py", "--file", adr["path"], "--remove", f"tickets={tkt['id']}")
+        self._replace(repo / adr["path"], unmerged_links, "\n")
+        self._ok(
+            repo, "update_frontmatter.py", "--file", adr["path"],
+            "--set", "status=accepted", "--supersedes", old_adr["id"],
+        )
+        self._assert_doctor_strict(repo)
+        self._commit(repo, "docs: adr ahead")
+        self._integrate_by_pull_request(repo, other, "docs/adr-ahead", "squash")
+
+        # 手順 ④: 作業ブランチ側で ADR 削除・旧 ADR 戻し・未統合 ADR 参照除去 → コミット
+        git(repo, "checkout", branch)
+        git(repo, "rm", "-q", adr["path"])
+        base_commit = git(repo, "merge-base", "develop", "HEAD").stdout.strip()
+        git(repo, "checkout", base_commit, "--", old_adr["path"])
+        self._replace(repo / tkt["path"], f"\n- ADR：{to_adr_from_ticket}\n", "\n")
+        self._replace(plan_path, f"\n- ADR参照：{to_adr_from_ticket}\n", "\n")
+        self._replace(repo / note["path"], f"\n- ADR：{to_adr_from_note}\n", "\n")
+        self._assert_doctor_strict(repo)
+        self._commit(repo, "chore: remove unmerged adr before merge")
+
+        # 手順 ⑤: 最新統合ブランチ取り込み・adrs と本文リンク記録・ステップ [x] 化
+        git(repo, "merge", "--no-edit", "develop")
+        self.assertTrue((repo / adr["path"]).is_file())
+        self.assertEqual(self._field(repo / old_adr["path"], "status"), "deprecated")
+        self.assertEqual(self._field(repo / old_adr["path"], "superseded_by"), adr["id"])
+        self._ok(repo, "update_frontmatter.py", "--file", tkt["path"], "--add", f"adrs={adr['id']}")
+        self._append(repo / tkt["path"], f"\n- ADR：{to_adr_from_ticket}\n")
+        self._replace(plan_path, followup_step, followup_step.replace("- [ ]", "- [x]", 1))
+        self._write(repo, "src/work11.txt")
+        self._set(repo, tkt["path"], "phase=closing", "phase_status=working")
+        self._complete(repo, tkt)
+        self._commit(repo, "feat: complete with ahead adr")
+        self._integrate_by_pull_request(repo, other, branch, "squash")
+        self.assertEqual(self._refs(repo / tkt["path"], "adrs"), [adr["id"]])
+        self._assert_clean_after_merge(repo)
+
+    def test_three_dot_diff_excludes_other_changes_on_integration_branch(self) -> None:
+        """#12: 統合ブランチへ別変更が進んでも git diff <統合ブランチ>...HEAD が分岐後の自作業のみ抽出すること。"""
+        repo = self._repo("local-update")
+        tkt, branch = self._start_ticket(repo, "local-update", "mine12")
+        self._write(repo, "src/mine.txt", "mine content\n")
+        self._commit(repo, "feat: mine")
+
+        git(repo, "checkout", "develop")
+        other = self._create_ticket(repo, "other12")
+        self._write(repo, "src/other.txt", "other content\n")
+        self._ok(repo, "rebuild_indexes.py")
+        self._commit(repo, "feat: other on develop")
+
+        git(repo, "checkout", branch)
+        two_dot = git(repo, "diff", "--name-only", "develop", "HEAD").stdout.splitlines()
+        three_dot = git(repo, "diff", "--name-only", "develop...HEAD").stdout.splitlines()
+        self.assertIn("src/other.txt", two_dot)
+        self.assertNotIn("src/other.txt", three_dot)
+        self.assertIn("src/mine.txt", three_dot)
+        self.assertNotIn(other["path"], three_dot)
+        self.assertIn(tkt["path"], three_dot)
+
+    def test_branch_cleanup_after_merge_squash_and_rebase(self) -> None:
+        """#13: merge では git branch -d が成功し、squash / rebase では -d 拒否後に統合確認のうえ -D で削除できること。"""
+        for how in ("merge", "squash", "rebase"):
+            with self.subTest(how=how):
+                repo = self._repo("pr-only")
+                other = self._share(repo)
+                tkt, branch = self._start_ticket(repo, "pr-only", f"clean-{how}")
+                self._write(repo, f"src/{how}.txt")
+                self._set(repo, tkt["path"], "phase=closing", "phase_status=working")
+                self._complete(repo, tkt)
+                self._commit(repo, f"feat: {how}")
+                self._integrate_by_pull_request(repo, other, branch, how, track=False)
+
+                proc_d = run_cmd(["git", "branch", "-d", branch], repo)
+                if how == "merge":
+                    self.assertEqual(proc_d.returncode, 0, proc_d.stderr)
+                else:
+                    self.assertNotEqual(proc_d.returncode, 0)
+                    self.assertEqual(self._field(repo / tkt["path"], "status"), "done")
+                    self.assertTrue((repo / f"src/{how}.txt").is_file())
+                    git(repo, "branch", "-D", branch)
+                self.assertNotIn(branch, git(repo, "branch", "--format=%(refname:short)").stdout.splitlines())
+                self._assert_clean_after_merge(repo)
+
+    def test_archive_commits_and_integrates_under_both_policies(self) -> None:
+        """#14: アーカイブ後のコミット・push（local-update）および最新統合ブランチ取り込み・doctor --strict・PR 統合（pr-only）。"""
+        with self.subTest(policy="local-update"):
+            repo = self._repo("local-update")
+            other = self._share(repo)
+            disc = self._ok(repo, "create_discussion.py", "--slug", "arc14", "--title", "arc14")
+            self._set(repo, disc["path"], "status=done")
+            self._ok(repo, "rebuild_indexes.py")
+            self._commit(repo, "docs: disc")
+            git(repo, "push", "origin", "develop")
+
+            moved = self._ok(repo, "archive_record.py", "--target", disc["id"])["path"]
+            self.assertNotEqual(git(repo, "status", "--porcelain").stdout, "")
+            self._assert_doctor_strict(repo)
+            self._commit(repo, "docs: archive")
+            git(repo, "push", "origin", "develop")
+            git(other, "pull", "--ff-only")
+            self.assertTrue((other / moved).is_file())
+            self._assert_clean_after_merge(repo)
+
+        with self.subTest(policy="pr-only"):
+            repo = self._repo("pr-only")
+            other = self._share(repo)
+            self._branch(repo, "chore/disc14")
+            disc = self._ok(repo, "create_discussion.py", "--slug", "arc14p", "--title", "arc14p")
+            self._set(repo, disc["path"], "status=done")
+            self._commit(repo, "docs: disc")
+            self._integrate_by_pull_request(repo, other, "chore/disc14", "merge")
+
+            self._branch(repo, "chore/archive14")
+            moved = self._ok(repo, "archive_record.py", "--target", disc["id"])["path"]
+            self._commit(repo, "docs: archive")
+            self._integrate_other_work(repo, other)
+            git(repo, "fetch", "origin", "develop:develop")
+            git(repo, "merge", "--no-edit", "develop")
+            self._assert_doctor_strict(repo)
+            self._integrate_by_pull_request(repo, other, "chore/archive14", "squash")
+            self.assertTrue((repo / moved).is_file())
+            self.assertFalse((repo / disc["path"]).exists())
+            self._assert_clean_after_merge(repo)
+
+    def test_local_update_discuss_update_frontmatter_writeback_and_conflict(self) -> None:
+        """#15: local-update で議事録への --add が相手へ書き戻され（チケット updated 不変・ADR 更新）、競合時も解消できること。"""
+        repo = self._repo("local-update")
+        disc = self._ok(repo, "create_discussion.py", "--slug", "d15", "--title", "d15")
+        disc2 = self._ok(repo, "create_discussion.py", "--slug", "d15b", "--title", "d15b")
+        adr = self._ok(repo, "create_adr.py", "--slug", "a15", "--title", "a15", "--status", "accepted")
+        self._set(repo, disc["path"], "status=done")
+        self._set(repo, disc2["path"], "status=done")
+        self._set_updated(repo, "2026-01-01 00:00:00", disc, disc2, adr)
+        self._ok(repo, "rebuild_indexes.py")
+        self._commit(repo, "docs: base")
+
+        tkt, branch = self._start_ticket(repo, "local-update", "work15")
+        self._ok(repo, "update_frontmatter.py", "--file", tkt["path"], "--add", f"discussions={disc2['id']}")
+        self._write(repo, "src/w15.txt")
+        self._set(repo, tkt["path"], "phase=closing", "phase_status=working")
+        self._complete(repo, tkt)
+        self._set_updated(repo, "2026-01-02 00:00:00", tkt)
+        self._commit(repo, "feat: complete with disc2")
+
+        git(repo, "checkout", "develop")
+        tkt_updated_before = self._field(repo / tkt["path"], "updated")
+        adr_updated_before = self._field(repo / adr["path"], "updated")
+        self._ok(
+            repo, "update_frontmatter.py", "--file", disc["path"],
+            "--add", f"tickets={tkt['id']}", "--add", f"adrs={adr['id']}",
+        )
+        self.assertEqual(self._refs(repo / tkt["path"], "discussions"), [disc["id"]])
+        self.assertEqual(self._field(repo / tkt["path"], "updated"), tkt_updated_before)
+        self.assertEqual(self._refs(repo / adr["path"], "discussions"), [disc["id"]])
+        self.assertNotEqual(self._field(repo / adr["path"], "updated"), adr_updated_before)
+        self._append(
+            repo / disc["path"],
+            f"\n- チケット：[{tkt['id']}](../04.tickets/{tkt['id']}/index.md)\n"
+            f"- ADR：[{adr['id']}](../03.adr/{adr['id']}.md)\n",
+        )
+        self._ok(repo, "rebuild_indexes.py")
+        self._commit(repo, "docs: link disc to tkt and adr")
+
+        conflicted = self._integrate_with_conflicts(repo, branch, "merge")
+        self.assertEqual(conflicted, [tkt["path"]])
+        self.assertEqual(set(self._refs(repo / tkt["path"], "discussions")), {disc["id"], disc2["id"]})
+        self._assert_axes(repo, tkt["path"], "done", "closing", "done")
+
+    def test_local_update_unpushed_integration_branch_detects_remote_commits(self) -> None:
+        """#16: 未 push コミットあり統合ブランチで git fetch origin main:main 失敗後、git log main..origin/main で正確に判定できること。"""
+        for has_remote_only in (False, True):
+            with self.subTest(has_remote_only=has_remote_only):
+                repo = self._repo("local-update")
+                other = self._share(repo)
+                _, branch = self._start_ticket(repo, "local-update", "feat16")
+                git(repo, "checkout", "develop")
+                self._write(repo, "src/local_unpushed.txt")
+                self._commit(repo, "feat: local unpushed")
+                if has_remote_only:
+                    git(other, "pull", "--ff-only")
+                    self._write(other, "src/remote_only.txt")
+                    self._commit(other, "feat: remote only")
+                    git(other, "push", "origin", "develop")
+
+                git(repo, "checkout", branch)
+                proc = run_cmd(["git", "fetch", "origin", "develop:develop"], repo)
+                self.assertNotEqual(proc.returncode, 0)
+                remote_only = git(repo, "log", "--format=%s", "develop..origin/develop").stdout.splitlines()
+                self.assertEqual(remote_only, ["feat: remote only"] if has_remote_only else [])
+
+    def test_archive_moves_leftover_subfolders_after_other_branch_merge(self) -> None:
+        """#17: 別ブランチが追加した下位フォルダがアーカイブ後に残存しても、手動移設・../ 補正・元フォルダ削除で doctor --strict が通ること。"""
+        with self.subTest(kind="ticket"):
+            repo = self._repo("local-update")
+            disc = self._ok(repo, "create_discussion.py", "--slug", "d17", "--title", "d17")
+            self._set(repo, disc["path"], "status=done")
+            tkt = self._create_ticket(repo, "tkt17")
+            self._finish_ticket(repo, tkt["path"])
+            self._ok(repo, "rebuild_indexes.py")
+            self._commit(repo, "docs: done ticket")
+
+            self._branch(repo, "feature/extra17")
+            old_dir = (repo / tkt["path"]).parent
+            self._write(repo, f"{old_dir.relative_to(repo).as_posix()}/artifacts/report.txt", "artifact\n")
+            note = self._ok(repo, "create_ticket_note.py", "--ticket", tkt["id"], "--slug", "extra", "--title", "補足")
+            to_disc = f"../../../02.discussions/{disc['id']}.md"
+            to_self = "../index.md"
+            self._append(repo / note["path"], f"\n- 議事録：[{disc['id']}]({to_disc})\n- チケット本体：[index]({to_self})\n")
+            self._commit(repo, "feat: leftover artifacts and note")
+
+            git(repo, "checkout", "develop")
+            archived_path = self._ok(repo, "archive_record.py", "--target", tkt["id"])["path"]
+            archived_dir = repo / archived_path
+            self.assertEqual(archived_dir.relative_to(repo).as_posix(), f"management/04.tickets/archived/{tkt['id']}")
+            self._commit(repo, "docs: archive ticket")
+
+            git(repo, "merge", "--no-edit", "feature/extra17")
+            self.assertTrue(old_dir.is_dir())
+            self.assertTrue((old_dir / "artifacts/report.txt").is_file())
+            self.assertTrue((old_dir / "notes" / Path(note["path"]).name).is_file())
+
+            shutil.move(str(old_dir / "artifacts"), str(archived_dir / "artifacts"))
+            shutil.move(str(old_dir / "notes"), str(archived_dir / "notes"))
+            moved_note = archived_dir / "notes" / Path(note["path"]).name
+            self._replace(moved_note, to_disc, f"../{to_disc}")
+            self.assertIn(f"({to_self})", self._text(moved_note))
+            self.assertNotIn(f"(../{to_self})", self._text(moved_note))
+            old_dir.rmdir()
+            self.assertFalse(old_dir.exists())
+            self._ok(repo, "rebuild_indexes.py")
+            self._commit(repo, "docs: move leftover subfolders into archived")
+            self._assert_clean_after_merge(repo)
+
+        with self.subTest(kind="runbook_record"):
+            repo = self._repo("local-update")
+            self._ok(repo, "create_runbook.py", "--slug", "ops17", "--title", "手順17")
+            run = self._ok(repo, "create_runbook_record.py", "--runbook", "ops17", "--slug", "run17", "--title", "実施17")
+            self._set(repo, run["path"], "status=done")
+            self._ok(repo, "rebuild_indexes.py")
+            self._commit(repo, "docs: done runbook record")
+
+            self._branch(repo, "feature/run-extra17")
+            old_dir = (repo / run["path"]).parent
+            self._write(repo, f"{old_dir.relative_to(repo).as_posix()}/artifacts/log.txt", "log\n")
+            self._commit(repo, "feat: leftover runbook artifacts")
+
+            git(repo, "checkout", "develop")
+            archived_path = self._ok(repo, "archive_record.py", "--target", f"ops17/{run['id']}")["path"]
+            archived_dir = repo / archived_path
+            self.assertEqual(
+                archived_dir.relative_to(repo).as_posix(),
+                f"management/05.runbooks/ops17/records/archived/{run['id']}",
+            )
+            self._commit(repo, "docs: archive runbook record")
+
+            git(repo, "merge", "--no-edit", "feature/run-extra17")
+            self.assertTrue(old_dir.is_dir())
+            shutil.move(str(old_dir / "artifacts"), str(archived_dir / "artifacts"))
+            old_dir.rmdir()
+            self.assertFalse(old_dir.exists())
+            self._ok(repo, "rebuild_indexes.py")
+            self._commit(repo, "docs: move leftover runbook artifacts")
+            self._assert_clean_after_merge(repo)
+
+    def test_pr_only_cancel_resolves_body_conflict_with_archived_links(self) -> None:
+        """#18: pr-only 中止記録コミット後の取り込みで本文が競合した場合、archived/ 反映と中止追記の両方を残して解消できること。"""
+        repo = self._repo("pr-only")
+        self._branch(repo, "chore/init18")
+        disc = self._ok(repo, "create_discussion.py", "--slug", "d18", "--title", "d18")
+        self._set(repo, disc["path"], "status=done")
+        tkt = self._create_ticket(repo, "tkt18", "--branch", "feature/tkt18")
+        orig_link = f"- 関連議事録：[{disc['id']}](../../02.discussions/{disc['id']}.md)"
+        self._append(repo / tkt["path"], f"\n{orig_link}\n")
+        self._set_updated(repo, "2026-01-01 00:00:00", tkt)
+        self._integrate(repo, "pr-only", "chore/init18")
+
+        self._branch(repo, "feature/tkt18")
+        self._set(repo, tkt["path"], "status=in-progress", "phase=planning", "phase_status=working")
+        self._record_cancel(repo, tkt)
+        self._replace(
+            repo / tkt["path"],
+            orig_link,
+            f"- 関連議事録（中止時確認済み）：[{disc['id']}](../../02.discussions/{disc['id']}.md)",
+        )
+        self._set_updated(repo, "2026-01-02 00:00:00", tkt)
+        self._ok(repo, "update_changed_files.py", "--ticket", tkt["id"])
+        self._commit(repo, "docs: cancel tkt18")
+
+        self._branch(repo, "chore/archive18")
+        self._ok(repo, "archive_record.py", "--target", disc["id"])
+        self._integrate(repo, "pr-only", "chore/archive18")
+
+        git(repo, "checkout", "feature/tkt18")
+        self.assertNotEqual(run_cmd(["git", "merge", "--no-edit", "develop"], repo).returncode, 0)
+        unmerged = git(repo, "diff", "--name-only", "--diff-filter=U").stdout.splitlines()
+        self.assertEqual(unmerged, [tkt["path"]])
+        merged_fm = self._merge_frontmatter(*(git(repo, "show", f":{n}:{tkt['path']}").stdout for n in (1, 2, 3)))
+        ours_body = git(repo, "show", f":2:{tkt['path']}").stdout.split("---\n", 2)[2]
+        resolved_body = ours_body.replace(
+            f"../../02.discussions/{disc['id']}.md",
+            f"../../02.discussions/archived/{disc['id']}.md",
+        )
+        (repo / tkt["path"]).write_text(merged_fm + resolved_body, encoding="utf-8", newline="\n")
+        git(repo, "add", tkt["path"])
+        git(repo, "commit", "--no-edit")
+        self._assert_doctor_strict(repo)
+        self._integrate(repo, "pr-only", "feature/tkt18")
+        self.assertIn(f"../../02.discussions/archived/{disc['id']}.md", self._text(repo / tkt["path"]))
+        self.assertIn("中止時確認済み", self._text(repo / tkt["path"]))
+        self._assert_axes(repo, tkt["path"], "cancelled", "planning", "working")
+
+    def test_pr_only_close_deliverable_conflict_two_branches(self) -> None:
+        """#19: pr-only 取り込みの成果物競合で、既存仕様内（done 維持）と仕様変更（--force で戻して再確定）の 2 分岐を検証する。"""
+        repo = self._repo("pr-only")
+        self._branch(repo, "chore/base19")
+        self._write(repo, "src/shared.txt", "base\n")
+        self._integrate(repo, "pr-only", "chore/base19")
+
+        t_theirs, b_theirs = self._start_ticket(repo, "pr-only", "theirs19")
+        self._write(repo, "src/shared.txt", "theirs\n")
+        self._set(repo, t_theirs["path"], "phase=closing", "phase_status=working")
+        self._complete(repo, t_theirs)
+        self._commit(repo, "feat: theirs")
+
+        t_mine, b_mine = self._start_ticket(repo, "pr-only", "mine19")
+        self._write(repo, "src/shared.txt", "mine\n")
+        self._write(repo, "src/mine.txt", "m\n")
+        self._set(repo, t_mine["path"], "phase=closing", "phase_status=working")
+        self._complete(repo, t_mine)
+        self._commit(repo, "feat: mine")
+
+        self._merge(repo, b_theirs)
+
+        with self.subTest(branch="within_spec_keep_done"):
+            copy = repo.parent / "within_spec"
+            shutil.copytree(repo, copy, symlinks=True)
+            git(copy, "checkout", b_mine)
+            self.assertNotEqual(run_cmd(["git", "merge", "--no-edit", "develop"], copy).returncode, 0)
+            self._write(copy, "src/shared.txt", "theirs\nmine\n")
+            git(copy, "add", "src/shared.txt")
+            git(copy, "commit", "--no-edit")
+            self._assert_axes(copy, t_mine["path"], "done", "closing", "done")
+            self._ok(copy, "update_changed_files.py", "--ticket", t_mine["id"])
+            self._replace(
+                copy / t_mine["path"],
+                "- **AC 検証結果と根拠**：",
+                "- **AC 検証結果と根拠**：競合解消後に再検証済み",
+            )
+            self._assert_doctor_strict(copy)
+            self._commit(copy, "docs: re-verify after merge")
+            self._integrate(copy, "pr-only", b_mine)
+            self.assertEqual(self._changed_files(copy, t_mine["path"]), ["src/mine.txt", "src/shared.txt"])
+
+        with self.subTest(branch="spec_changed_reopen_with_force"):
+            copy = repo.parent / "spec_changed"
+            shutil.copytree(repo, copy, symlinks=True)
+            git(copy, "checkout", b_mine)
+            self.assertNotEqual(run_cmd(["git", "merge", "--no-edit", "develop"], copy).returncode, 0)
+            reopen = (
+                "update_frontmatter.py", "--file", t_mine["path"],
+                "--set", "status=in-progress", "--set", "phase=closing", "--set", "phase_status=working",
+            )
+            self.assertIn("--force", self._ng(copy, *reopen))
+            self._ok(copy, *reopen, "--force")
+            self._write(copy, "src/shared.txt", "theirs\nadjusted\n")
+            git(copy, "add", "-A")
+            git(copy, "commit", "--no-edit")
+
+            finding = self._finding(copy, t_mine, "spec-conflict-fix", "in-progress")
+            self._record_run(copy, t_mine, "initial")
+            self._rebuild_reviews(copy, t_mine)
+            self._phase_status(copy, t_mine, "fixing")
+
+            plan_path = (copy / t_mine["path"]).parent / "plan.md"
+            self._append(plan_path, "\n- [ ] 追加仕様へ合わせる\n")
+            self._replace(copy / t_mine["path"], "- [x] 後半\n", "- [x] 後半\n- [ ] 追加仕様\n")
+            self._write(copy, "src/extra19.txt", "extra\n")
+            self._replace(plan_path, "- [ ] 追加仕様へ合わせる", "- [x] 追加仕様へ合わせる")
+
+            self._phase_status(copy, t_mine, "re-reviewing")
+            self._set(copy, finding, "status=done")
+            self._record_run(copy, t_mine, "recheck")
+            self._rebuild_reviews(copy, t_mine)
+            self._assert_next(copy, t_mine, "再確認後", self.RECHECK, self.CLOSE)
+
+            self._complete(copy, t_mine)
+            self._assert_doctor_strict(copy)
+            self._commit(copy, "feat: update spec and re-complete")
+            self._integrate(copy, "pr-only", b_mine)
+            self.assertEqual(
+                self._changed_files(copy, t_mine["path"]),
+                ["src/extra19.txt", "src/mine.txt", "src/shared.txt"],
+            )
+
+    def test_git_show_unmerged_branch_status_and_manual_link_fix_keeps_updated(self) -> None:
+        """#20: 未統合ブランチのチケット状態を git show で判別でき、リンク切れ手動修正時に updated を変えず doctor --strict が通ること。"""
+        repo = self._repo("pr-only")
+        self._branch(repo, "chore/disc20")
+        disc = self._ok(repo, "create_discussion.py", "--slug", "d20", "--title", "d20")
+        self._set(repo, disc["path"], "status=done")
+        self._integrate(repo, "pr-only", "chore/disc20")
+
+        to_disc = f"../../02.discussions/{disc['id']}.md"
+        t_wip, b_wip = self._start_ticket(repo, "pr-only", "wip20")
+        self._append(repo / t_wip["path"], f"\n- 議事録：[{disc['id']}]({to_disc})\n")
+        self._commit(repo, "docs: wip20")
+
+        t_done, b_done = self._start_ticket(repo, "pr-only", "done20")
+        self._append(repo / t_done["path"], f"\n- 議事録：[{disc['id']}]({to_disc})\n")
+        self._set(repo, t_done["path"], "phase=closing", "phase_status=working")
+        self._complete(repo, t_done)
+        self._commit(repo, "docs: done20")
+
+        self._branch(repo, "chore/archive20")
+        self._ok(repo, "archive_record.py", "--target", disc["id"])
+        self._integrate(repo, "pr-only", "chore/archive20")
+
+        self.assertRegex(git(repo, "show", f"{b_wip}:{t_wip['path']}").stdout, r"(?m)^status: in-progress$")
+        self.assertRegex(git(repo, "show", f"{b_done}:{t_done['path']}").stdout, r"(?m)^status: done$")
+
+        git(repo, "checkout", b_done)
+        git(repo, "merge", "--no-edit", "develop")
+        self.assertIn(f"リンク先が存在しません: {to_disc}", self._doctor_errors(repo))
+        updated_before = self._field(repo / t_done["path"], "updated")
+        self._replace(repo / t_done["path"], to_disc, to_disc.replace("discussions/", "discussions/archived/"))
+        self.assertEqual(self._field(repo / t_done["path"], "updated"), updated_before)
+        self._assert_doctor_strict(repo)
+        self._integrate(repo, "pr-only", b_done)
+
+    def test_local_update_ticket_status_reread_from_integration_branch(self) -> None:
+        """#21: local-update で統合ブランチ照会が open を返しても、git fetch 後の git show で実態確認して読み替えられること。"""
+        repo = self._repo("local-update")
+        other = self._share(repo)
+
+        t_done, b_done = self._start_ticket(repo, "local-update", "done21")
+        self._write(repo, "src/done21.txt")
+        self._set(repo, t_done["path"], "phase=closing", "phase_status=working")
+        self._complete(repo, t_done)
+        self._commit(repo, "feat: done21")
+
+        t_prog, b_prog = self._start_ticket(repo, "local-update", "prog21")
+        self._commit(repo, "docs: prog21 in-progress")
+
+        git(repo, "checkout", "develop")
+        t_remote = self._create_ticket(repo, "remote21", "--branch", "feature/remote21")
+        self._ok(repo, "rebuild_indexes.py")
+        self._commit(repo, "docs: remote21")
+        git(repo, "push", "origin", "develop")
+
+        git(other, "pull", "--ff-only")
+        git(other, "checkout", "-b", "feature/remote21")
+        self._record_cancel(other, t_remote)
+        self._commit(other, "docs: remote cancel")
+        git(other, "push", "origin", "feature/remote21")
+
+        for tkt in (t_done, t_prog, t_remote):
+            data = self._status(repo, "--ticket", tkt["id"])
+            self.assertEqual(data["ticket"]["status"], "open")
+            self.assertEqual(data["recommended_next_skill"], "aico-ticket-start")
+
+        git(repo, "fetch")
+        self.assertRegex(git(repo, "show", f"{b_done}:{t_done['path']}").stdout, r"(?m)^status: done$")
+        self.assertRegex(git(repo, "show", f"{b_prog}:{t_prog['path']}").stdout, r"(?m)^status: in-progress$")
+        self.assertRegex(git(repo, "show", f"origin/feature/remote21:{t_remote['path']}").stdout, r"(?m)^status: cancelled$")
+
+        # done -> 統合・一覧再生成、in-progress -> 作業ブランチ再開
+        self._integrate(repo, "local-update", b_done)
+        self.assertEqual(self._status(repo, "--ticket", t_done["id"])["recommended_next_skill"], "none")
+        git(repo, "checkout", b_prog)
+        self.assertEqual(self._next_skill_for_current(repo, t_prog), "aico-ticket-plan")
+        self._assert_doctor_strict(repo)
 
 
 class TestClaudeMdCoexistenceAndDoctorCategories(_DoctorTestCase):
