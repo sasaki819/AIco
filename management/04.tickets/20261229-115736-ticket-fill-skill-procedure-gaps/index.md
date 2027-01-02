@@ -1,11 +1,11 @@
 ---
 id: 20261229-115736-ticket-fill-skill-procedure-gaps
 title: スキルに書かれていない手順と案内 21 件を補う
-status: open
+status: done
 created: 2026-12-29 11:57:36
-updated: 2026-12-30 15:47:52
-phase: drafting
-phase_status: working
+updated: 2027-01-02 11:30:10
+phase: closing
+phase_status: done
 branch: feature/20261229-115736-ticket-fill-skill-procedure-gaps
 parent: null
 children: []
@@ -51,10 +51,10 @@ adrs: []
 
 ## AC（受け入れ条件）
 
-- [ ] 21 件のそれぞれについて、補う内容が、対象のスキル・`AGENTS.md`・ガイドのいずれかからわかること。行わないと決めたものは、理由を `plan.md` に記録すること。
-- [ ] 仕様書（`docs/03.spec/`）とユーザーガイド（`docs/04.user-guide/`、および同期先の `template/management/01.manual/`）の関連箇所が、スキルと同じ内容であること。
-- [ ] 補った手順のとおりに、模擬リポジトリで進められること。
-- [ ] 補った内容が抜けたことを検出する自動テストを追加し、Linux および Windows 11（管理者／通常権限）で全件通過し `tools/aico doctor --strict` が通ること。
+- [x] 21 件のそれぞれについて、補う内容が、対象のスキル・`AGENTS.md`・ガイドのいずれかからわかること。行わないと決めたものは、理由を `plan.md` に記録すること。
+- [x] 仕様書（`docs/03.spec/`）とユーザーガイド（`docs/04.user-guide/`、および同期先の `template/management/01.manual/`）の関連箇所が、スキルと同じ内容であること。
+- [x] 補った手順のとおりに、模擬リポジトリで進められること。
+- [x] 補った内容が抜けたことを検出する自動テストを追加し、Linux および Windows 11（管理者／通常権限）で全件通過し `tools/aico doctor --strict` が通ること。
 
 ## DoR（着手合意）
 
@@ -64,29 +64,55 @@ adrs: []
   - 10：途中のコミットを必須にするか、目安にとどめるか
   - 13：ブランチの片付けを案内するか、今のまま導入先の運用に任せるか
   - 17：スキルに直し方を書くか、`doctor.py` で検出するか（検出する場合は、スクリプトの改善のチケットへ移す）
-- **着手合意**：未合意
+- **着手合意**：合意済み（2027-01-01）
 
 ## 現在地
 
-- **状況**：起票完了
+- **状況**：完了（`status: done`・DoD 承認済み）
 - **ブロッカー（確認待ち）**：なし
-- **次に取る行動**：DoR を確認し `aico-ticket-start` で作業ブランチを作成する
+- **次に取る行動**：なし（`main` へ統合・一覧再生成済み）
 
 ## 変更ファイル
 
 <!-- AICO:AUTO:BEGIN:changed-files -->
 
-変更されたプロジェクト資産はない。
+| 種別 | パス |
+| :--- | :--- |
+| `M` | `docs/03.spec/03.workflow.md` |
+| `M` | `docs/03.spec/04.branching.md` |
+| `M` | `docs/03.spec/06.skills.md` |
+| `M` | `docs/03.spec/07.scripts.md` |
+| `M` | `docs/04.user-guide/02.tutorial.md` |
+| `M` | `docs/04.user-guide/04.user-guide.md` |
+| `M` | `docs/04.user-guide/06.pr-only-workflow.md` |
+| `M` | `template/.agents/skills/aico-create-adr/SKILL.md` |
+| `M` | `template/.agents/skills/aico-discuss/SKILL.md` |
+| `M` | `template/.agents/skills/aico-review/SKILL.md` |
+| `M` | `template/.agents/skills/aico-ticket-cancel/SKILL.md` |
+| `M` | `template/.agents/skills/aico-ticket-close/SKILL.md` |
+| `M` | `template/.agents/skills/aico-ticket-implement/SKILL.md` |
+| `M` | `template/.agents/skills/aico-ticket-status/SKILL.md` |
+| `M` | `template/AGENTS.md` |
+| `M` | `template/management/01.manual/02.tutorial.md` |
+| `M` | `template/management/01.manual/04.user-guide.md` |
+| `M` | `template/management/01.manual/06.pr-only-workflow.md` |
+| `M` | `template/management/templates/optional-skills/aico-archive.md` |
+| `M` | `tests/test_daily_scripts.py` |
+| `M` | `tests/test_user_guide.py` |
 
 <!-- AICO:AUTO:END:changed-files -->
 
 ## DoD（完了の定義）
 
 - **AC 検証結果と根拠**：
+  - AC 1（達成）：未決事項 4 点（#4・#10・#13・#17）を人間合意のうえ確定し、全 21 件の手順・案内を配布原本（コアスキル 7 本・`template/management/templates/optional-skills/aico-archive.md`・`template/AGENTS.md`）へ反映した（#17 の `doctor.py` 自動検出は別チケット [20261229-115736-ticket-warn-stale-base-and-started-tickets](../20261229-115736-ticket-warn-stale-base-and-started-tickets/index.md) へ引き継ぎ）。
+  - AC 2（達成）：`docs/03.spec/{03.workflow,04.branching,06.skills,07.scripts}.md`・`docs/04.user-guide/{02.tutorial,04.user-guide,06.pr-only-workflow}.md`・同期先 `template/management/01.manual/`（`diff -rq` 差分 0）を全 21 件と整合させ、`tests/test_user_guide.py`（31 件 OK、`SHARED_RULES` 85 件）で一致検証済み。
+  - AC 3（達成）：`tests/test_daily_scripts.py`（`TestPolicyProcedures`）へ 19 件の模擬リポジトリ手順検証テスト（`#1`〜`#8`・`#11`〜`#21`；`#9`・`#10` の対象外理由は [plan.md](plan.md) および [001-gap-analysis.md](notes/001-gap-analysis.md) §4 に記録）を追加し、全 72 件通過を確認済み。
+  - AC 4（達成）：`tests/test_user_guide.py` へ `SHARED_RULES` 22 件追加および `test_procedure_gap_guidance_is_stated`（全 21 件の抜け検出）を実装し、最終修正後に Linux（312 件 OK）・Windows 11 管理者権限（312 件 OK）・Windows 11 通常権限 `gsudo -i Medium`（312 件 OK・skipped=40、作業ツリークリーン復元済み）・`./tools/aico doctor --strict`（`ok: 9, warn: 0, error: 0`）・独立レビュー（計画 8 件・実装 5 件の計 13 件すべて `done`）を通過済み。
 - **未検証項目と人の判断結果**：なし
-- **プロジェクト側設計書・仕様書の更新確認**：未確認（不要時は理由を記載する）
-- **ADR の要否判断**：未確認（不要時は理由、作成時は相対リンクを記載する）
-- **関連記録への導線確認**：未確認
+- **プロジェクト側設計書・仕様書の更新確認**：確認済み（`docs/03.spec/{03,04,06,07}*.md`・`docs/04.user-guide/{02,04,06}*.md`・`template/management/01.manual/{02,04,06}*.md` 更新完了、`docs/02.policy/` は上位方針変更なしのため不変更、`diff -rq` 差分 0・`tests/test_user_guide.py` 31 件 OK）。
+- **ADR の要否判断**：不要（既存方針・スクリプト仕様の範囲内における手順・案内の補完であり、複数作業へ影響する新規設計判断は生じていない）。
+- **関連記録への導線確認**：確認済み（発見元・関連チケット・調査メモ・計画書・レビュー記録への相対リンク整合を `./tools/aico doctor --strict` で確認済み）。
 
 ## 親子チケット・関連
 
