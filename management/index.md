@@ -10,7 +10,7 @@
 | :--- | :--- | :--- |
 | 議事録 | active: 0 / closed: 12 | [02.discussions/index.md](02.discussions/index.md) |
 | ADR | accepted: 5 / open: 0 / その他: 0 | [03.adr/index.md](03.adr/index.md) |
-| チケット | active: 4 / closed: 8 | [04.tickets/index.md](04.tickets/index.md) |
+| チケット | active: 3 / closed: 9 | [04.tickets/index.md](04.tickets/index.md) |
 | Runbook | 2件 | [05.runbooks/index.md](05.runbooks/index.md) |
 
 <!-- AICO:AUTO:END:summary -->
@@ -21,8 +21,7 @@
 
 | ID | タイトル | 状態 | フェーズ | 作業ブランチ | 更新日時 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| [20261229-115736-ticket-warn-stale-base-and-started-tickets](04.tickets/20261229-115736-ticket-warn-stale-base-and-started-tickets/index.md) | 変更ファイルの更新と状況確認で、古い統合ブランチ・別チケットの混入・着手済みを知らせる | open | drafting / working | feature/20261229-115736-ticket-warn-stale-base-and-started-tickets | 2026-12-30 15:47:52 |
-| [20261229-115736-ticket-fill-skill-procedure-gaps](04.tickets/20261229-115736-ticket-fill-skill-procedure-gaps/index.md) | スキルに書かれていない手順と案内 21 件を補う | open | drafting / working | feature/20261229-115736-ticket-fill-skill-procedure-gaps | 2026-12-30 15:47:52 |
+| [20261229-115736-ticket-warn-stale-base-and-started-tickets](04.tickets/20261229-115736-ticket-warn-stale-base-and-started-tickets/index.md) | 変更ファイルの更新と状況確認で、古い統合ブランチ・別チケットの混入・着手済みを知らせる | open | drafting / working | feature/20261229-115736-ticket-warn-stale-base-and-started-tickets | 2027-01-02 11:31:12 |
 | [20261223-050409-ticket-docs-rebase-index-conflict-guide](04.tickets/20261223-050409-ticket-docs-rebase-index-conflict-guide/index.md) | 直接コミット型での rebase 一覧競合解消手順と本体 AGENTS.md 方針を追記する | open | drafting / working | feature/20261223-050409-ticket-docs-rebase-index-conflict-guide | 2026-12-29 03:30:02 |
 | [20261223-050409-ticket-dashboard-html-json-and-pages](04.tickets/20261223-050409-ticket-dashboard-html-json-and-pages/index.md) | Git 管理外 HTML ダッシュボード・AI 向け JSON 出力および Pages 公開例を追加する | open | drafting / working | feature/20261223-050409-ticket-dashboard-html-json-and-pages | 2026-12-29 03:30:02 |
 
